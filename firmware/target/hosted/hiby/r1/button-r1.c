@@ -68,7 +68,23 @@ int hw_button_map(int keycode)
 
 int button_map_with_id(int keycode, int id)
 {
-    //TODO: Decide how to handle earpod_adc
+    /* GabagoolOS: the wired in-line remote (earpods_adc, input 3): one
+     * click plays or pauses, two skip on, three go back, a hold seeks; its
+     * clicks get a delayed release, or the press would never be seen */
+    if (id == 3)
+    {
+        switch (keycode)
+        {
+            case KEY_PLAYPAUSE:    return BUTTON_PLAY | BUTTON_DELAY_RELEASE;
+            case KEY_NEXTSONG:     return BUTTON_NEXT | BUTTON_DELAY_RELEASE;
+            case KEY_PREVIOUSSONG: return BUTTON_PREV | BUTTON_DELAY_RELEASE;
+            case KEY_FASTFORWARD:  return BUTTON_NEXT;
+            case KEY_REWIND:       return BUTTON_PREV;
+            case KEY_VOLUMEUP:     return BUTTON_UP;
+            case KEY_VOLUMEDOWN:   return BUTTON_DOWN;
+            default:               break;
+        }
+    }
     if (id < 4)
         return hw_button_map(keycode);
     
@@ -78,7 +94,16 @@ int button_map_with_id(int keycode, int id)
         case KEY_PLAY:
         case KEY_PLAYCD:
         case KEY_PAUSECD:
+        /* GabagoolOS: most headphones send these two for their middle
+           button, and they were dropped (u/tdagari-me) */
+        case KEY_PLAYPAUSE:
+        case KEY_PAUSE:
             return BUTTON_PLAY;
+        /* a remote's own volume keys, as the player's */
+        case KEY_VOLUMEUP:
+            return BUTTON_UP;
+        case KEY_VOLUMEDOWN:
+            return BUTTON_DOWN;
         case KEY_REWIND:
         case KEY_PREVIOUSSONG:
             return BUTTON_PREV;

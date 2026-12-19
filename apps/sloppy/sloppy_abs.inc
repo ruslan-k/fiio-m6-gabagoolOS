@@ -1,16 +1,6 @@
-/* Audiobookshelf: Music > Audiobooks > Audiobookshelf browses your server
- * (its libraries, books first, then podcasts; continue listening; a
- * library's titles, authors and series; a book with its chapters, or a
- * podcast with its episodes), brings a book down to the card (Audiobooks/
- * <author>/<title>) to play as our own audiobooks do (30 s skips, rewind
- * after a pause, the book's speed), keeps it there until you remove it,
- * and keeps your place the same on both sides: ours goes to the server on
- * pause, at each chapter, every few minutes while playing, at the end and
- * when Wi-Fi comes back; the server's, when it moved after ours (another
- * phone, the web), is taken when a book or Continue listening opens, with
- * a word on where it came from. The requests, downloads and covers are
- * sloppy_absjob.inc's worker; this page asks and looks. Settings > Music
- * servers signs in. Included by sloppy.c after the music server. */
+/* Audiobookshelf: browses your server and brings a book down to the card
+ * (Audiobooks/<author>/<title>), keeping the place the same on both sides.
+ * The network is sloppy_absjob.inc's worker. Included by sloppy.c after the music server. */
 #include "sloppy_abs.h"
 #define ABS_TINT 0xc9842b                 /* Audiobookshelf's own: its icon, a book with no cover */
 

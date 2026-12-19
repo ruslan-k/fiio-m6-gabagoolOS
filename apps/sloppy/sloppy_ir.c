@@ -1,14 +1,6 @@
-/* An impulse response from a WAV file: read (16, 24 or 32 bit whole
- * numbers, or 32 bit floats; one, two or four channels), its silent tail
- * cut off, brought to the rate the sound leaves at, and levelled.
- *
- * The level: for each ear, the most that any one frequency can come out
- * at when both sides carry it together is found, and the whole response
- * is turned down (or up) so that this is 1. A sound that fits going in
- * then fits coming out, whatever the file's own loudness was.
- *
- * Nothing here knows of the player: the tests build this file with
- * sloppy_conv.c alone. */
+/* An impulse response from a WAV file (16/24/32-bit integer or 32-bit float; 1, 2 or 4
+ * channels): silent tail cut, resampled to the output rate, and levelled so each ear's
+ * loudest frequency is 1. No player code: the tests build it with sloppy_conv.c alone. */
 #include "sloppy_ir.h"
 
 #include <fcntl.h>
@@ -175,11 +167,8 @@ static int resample(const float *src, int n, unsigned from, float *dst, int cap,
     int out = (int)((double)n / step) + 1;
     if (out > cap) out = cap;
     double half = IR_ZC / fc;
-    /* A sine and a cosine for every sample under the sinc was a second and
-     * a half of the R1's time for a long response (its floats are slow, its
-     * sin() slower). From one sample to the next both angles move by the
-     * same step, so each is turned by that step instead: two sines and two
-     * cosines an output sample, however far the sinc reaches. */
+    /* Each angle is turned by a fixed step per sample instead of calling sin/cos under the
+     * whole sinc (floats and sin() are slow on the R1): two sines and cosines a dst sample. */
     const double ds = M_PI * fc, dw = M_PI / half;
     const double rs_c = cos(ds), rs_s = sin(ds), rw_c = cos(dw), rw_s = sin(dw);
     for (int i = 0; i < out; i++)

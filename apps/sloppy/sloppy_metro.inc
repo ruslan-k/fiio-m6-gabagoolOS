@@ -1,16 +1,7 @@
 /*
- *  Tiles home: a Windows Phone style start screen (Customization > Home
- *  layout > Tiles).
- *
- *  Flat, square, accent-coloured live tiles, big light lowercase type, a
- *  turnstile entrance, a tilt on press and live tiles that peek at their
- *  back face now and then. The layout is yours, as on the phone: press and
- *  hold a tile to edit. The chosen tile can then be unpinned, resized
- *  (medium, small, wide), have its live face turned off, or be dragged to
- *  a new place; the spectrum analyzer's resize control cycles its modes
- *  instead; the "+" tile pins more. Tiles pack into a four-column grid
- *  in order, filling gaps, and the layout is saved in tiles.txt. Below the
- *  tiles is the "apps" list; press and hold an app to pin it.
+ *  Tiles home: a Windows Phone style start screen (Customization > Home layout >
+ *  Tiles). Hold a tile to edit it; tiles pack in order into a four-column grid,
+ *  saved in tiles.txt. Below the tiles is the "apps" list; hold an app to pin it.
  */
 
 static bool sl_home_tiles(void) { return global_settings.sloppy_home_style == 1; }
@@ -22,7 +13,7 @@ static bool sl_home_tiles(void) { return global_settings.sloppy_home_style == 1;
 #define MT_SMALL ((MT_MED - MT_G) / 2)
 #define MT_PITCH4 (MT_WIDE + MT_G)       /* four grid units, with their gaps */
 #define MT_TOP   10
-#define MT_FILE  ROCKBOX_DIR "/sloppy/tiles.txt"
+#define MT_FILE  ROCKBOX_DIR "/gabagool/tiles.txt"
 
 enum { SZ_SMALL, SZ_MED, SZ_WIDE };
 enum { TL_MUSIC, TL_CLOCK, TL_PLAYLISTS, TL_PLAYROOM, TL_BLUETOOTH, TL_UPNEXT, TL_SETTINGS, TL_PET,
@@ -67,6 +58,8 @@ static const struct { const char *name, *sym; int action; bool live; uint8_t ico
     [TL_SPECTRUM]  = { "Spectrum", LV_SYMBOL_BARS, ACT_SPECTRUM, true, IC_SPECTRUM },
     [TL_CLICKER]   = { "Clicker", LV_SYMBOL_PLUS, ACT_CLICKER, true, IC_CLICKER },
 };
+/* Playroom is "Apps" while the apps are in one folder (Home layout) */
+static const char *mt_name(int id) { return id == TL_PLAYROOM && global_settings.sloppy_apps_folder ? "Apps" : mt_defs[id].name; }
 /* the "+" picker, grouped */
 static const uint8_t mt_group_music[] = { TL_MUSIC, TL_NOWPLAYING, TL_UPNEXT, TL_PLAYLISTS, TL_COVERFLOW,
     TL_ALBUMS, TL_ARTISTS, TL_SONGS, TL_SHUFFLE, TL_FILES, TL_LIBRARY, TL_SPECTRUM };
@@ -80,8 +73,12 @@ static void mt_open(int act)
     switch (act)
     {
         case MT_OPEN_NP:
+        {
+            const char *t, *a;
+            if (!something_playing() && sl_saved_song(&t, &a)) toggle_play();   /* after a restart: carries on */
             if (something_playing()) np_show(); else toast("Nothing is playing");
             break;
+        }
         case MT_OPEN_LOCK: sl_power_lock("the Lock tile"); break;
         case MT_OPEN_EQ: eq_page(); break;
         case MT_OPEN_PLAYBACK: play_settings_page(); break;
@@ -127,21 +124,21 @@ static struct
     int pl_y[3], pl_rows;
 } mt;
 
-/* Tile colour: the accent made vivid (WP accents were saturated), then
- * deepened a little so white type reads on it. A light accent such as
- * yellow is not dragged down to mustard: it stays bright and takes dark
- * type instead. Greys stay grey. Sets mt.ink to match. */
+/* Tile colour: the accent made vivid, then deepened a little so white type reads
+ * on it. A light accent such as yellow stays bright and takes dark type instead.
+ * Greys stay grey. Sets mt.ink to match. */
 /* The gear on the home's Settings icon: on a Tile, the tile's ink as its
- * other glyphs (white was 1.8:1 on a light accent); on a Cards square,
+ * other glyphs (white is 1.8:1 on a light accent); on a Cards square,
  * white in every theme, as the squares' other icons */
 static void home_settings_ink(lv_obj_t *glyph)
 {
     if (sl_home_tiles()) lv_obj_set_style_text_color(glyph, lv_color_hex(mt.ink), 0);
     else if (global_settings.sloppy_home_style == 0) lv_obj_set_style_text_color(glyph, lv_color_white(), 0);
 }
-static uint32_t mt_tile_color(void)
+/* The tile colour for an accent c, and the type that reads on it (ink):
+ * the accent, saturated a little and darkened until white type reads. */
+static uint32_t mt_tile_color_of(uint32_t c, uint32_t *ink)
 {
-    uint32_t c = C_ACCENT;
     lv_color_hsv_t hsv = lv_color_rgb_to_hsv((c >> 16) & 255, (c >> 8) & 255, c & 255);
     if (hsv.s > 15 && hsv.s < 78) hsv.s = 78;
     if (hsv.v > 92) hsv.v = 92;
@@ -151,28 +148,30 @@ static uint32_t mt_tile_color(void)
         lv_color_t rgb = lv_color_hsv_to_rgb(hsv.h, hsv.s, v);
         if (rgb.red * 299 + rgb.green * 587 + rgb.blue * 114 < 137000)
         {
-            mt.ink = 0xffffff;
+            *ink = 0xffffff;
             return (uint32_t)rgb.red << 16 | (uint32_t)rgb.green << 8 | rgb.blue;
         }
     }
-    mt.ink = 0x111111;
+    *ink = 0x111111;
     return (uint32_t)bright.red << 16 | (uint32_t)bright.green << 8 | bright.blue;
 }
+static uint32_t mt_tile_color(void) { return mt_tile_color_of(C_ACCENT, &mt.ink); }
 
 /* A tile's own shade of the tile colour: a touch lighter or darker, kept
  * by the tile wherever it goes, so the start screen reads as a mosaic of
  * one colour. Never so light or dark that its type (mt.ink) loses out. */
-static uint32_t mt_tile_shade(int id)
+static uint32_t mt_tile_shade_of(uint32_t accent, int id)
 {
     static const int8_t dv[12] = { 0, -7, 5, -3, 8, -5, 2, -9, 6, -2, 4, -6 };
-    uint32_t c = mt_tile_color();
+    uint32_t ink, c = mt_tile_color_of(accent, &ink);
     lv_color_hsv_t hsv = lv_color_rgb_to_hsv((c >> 16) & 255, (c >> 8) & 255, c & 255);
     int v = LV_CLAMP(10, hsv.v + dv[(id * 7) % 12], 100);
     lv_color_t rgb = lv_color_hsv_to_rgb(hsv.h, hsv.s, v);
     bool dark = rgb.red * 299 + rgb.green * 587 + rgb.blue * 114 < 137000;
-    if (dark != (mt.ink == 0xffffff)) return c;
+    if (dark != (ink == 0xffffff)) return c;
     return (uint32_t)rgb.red << 16 | (uint32_t)rgb.green << 8 | rgb.blue;
 }
+static uint32_t mt_tile_shade(int id) { mt_tile_color(); return mt_tile_shade_of(C_ACCENT, id); }
 
 /* Type straight on the page: white over the photo wallpapers, which are
  * all dark, whatever the theme. */
@@ -194,7 +193,7 @@ static void mt_text(lv_obj_t *o, const char *value)
     if (o && strcmp(lv_label_get_text(o), value)) lv_label_set_text(o, value);
 }
 
-/* ------------------------------------------------------------ geometry */
+/* geometry */
 static int mt_span_w(int size) { return size == SZ_WIDE ? 4 : size == SZ_MED ? 2 : 1; }
 static int mt_span_h(int size) { return size == SZ_SMALL ? 1 : 2; }
 static int mt_px(int units) { return units * MT_PITCH4 / 4 - MT_G; }   /* 104, 219, 448 */
@@ -206,10 +205,8 @@ static int mt_find(int id)
     return -1;
 }
 
-/* First fit, in order: how the phone packs tiles, except that a tile is
- * never placed above the one before it. Filling any earlier gap made a
- * tile resized to small jump up the screen to the first hole it fitted;
- * now it stays where it was, and later tiles close up behind it. Returns
+/* First fit, in order, except a tile is never placed above the one before it, so a
+ * tile resized to small stays put instead of jumping to the first hole. Returns
  * the rows used; in edit mode the "+" tile takes the next cell. */
 static int mt_place(int *add_r, int *add_c)
 {
@@ -245,7 +242,7 @@ static int mt_place(int *add_r, int *add_c)
     return rows;
 }
 
-/* ------------------------------------------------------------- saving */
+/* saving */
 static void mt_default_layout(void)
 {
     /* No gaps: music and its covers on top, then time and quick ones,
@@ -269,7 +266,7 @@ static void mt_save(void)
     int len = snprintf(b, sizeof b, "SLT1\n");
     for (int i = 0; i < mt.n; i++)
         len += snprintf(b + len, sizeof b - len, "%d %d %d\n", mt.slot[i].id, mt.slot[i].size, mt.slot[i].live);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(MT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, len) == len;
@@ -302,7 +299,7 @@ static void mt_load(void)
     }
 }
 
-/* ------------------------------------------------------------ motion */
+/* motion */
 static void mt_set_tx(void *o, int32_t v) { lv_obj_set_style_translate_x(o, v, 0); }
 static void mt_set_opa(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
 static void mt_set_face(void *o, int32_t v) { lv_obj_set_y(o, v); }
@@ -361,7 +358,7 @@ static void mt_glide(lv_obj_t *o, lv_anim_exec_xcb_t cb, int from, int to)
     lv_anim_start(&a);
 }
 
-/* ------------------------------------------------------- tile content */
+/* tile content */
 static lv_obj_t *mt_title(lv_obj_t *tile, const char *s)
 {
     lv_obj_t *l = mt_label(tile, sl_tr(s), &ss_regular_18, LV_OPA_COVER);   /* a tile's name, in the chosen language */
@@ -425,9 +422,8 @@ static int mt_pick_album(const int *avoid, int n_avoid)
         bool dup = false;
         for (int k = 0; k < n_avoid; k++) if (avoid[k] == a) dup = true;
         if (dup) continue;
-        /* what is known of its cover first: asking the card each time held
-         * the start screen 2 s when the library came in (1,700 albums, many
-         * with no cover, eight looks a tile) */
+        /* what is known of its cover first: asking the card each time held the
+         * start screen for seconds as a big library came in */
         int known = sl_art_state(a);
         if (known == 1) break;
         if (known == 0 || looked >= 2) continue;
@@ -599,7 +595,7 @@ static void mt_music_front(void)
     lv_obj_set_pos(ar, x, 44 + 2 * lv_font_get_line_height(&ss_semibold_23) + 6);
     lv_obj_set_width(ar, tw);
     label_lines(ar, 1);
-    lv_obj_set_pos(mt_label(f, "Music", &ss_regular_18, LV_OPA_COVER), x, h - 31);
+    lv_obj_align(mt_label(f, sl_tr("Music"), &ss_regular_18, LV_OPA_COVER), LV_ALIGN_BOTTOM_LEFT, x, -7);   /* as mt_title: taller scripts stay inside */
 }
 
 static void mt_clock_update(void)
@@ -613,7 +609,8 @@ static void mt_clock_update(void)
     snprintf(b, sizeof b, "%d:%02d", hour, tm->tm_min);
     mt_text(mt.clock_time, b);
     mt_text(mt.clock_day, sl_tr(days[(unsigned)tm->tm_wday % 7]));
-    snprintf(b, sizeof b, "%s %d", sl_tr(months[(unsigned)tm->tm_mon % 12]), tm->tm_mday);
+    if (global_settings.sloppy_language) sl_date_dm(b, sizeof b, tm->tm_mday, (int)((unsigned)tm->tm_mon % 12), months[(unsigned)tm->tm_mon % 12], 0);
+    else snprintf(b, sizeof b, "%s %d", months[(unsigned)tm->tm_mon % 12], tm->tm_mday);
     mt_text(mt.clock_date, b);
     snprintf(b, sizeof b, "%d%%", battery_level());
     mt_text(mt.clock_batt, b);
@@ -643,6 +640,13 @@ static void mt_queue_update(void)
 
 static const char *const mt_games[] = { "snake", "chess", "ragdoll", "freaky spoon", "magic 8 ball",
                                         "flip a coin", "sloppy fm", "bip bop smarty" };
+/* in another language, the game's own name there */
+static const char *mt_game_name(int i)
+{
+    static const char *const names[] = { "Snake", "Chess", "Ragdoll", "Freaky Spoon", "Magic 8 Ball",
+                                         "Flip a Coin", "Sloppy FM", "Music Bip Bop Smarty" };
+    return global_settings.sloppy_language ? sl_tr(names[i]) : mt_games[i];
+}
 
 /* A back face about one album. A wide tile has the cover on the left and
  * lines beside it; a square one is all cover, with the first line over it. */
@@ -673,16 +677,15 @@ static void mt_cover_back(struct mt_slot *s, int album, const char *kicker, cons
     lv_obj_set_pos(l2, x, y + 2 * lv_font_get_line_height(&ss_semibold_23) + 6);
     lv_obj_set_width(l2, tw);
     label_lines(l2, 1);
-    lv_obj_t *name = mt_label(b, sl_tr(mt_defs[s->id].name), &ss_regular_18, LV_OPA_COVER);
+    lv_obj_t *name = mt_label(b, sl_tr(mt_name(s->id)), &ss_regular_18, LV_OPA_COVER);
     lv_obj_set_pos(name, x, h - 31);
     lv_obj_set_width(name, tw);
     label_lines(name, 1);
 }
 
 /* Music's back face: covers from the library behind its counts. */
-/* Made once: each peek after swaps one cover and says the counts again.
- * Built afresh at every peek it held the start screen 60-120 ms every few
- * seconds (R1 logs, 23-25 Nov). The library read again builds it anew. */
+/* Made once: each peek swaps one cover and says the counts again (built afresh
+ * at every peek it stalled the start screen). A library reload builds it anew. */
 static unsigned mt_music_built;          /* lib_epoch + 1 it was built for; 0 none */
 static void mt_music_back(struct mt_slot *s)
 {
@@ -717,7 +720,7 @@ static void mt_music_back(struct mt_slot *s)
     label_lines(mt.lib_line, 2);
     lv_obj_set_style_text_align(mt.lib_line, LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(mt.lib_line, LV_LABEL_LONG_WRAP);
-    lv_obj_t *title = mt_title(b, mt_defs[s->id].name);
+    lv_obj_t *title = mt_title(b, mt_name(s->id));
     if (art)                                /* white on the darkened covers */
     {
         lv_obj_set_style_text_color(mt.lib_count, lv_color_white(), 0);
@@ -764,7 +767,7 @@ static void mt_cf_front(struct mt_slot *s, bool flow)
     if (!sl_lib.n_albums || s->size == SZ_SMALL)
     {
         mt_icon(f, s->id, s->size);
-        if (s->size != SZ_SMALL) mt_title(f, mt_defs[s->id].name);
+        if (s->size != SZ_SMALL) mt_title(f, mt_name(s->id));
         return;
     }
     bool wide = s->size == SZ_WIDE;
@@ -781,7 +784,7 @@ static void mt_cf_front(struct mt_slot *s, bool flow)
     mt_cf_cover(fan, p - 1, near, nl, top + (c - near) / 2, 95);
     mt_cf_cover(fan, p + 1, near, nr, top + (c - near) / 2, 95);
     mt_cf_cover(fan, p, c, cx, top, 0);
-    mt_title(f, mt_defs[s->id].name);
+    mt_title(f, mt_name(s->id));
     if (!flow) return;
     lv_anim_t a;
     lv_anim_init(&a);
@@ -844,7 +847,7 @@ static bool mt_back(struct mt_slot *s)
     case TL_COVERFLOW: return mt_cf_back(s);
     case TL_PLAYROOM:
         mt.game_ix = (mt.game_ix + 1) % (int)(sizeof mt_games / sizeof mt_games[0]);
-        if (mt.play_back) lv_label_set_text(mt.play_back, mt_games[mt.game_ix]);
+        if (mt.play_back) lv_label_set_text(mt.play_back, mt_game_name(mt.game_ix));
         return true;
     case TL_ARTISTS:
     {
@@ -893,7 +896,7 @@ static bool mt_back(struct mt_slot *s)
         lv_obj_set_width(l, mt_px(mt_span_w(s->size)) - 30);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
         label_lines(l, 2);
-        mt_title(s->back, mt_defs[s->id].name);
+        mt_title(s->back, mt_name(s->id));
         return true;
     }
     case TL_QUIZ: case TL_COIN: case TL_MAGIC:
@@ -917,7 +920,7 @@ static void mt_gabagool_tap(struct mt_slot *s);
 static void gb_forget(void);
 static void gb_clip_free(void);
 
-/* --------------------------------------------------------- widgets
+/* widgets
  * Bigger, a tile shows more, the way phone widgets do: small stays the
  * icon it was. */
 
@@ -956,7 +959,7 @@ static bool mt_upnext_fill(struct mt_slot *s)
     if (s->size == SZ_MED)
     {
         lv_obj_set_pos(mt_album_art(t, a, 104), 14, 14);
-        lv_obj_set_pos(mt_label(t, "UP NEXT", &ss_semibold_18, 190), 130, 16);
+        lv_obj_set_pos(mt_label(t, sl_tr("UP NEXT"), &ss_semibold_18, 190), 130, 16);
         snprintf(b, sizeof b, "%d", ahead);
         lv_obj_set_pos(mt_label(t, b, &ss_regular_34, LV_OPA_COVER), 128, 40);
         lv_obj_set_pos(mt_label(t, sl_tr_count(ahead, "song", "songs"), &ss_regular_16, 200), 131, 84);
@@ -970,7 +973,7 @@ static bool mt_upnext_fill(struct mt_slot *s)
         label_lines(ar, 1);
         return true;                     /* its heading says what it is */
     }
-    lv_obj_set_pos(mt_label(t, sl_tr(mt_defs[s->id].name), &ss_semibold_21, LV_OPA_COVER), 14, 10);
+    lv_obj_set_pos(mt_label(t, sl_tr(mt_name(s->id)), &ss_semibold_21, LV_OPA_COVER), 14, 10);
     snprintf(b, sizeof b, ahead == 1 ? "1 song" : "%d songs", ahead);
     lv_obj_t *count = mt_label(t, b, &ss_regular_18, 200);
     lv_obj_align(count, LV_ALIGN_TOP_RIGHT, -14, 13);
@@ -1023,7 +1026,7 @@ static bool mt_playlists_fill(struct mt_slot *s)
         closedir(dir);
     }
     if (!mt.pl_rows) return false;
-    lv_obj_set_pos(mt_label(t, sl_tr(mt_defs[s->id].name), &ss_semibold_21, LV_OPA_COVER), 14, 10);
+    lv_obj_set_pos(mt_label(t, sl_tr(mt_name(s->id)), &ss_semibold_21, LV_OPA_COVER), 14, 10);
     char b[24];
     snprintf(b, sizeof b, "%d", total);
     lv_obj_t *count = mt_label(t, b, &ss_regular_18, 200);
@@ -1077,7 +1080,7 @@ static void mt_fill(struct mt_slot *s)
     lv_obj_set_style_transform_pivot_x(t, w / 2, 0);
     lv_obj_set_style_transform_pivot_y(t, h / 2, 0);
     bool live = (s->live & 1) && mt_defs[s->id].live, big = s->size != SZ_SMALL;
-    const char *name = mt_defs[s->id].name;
+    const char *name = mt_name(s->id);
     switch (s->id)
     {
     case TL_MUSIC:
@@ -1116,7 +1119,7 @@ static void mt_fill(struct mt_slot *s)
                 int bx = s->faces ? 12 : w / 2 + 20;
                 mt.clock_batt = mt_label(bface, "", &ss_regular_60, LV_OPA_COVER);
                 lv_obj_set_pos(mt.clock_batt, bx, 6);
-                lv_obj_set_pos(mt_label(bface, "battery", &ss_regular_18, 215), bx + 2, 96);
+                lv_obj_set_pos(mt_label(bface, sl_tr("battery"), &ss_regular_18, 215), bx + 2, 96);
             }
             mt_title(s->faces ? back : t, "Notification Center");
         }
@@ -1133,8 +1136,8 @@ static void mt_fill(struct mt_slot *s)
         if (big) mt_title(face, name);
         if (!s->faces) return;
         back = s->back;
-        lv_obj_set_pos(mt_label(back, "play", &ss_regular_18, 215), 14, 14);
-        mt.play_back = mt_label(back, mt_games[mt.game_ix], &ss_regular_34, LV_OPA_COVER);
+        lv_obj_set_pos(mt_label(back, sl_tr("play"), &ss_regular_18, 215), 14, 14);
+        mt.play_back = mt_label(back, mt_game_name(mt.game_ix), &ss_regular_34, LV_OPA_COVER);
         lv_obj_set_pos(mt.play_back, 12, 40);
         lv_obj_set_width(mt.play_back, w - 24);
         lv_label_set_long_mode(mt.play_back, LV_LABEL_LONG_WRAP);
@@ -1227,7 +1230,7 @@ static void mt_fill(struct mt_slot *s)
     }
 }
 
-/* ------------------------------------------------------------- editing */
+/* editing */
 static void mt_layout(bool animate);
 static void mt_edit_exit(void);
 
@@ -1292,9 +1295,8 @@ static void mt_select(int i)
     mt_ctl_place();
 }
 
-/* Press: a veil darkens the tile under the finger, in at once and out
- * softly. It replaced a 95 % scale, which drew the whole tile through a
- * layer on every frame it was held and striped its covers. One at a time. */
+/* Press: a veil darkens the tile under the finger, in at once and out softly. A
+ * scale would draw the whole tile through a layer every frame and stripe its covers. */
 #define MT_VEIL 64
 static lv_obj_t *mt_veil_obj;
 static void mt_veil_opa(void *o, int32_t v) { lv_obj_set_style_bg_opa(o, (lv_opa_t)v, 0); }
@@ -1595,7 +1597,7 @@ static void mt_add_cb(lv_event_t *e)
             lv_obj_set_style_bg_color(ic, lv_color_hex(mt_tile_color()), 0);
             lv_obj_set_style_bg_opa(ic, LV_OPA_COVER, 0);
             mt_list_icon(ic, id);
-            lv_obj_t *l = text(r, mt_defs[id].name, &ss_regular_34, C_TEXT);
+            lv_obj_t *l = text(r, mt_name(id), &ss_regular_34, C_TEXT);
             lv_obj_align(l, LV_ALIGN_LEFT_MID, 76, -2);
             lv_obj_set_width(l, W - 130);
             label_lines(l, 1);
@@ -1694,9 +1696,8 @@ static int mt_drag_move(int i, int to)
     return to;
 }
 
-/* Let a dragged tile go: it lands under the finger and settles into its
- * cell. Also ends a drag whose release never came (the screen locked, a
- * page opened over Start), so no tile stays in the air or outlined.
+/* Let a dragged tile go into its cell. Also ends a drag whose release never came
+ * (the screen locked, a page opened over Start), so no tile stays in the air.
  * Saves only when the tile changed place. */
 static void mt_drop(void)
 {
@@ -1843,7 +1844,7 @@ static void mt_pin(int id, int size)
     mt_save();
 }
 
-/* --------------------------------------------------------------- tick */
+/* tick */
 /* Some of the tile shows between the status bar and the bottom of the screen. */
 static bool mt_on_screen(lv_obj_t *o)
 {
@@ -1851,9 +1852,8 @@ static bool mt_on_screen(lv_obj_t *o)
     lv_obj_get_coords(o, &a);
     return a.y2 > SB_H && a.y1 < H;
 }
-/* A step of the tick that held the UI (on the R1, 50-230 ms every few
- * seconds on the idle start screen, 22 Nov, where the Mac takes 11 ms at
- * most): named in the log, at most once a minute, to find which. */
+/* A step of the tick that held the UI on the idle start screen: named in the log,
+ * at most once a minute, to find which. */
 static uint32_t mt_step_at;
 static void mt_step(const char *what, int id)
 {
@@ -1911,12 +1911,12 @@ static void mt_tick(lv_timer_t *t)
         {
             mt.slot[k].down_at = 0;
             mt_slide_faces(mt.slot[k].faces, -mt_px(mt_span_h(mt.slot[k].size)), 0);
+            if (!strncmp(sl_doing, "the home, a tile turning", 24)) sl_doing_is("the home", NULL);
         }
     if (mt.edit || !mt.n) return;
-    /* A cover mosaic swaps a cover every six seconds, and a live tile
-     * peeks every four (tiles take turns). Every animation redraws its
-     * tile 60 times a second; at the old 4 s and 2 s the idle start
-     * screen was redrawing several full screens' worth each second. */
+    /* A cover mosaic swaps every six seconds and a live tile peeks every four:
+     * each animation redraws its tile 60 times a second, and shorter gaps kept
+     * the idle start screen redrawing several screens' worth each second. */
     if (mt.ticks % 6 == 1)
         for (int k = 0; k < mt.n; k++)
             if (!mt.slot[k].faces && mt.slot[k].back && mt_on_screen(mt.slot[k].obj))
@@ -1924,9 +1924,8 @@ static void mt_tick(lv_timer_t *t)
                 mt_mosaic_swap(mt.slot[k].back);
                 mt_step("a cover swap", mt.slot[k].id);
             }
-    /* A live tile on screen peeks at its back face, taking turns: tiles
-     * scrolled away do not use up turns. The back is made a second before
-     * the peek, while it is out of sight, so its cover has come from the
+    /* Live tiles on screen take turns peeking; tiles scrolled away use no turns. The
+     * back is made a second early, out of sight, so its cover has come from the
      * card by the time it slides into view (sl_art_apply_scaled_async). */
     if (mt.ticks % 4 == 3)
     {
@@ -1954,6 +1953,9 @@ static void mt_tick(lv_timer_t *t)
     mt_peek(s->faces, mt_px(mt_span_h(s->size)));
     mt_step("the peek", s->id);
     s->down_at = mt.ticks + 4;
+    /* the lag lines while it turns name the tile: an idle start screen held 105-171 ms every 4 s
+     * (an R1, 19 Dec), the tile unknown */
+    if (!strncmp(sl_doing, "the home", 8) || !strcmp(sl_doing, "starting")) sl_doing_is("the home, a tile turning", mt_name(s->id));
 }
 
 static void mt_page_deleted(lv_event_t *e)
@@ -1968,7 +1970,7 @@ static void mt_page_deleted(lv_event_t *e)
     home_icon_small = false;
 }
 
-/* ------------------------------------------------------------ apps list */
+/* apps list */
 static void mt_app_event(lv_event_t *e)
 {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
@@ -1984,6 +1986,15 @@ static void mt_app_event(lv_event_t *e)
     else if (lv_event_get_code(e) == LV_EVENT_CLICKED && !g_dragged)
         mt_open(mt_defs[id].action);
 }
+/* an app's row in Hebrew and Arabic: the icon on the right, the name beside it */
+static void mt_app_mirror(lv_obj_t *r, lv_obj_t *ic, lv_obj_t *l)
+{
+    if (!sl_ui_rtl()) return;
+    lv_obj_set_style_pad_left(r, 0, 0);
+    lv_obj_set_style_pad_right(r, MT_M, 0);
+    lv_obj_align(ic, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_align(l, LV_ALIGN_RIGHT_MID, -76, -2);
+}
 static void mt_app(lv_obj_t *body, int id)
 {
     lv_obj_t *r = box(body);
@@ -1995,9 +2006,10 @@ static void mt_app(lv_obj_t *body, int id)
     lv_obj_set_style_bg_color(ic, lv_color_hex(mt_tile_color()), 0);
     lv_obj_set_style_bg_opa(ic, LV_OPA_COVER, 0);
     mt_list_icon(ic, id);
-    lv_obj_t *l = mt_label(r, sl_tr(mt_defs[id].name), &ss_regular_34, LV_OPA_COVER);
+    lv_obj_t *l = mt_label(r, sl_tr(mt_name(id)), &ss_regular_34, LV_OPA_COVER);
     lv_obj_set_style_text_color(l, lv_color_hex(mt_page_ink()), 0);
     lv_obj_align(l, LV_ALIGN_LEFT_MID, 76, -2);
+    mt_app_mirror(r, ic, l);
     lv_obj_set_style_text_opa(l, 150, LV_STATE_PRESSED);
     lv_obj_set_style_translate_x(r, 4, LV_STATE_PRESSED);
     press_motion(r);
@@ -2028,6 +2040,7 @@ static void mt_app_act(lv_obj_t *body, int d)
     lv_obj_t *l = mt_label(r, sl_tr(ha_defs[d].name), &ss_regular_34, LV_OPA_COVER);
     lv_obj_set_style_text_color(l, lv_color_hex(mt_page_ink()), 0);
     lv_obj_align(l, LV_ALIGN_LEFT_MID, 76, -2);
+    mt_app_mirror(r, ic, l);
     lv_obj_set_style_text_opa(l, 150, LV_STATE_PRESSED);
     lv_obj_set_style_translate_x(r, 4, LV_STATE_PRESSED);
     press_motion(r);
@@ -2081,23 +2094,26 @@ static void metro_home_page(void)
     mt_layout(false);
     mt_queue_update();
 
-    /* apps: the same list as every home, in the order it was arranged;
-     * the pencil by the heading arranges it (an app held pins it) */
-    lv_obj_t *hr = box(body);
-    lv_obj_set_size(hr, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(hr, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(hr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_margin_top(hr, 22, 0);
-    lv_obj_set_style_margin_bottom(hr, 6, 0);
-    lv_obj_set_style_pad_right(hr, MT_M, 0);
-    lv_obj_t *h = mt_label(hr, "apps", &ss_regular_60, LV_OPA_COVER);
-    lv_obj_set_style_text_color(h, lv_color_hex(mt_page_ink()), 0);
-    lv_obj_set_style_pad_left(h, MT_M - 3, 0);
-    mt_turnstile(h, 260);
-    lv_obj_t *pen = icon_btn(hr, LV_SYMBOL_EDIT, 44, ha_arrange_cb, NULL);
-    lv_obj_set_style_text_color(lv_obj_get_child(pen, 0), lv_color_hex(mt_page_ink()), 0);
-    ha_load();
-    for (int i = 0; i < HA_N; i++) if (!ha_hidden[ha_order[i]]) mt_app_act(body, ha_order[i]);
+    if (!global_settings.sloppy_apps_folder)   /* in one folder: in Apps, a tile */
+    {
+        /* apps: the same list as every home, in the order it was arranged;
+         * the pencil by the heading arranges it (an app held pins it) */
+        lv_obj_t *hr = box(body);
+        lv_obj_set_size(hr, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(hr, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(hr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_margin_top(hr, 22, 0);
+        lv_obj_set_style_margin_bottom(hr, 6, 0);
+        lv_obj_set_style_pad_right(hr, MT_M, 0);
+        lv_obj_t *h = mt_label(hr, "apps", &ss_regular_60, LV_OPA_COVER);
+        lv_obj_set_style_text_color(h, lv_color_hex(mt_page_ink()), 0);
+        lv_obj_set_style_pad_left(h, MT_M - 3, 0);
+        mt_turnstile(h, 260);
+        lv_obj_t *pen = icon_btn(hr, LV_SYMBOL_EDIT, 44, ha_arrange_cb, NULL);
+        lv_obj_set_style_text_color(lv_obj_get_child(pen, 0), lv_color_hex(mt_page_ink()), 0);
+        ha_load();
+        for (int i = 0; i < HA_N; i++) if (!ha_hidden[ha_order[i]]) mt_app_act(body, ha_order[i]);
+    }
 
     mt.timer = lv_timer_create(mt_tick, 1000, NULL);
     mt.pet_timer = lv_timer_create(mt_pet_tick, 220, NULL);

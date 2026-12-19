@@ -1,7 +1,5 @@
-/* The transfer page a browser opens at the player's address, port 4399:
- * drop songs or folders anywhere on it, or choose them; each goes up on
- * its own request with its progress; the player adds them to the library
- * when the last one is in. Served by sloppy_share.c. */
+/* The transfer page a browser opens at the player's address, port 4399: each song goes up on its
+ * own request; the player adds them to the library when the last is in. Served by sloppy_share.c. */
 static const char sl_share_html[] =
 "<!doctype html><html lang=en><head><meta charset=utf-8>"
 "<meta name=viewport content='width=device-width,initial-scale=1'>"

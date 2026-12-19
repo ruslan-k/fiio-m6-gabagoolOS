@@ -1,7 +1,6 @@
-/* GabagoolOS screenshots: the screen as it was, made a PNG and written to
- * the card off the interface thread, and PNGs read back for the viewer.
- * Plain POSIX and lodepng (lib/lvgl/src/libs/lodepng), no Rockbox headers:
- * the encoder and the file run on a low-priority pthread of their own. */
+/* Screenshots: the screen made a PNG and written to the card, and PNGs read back for the viewer.
+ * Plain POSIX and lodepng (lib/lvgl/src/libs/lodepng), no Rockbox headers: encoding and the file
+ * run on a low-priority pthread of their own. */
 #ifndef SLOPPY_PNG_H
 #define SLOPPY_PNG_H
 

@@ -4,6 +4,12 @@
 #define FAKE_ASOUNDLIB_H
 #include <stddef.h>
 #include <errno.h>
+#ifndef EBADFD                          /* Linux's, where the test's machine has none */
+#define EBADFD 77
+#endif
+#ifndef ESTRPIPE
+#define ESTRPIPE 86
+#endif
 typedef long snd_pcm_sframes_t;
 typedef unsigned long snd_pcm_uframes_t;
 typedef struct fake_pcm snd_pcm_t;
@@ -19,6 +25,7 @@ int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int
 int snd_pcm_close(snd_pcm_t *pcm);
 int snd_pcm_nonblock(snd_pcm_t *pcm, int nonblock);
 int snd_pcm_drain(snd_pcm_t *pcm);
+int snd_pcm_resume(snd_pcm_t *pcm);
 int snd_pcm_drop(snd_pcm_t *pcm);
 int snd_pcm_prepare(snd_pcm_t *pcm);
 int snd_pcm_start(snd_pcm_t *pcm);

@@ -1,13 +1,8 @@
-/* Jellyfin and Emby: a second kind of music server beside Subsonic, on the
- * same pages, cache and settings (sloppy_subjob.inc's sj_jf_ part).
- * Included from ui_test.c after batch_abs.inc; batch_sub.inc's helpers, its
- * HTTP client (covers) and its download client (songs, by Range) do the rest.
- *   jf_tests()               in the suite
- *   SLOPPY_JF_TESTS=1        the tests alone
- *   audit screen subsonic-jellyfin (a Jellyfin server's own page)
- * A Jellyfin of our own answers on 127.0.0.1, on a thread here, over a real
- * socket; as an Emby it answers only under /emby. The requests are
- * sloppy_net.c's own client (sl_net_http_req: methods, headers, a JSON body). */
+/* Jellyfin and Emby beside Subsonic, on the same pages, cache and settings (sloppy_subjob.inc's
+ * sj_jf_ part). Included from ui_test.c after batch_abs.inc, using batch_sub.inc's helpers and
+ * clients. jf_tests() in the suite; SLOPPY_JF_TESTS=1 alone; audit screen subsonic-jellyfin. A
+ * Jellyfin of our own answers on 127.0.0.1 over a real socket (as an Emby only under /emby), to
+ * sl_net_http_req. */
 #define JF_PW "pw \"q\" \\ &x"            /* a quote and a backslash: the JSON escapes them */
 #define JF_TAIL "e5f60718293a4b5c6d7e8f90"   /* a key: the sign-ins so far in 8 hex, then this */
 #define JF_UID "4f1e2d3c4b5a69788796a5b4c3d2e1f0"
@@ -445,7 +440,7 @@ static void jf_tests(void)
         jf_hex(hx, JF_TAIL);
         assert(h_has(SL_SUB_STATE "/servers.tsv", hx) && h_has(SL_SUB_STATE "/servers.tsv", JF_UID) && h_has(SL_SUB_STATE "/servers.tsv", dev0));
         jf_hex(hx, JF_PW);
-        assert(!h_has(SL_SUB_STATE "/servers.tsv", hx) && !h_has(SL_SUB_STATE "/servers.tsv", "pw \"q\"") && !h_has("/.rockbox/sloppy/sloppy.log", "pw \"q\""));
+        assert(!h_has(SL_SUB_STATE "/servers.tsv", hx) && !h_has(SL_SUB_STATE "/servers.tsv", "pw \"q\"") && !h_has("/.rockbox/gabagool/sloppy.log", "pw \"q\""));
         /* read again from the card: the same, its kind kept */
         sl_sub_test_forget();
         struct sl_sub_server again;

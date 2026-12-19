@@ -1,10 +1,6 @@
-/* Untouched on the Mac: the real DSP (lib/rbcodec/dsp/dsp_core.c, its
- * sample input and output, PGA, the EQ, the channel stage and the
- * resampler) with every effect on, held back by dsp_set_untouched().
- * The stages the R1 has that are not built here (crossfeed, the impulse
- * response, tone controls, PBE, AFR, surround, compressor, time-stretch)
- * are empty entries: the hold skips them by their ids all the same.
- * Run by run-untouched-test.sh. */
+/* Untouched on the Mac: the real DSP (lib/rbcodec/dsp/dsp_core.c, input, output, PGA, EQ, channel
+ * stage, resampler) with every effect on, held back by dsp_set_untouched(). Stages not built here
+ * are empty entries the hold skips by id all the same. Run by run-untouched-test.sh. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>

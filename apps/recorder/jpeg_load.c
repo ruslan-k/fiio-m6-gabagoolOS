@@ -1906,7 +1906,11 @@ block_end:
                 }
             } /* for blkn */
             /* don't starve other threads while an MCU row decodes */
+#if defined(HAVE_SLOPPY_UI) && !defined(PLUGIN)
+            img_give_way();     /* every few ticks (resize.c) */
+#else
             yield();
+#endif
 #ifdef HAVE_LCD_COLOR
             unsigned int xp;
             int yp;

@@ -1,14 +1,6 @@
-/* Freaky Spoon rules: an endless climb out of a pot of soup. GPLv2+.
- *
- * Everything here follows from the seed and the steering, one fixed 1/120 s
- * step at a time, so the tests can play whole runs. World y grows downward
- * like the screen: the start plate's top is y = 0 and climbing is negative.
- *
- * Fairness: the level is a "spine" of platforms, each one always reachable
- * from the one before (sl_spoon_reach), with decoys, hazards and treats laid
- * around it. Nothing that can kill appears without warning: meatballs show
- * where they will fall first, soggy toast looks soggy, and the soup rises
- * slower than a spoon that keeps climbing. */
+/* Freaky Spoon rules. GPLv2+. Deterministic from the seed and the steering, a fixed
+ * 1/120 s step, so tests play whole runs. y grows downward (start plate top = 0).
+ * A "spine" of platforms is always reachable (sl_spoon_reach); nothing kills unwarned. */
 #ifndef SLOPPY_SPOON_STATE_H
 #define SLOPPY_SPOON_STATE_H
 #include <stdint.h>
@@ -98,7 +90,7 @@ struct sl_spoon_state {
     struct sl_spoon_item item[SL_SPOON_ITEMS];
 };
 
-/* ---- small helpers -------------------------------------------------------- */
+/* small helpers */
 static uint32_t sl_spoon_rand(struct sl_spoon_state *s)
 { s->rng = s->rng * 1664525u + 1013904223u; return s->rng >> 8; }
 static float sl_spoon_frand(struct sl_spoon_state *s, float a, float b)
@@ -157,7 +149,7 @@ static bool sl_spoon_solid(const struct sl_spoon_plat *p)
     return p->live && !p->broken && (p->type != SP_BLINK || sl_spoon_blink_on(p));
 }
 
-/* ---- building the level ----------------------------------------------------- */
+/* building the level */
 static struct sl_spoon_plat *sl_spoon_add_plat(struct sl_spoon_state *s, int type, float cx, float y, float w)
 {
     for (int i = 0; i < SL_SPOON_PLATS; i++)
@@ -411,7 +403,7 @@ static void sl_spoon_gen_unit(struct sl_spoon_state *s)
     sl_spoon_extras(s, below_y);
 }
 
-/* ---- starting ------------------------------------------------------------------ */
+/* starting */
 static void sl_spoon_init(struct sl_spoon_state *s, uint32_t seed)
 {
     *s = (struct sl_spoon_state){0};
@@ -438,7 +430,7 @@ static void sl_spoon_start(struct sl_spoon_state *s)
     s->time = 0;
 }
 
-/* ---- events ----------------------------------------------------------------- */
+/* events */
 static void sl_spoon_meatball(struct sl_spoon_state *s, float x)
 {
     struct sl_spoon_foe *f = sl_spoon_add_foe(s, SF_MEATBALL);
@@ -505,7 +497,7 @@ static float sl_spoon_gravity(const struct sl_spoon_state *s)
 static float sl_spoon_bounce(const struct sl_spoon_state *s, float v)
 { return s->event == SE_LOWG && s->event_state == SE_ON ? v * 0.78f : v; }
 
-/* ---- scoring ------------------------------------------------------------------- */
+/* scoring */
 static void sl_spoon_points(struct sl_spoon_state *s, int pts) { s->score += pts * s->mult; }
 static void sl_spoon_combo(struct sl_spoon_state *s, bool perfect, float x, float y)
 {
@@ -525,7 +517,7 @@ static void sl_spoon_combo(struct sl_spoon_state *s, bool perfect, float x, floa
     s->mult = 1;
 }
 
-/* ---- dying ------------------------------------------------------------------------ */
+/* dying */
 static void sl_spoon_die(struct sl_spoon_state *s, int cause)
 {
     s->alive = false;
@@ -551,7 +543,7 @@ static bool sl_spoon_hit(struct sl_spoon_state *s, int cause)
     return false;
 }
 
-/* ---- one step ---------------------------------------------------------------------- */
+/* one step */
 static void sl_spoon_land(struct sl_spoon_state *s, int i)
 {
     struct sl_spoon_plat *p = &s->plat[i];

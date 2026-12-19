@@ -1,9 +1,6 @@
-/* The EQ's DSP on the Mac: the real lib/rbcodec/dsp/eq.c and dsp_filter.c,
- * driven through eq.c's own entry points (dsp_set_eq_coefs, its process
- * function), against
- *   - the eq.c from before typed bands (old_*), for bit-exact old EQs, and
- *   - a double-precision RBJ cookbook reference, for the typed bands.
- * Run by run-eq-dsp-test.sh, which builds the old eq.c beside it. */
+/* The EQ's DSP on the Mac: the real eq.c and dsp_filter.c through eq.c's own entry points,
+ * against the eq.c from before typed bands (old_*, bit-exact old EQs) and a double RBJ
+ * cookbook reference (typed bands). run-eq-dsp-test.sh builds the old eq.c beside it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -114,14 +111,9 @@ static double bq_mag(const struct bq *f, double fhz, double fs)
     return sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
 }
 
-/* ---- 1. old EQs: the fixed layout (EQ_TYPE_AUTO, Q up to 6.4) as every
- * EQ saved before typed bands has it, now on the typed biquads, against
- * the old eq.c on its old 32-bit filters: the same response within 0.1 dB
- * from 20 Hz to 20 kHz at every rate. Measured through each eq.c's own
- * entry points with a multitone: every frequency at once, each a whole
- * number of cycles in a 2 s window after the bands have settled, so the
- * old filters' truncation (a DC offset, limit cycles) stays out of the
- * response as it stays out of what anyone hears as tone. */
+/* ---- 1. old EQs: the fixed layout (EQ_TYPE_AUTO, Q up to 6.4) on the typed biquads matches
+ * the old eq.c within 0.1 dB, 20 Hz to 20 kHz at every rate. Measured with a settled multitone,
+ * whole cycles in a 2 s window, so the old filters' truncation stays out of the response. */
 #define LEG_Q_MAX 64                        /* Q 6.4: the old filters' ceiling */
 #define LEG_TONES 80
 static double leg_worst = 0, leg_new_worst = 0, leg_old_worst = 0;
@@ -571,10 +563,8 @@ static void test_overload(void)
     CHECK(worst <= 2, "no recovery from full-range noise: %d", worst);
 }
 
-/* ---- 6. an edit mid-stream: no click. The same sine through one band
- * held still, and through one edited every 10 ms (Q 6.4 / 6.5, the fixed
- * layout's type / its own, as a drag does): they differ by what Q 6.5
- * does, no more. */
+/* ---- 6. an edit mid-stream: no click. One band held still and one edited every 10 ms
+ * (Q 6.4 / 6.5, as a drag does) differ by what Q 6.5 does, no more. */
 static void test_switch(void)
 {
     enum { N = 48000 };

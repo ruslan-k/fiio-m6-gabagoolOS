@@ -1,12 +1,6 @@
-/* GabagoolOS QR codes: text into a QR code the phone's camera opens.
- * Written for GabagoolOS from ISO/IEC 18004 (GPLv2+, as the rest of
- * apps/sloppy): byte mode, error correction level M, versions 1 to 10
- * (up to 213 bytes, a web address with room to spare), the mask with the
- * lowest penalty. No LVGL, no Rockbox, no I/O, no allocation.
- *
- *   struct sl_qr q;
- *   if (sl_qr_make(&q, "http://10.0.0.4:4399")) ... sl_qr_dark(&q, x, y) ...
- */
+/* GabagoolOS QR codes from ISO/IEC 18004 (GPLv2+): byte mode, level M,
+ * versions 1 to 10 (up to 213 bytes), lowest-penalty mask. No LVGL, Rockbox,
+ * I/O or allocation. */
 #ifndef SLOPPY_QR_H
 #define SLOPPY_QR_H
 #include <stdbool.h>

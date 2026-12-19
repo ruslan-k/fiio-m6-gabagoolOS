@@ -49,7 +49,19 @@ unsigned short percent_to_volt_charge[11] =
  * on (4 Dec) showed 8 % in its last minute. So the voltage under that
  * load caps the number too, from 60 % down (mV for each percent, about
  * 8.5 minutes playing each); dark and idle the voltage reads higher and
- * the cap only bites in the last few percent. Not on the charger. */
+ * the cap only bites in the last few percent. Not on the charger.
+ * The cap reads the voltage held over the last minutes, not one sample:
+ * a dip of a second (waking from sleep, a Wi-Fi burst) once capped a
+ * player resting at 4021 mV from 77 % to 59 % for good, because the
+ * number never rises again on battery. A real load holds its voltage
+ * down; the held reading falls 1 mV every 2 s to meet it.
+ * The cap bites only in the bottom quarter, where the gauge reads high:
+ * above it a light load (the screen dark, Bluetooth looking for
+ * headphones) sags as low as music does, and the cap took a player whose
+ * gauge fell evenly from 83 to 5 over ten hours down from 80 % to 54 % in
+ * minutes, then held it at 20 % for an hour and a half (16 Dec). On
+ * battery the number also falls at most 1 % a minute above 5 %, so it
+ * never jumps. */
 static const unsigned short r1_load_mv[61] =
 {
     3504, 3556, 3597, 3616, 3627, 3632, 3637, 3643, 3647, 3658,
@@ -69,6 +81,9 @@ int r1_battery_level(int gauge, int millivolts, bool charging)
 {
     static int shown = -1;
     static long rose_tick;
+    static int held_mv;                  /* 0: none yet */
+    static long held_tick;
+    static long fell_tick;
     int level;
 
     if (gauge < 0)
@@ -83,10 +98,23 @@ int r1_battery_level(int gauge, int millivolts, bool charging)
         while (level < 6 && millivolts >= r1_tail_mv[level + 1])
             level++;
     }
-    if (!charging && millivolts >= 3000 && millivolts < r1_load_mv[60])   /* < 3 V: not read */
+    if (charging || millivolts < 3000)   /* < 3 V: not read */
+        held_mv = 0;
+    else if (!held_mv || millivolts >= held_mv)
+    {
+        held_mv = millivolts;
+        held_tick = current_tick;
+    }
+    else if (TIME_AFTER(current_tick, held_tick + 2*HZ))
+    {
+        int fall = (current_tick - held_tick) / (2*HZ);
+        held_mv = held_mv - fall > millivolts ? held_mv - fall : millivolts;
+        held_tick += fall * 2*HZ;
+    }
+    if (held_mv && held_mv < r1_load_mv[25])
     {
         int cap = 0;
-        while (cap < 60 && millivolts >= r1_load_mv[cap + 1])
+        while (cap < 25 && held_mv >= r1_load_mv[cap + 1])
             cap++;
         if (level > cap)
             level = cap;
@@ -103,8 +131,17 @@ int r1_battery_level(int gauge, int millivolts, bool charging)
         else
             level = shown + 1;
     }
+    if (shown > 5 && level < shown && !charging && held_mv >= r1_load_mv[5])   /* near empty: at once, for the countdown */
+    {
+        if (TIME_BEFORE(current_tick, fell_tick + 60*HZ))
+            level = shown;
+        else
+            level = shown - 1;
+    }
     if (shown < 0 || level > shown)
         rose_tick = current_tick;
+    if (shown < 0 || level < shown)
+        fell_tick = current_tick;
     shown = level;
     return level;
 }

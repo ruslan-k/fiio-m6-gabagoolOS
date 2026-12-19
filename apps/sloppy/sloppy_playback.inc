@@ -1,7 +1,4 @@
-/* ================================================================
- *  Milestone 2: song actions, queue, Up Next, crossfade, EQ,
- *  quick panel.
- * ================================================================ */
+/* Song actions, queue, Up Next, crossfade, EQ, quick panel. */
 
 static void anim_prop(lv_obj_t *o, lv_anim_exec_xcb_t cb, int from, int to, int ms,
                       lv_anim_completed_cb_t done)
@@ -52,7 +49,7 @@ static lv_obj_t *icon_btn(lv_obj_t *parent, const char *sym, int size, lv_event_
     return b;
 }
 
-/* ------------------------------------------------------ queue actions */
+/* queue actions */
 static bool something_playing(void) { return (audio_status() & AUDIO_STATUS_PLAY) != 0; }
 static bool uq_open;
 static void uq_rebuild_soon(void);
@@ -78,10 +75,11 @@ static void q_add(int t)
     if (uq_open) uq_rebuild_soon();
 }
 
-/* --------------------------------------------------------- song sheet */
+/* song sheet */
 static lv_obj_t *acts_scrim, *acts;
 static int acts_track = -1;
 static bool acts_open_now;
+static unsigned acts_gen;                 /* each use of the sheet (acts_begin) */
 
 static void acts_close_ms(int ms)
 {
@@ -185,7 +183,8 @@ static void song_info_page(int t)
         struct tm tm;
         if (gmtime_r(&at, &tm) && tm.tm_year > 90 && tm.tm_mon >= 0 && tm.tm_mon < 12)
         {
-            snprintf(b, sizeof b, "%d %s %d", tm.tm_mday, sl_tr(mon[tm.tm_mon]), tm.tm_year + 1900);
+            if (global_settings.sloppy_language) sl_date_dm(b, sizeof b, tm.tm_mday, tm.tm_mon, mon[tm.tm_mon], tm.tm_year + 1900);
+            else snprintf(b, sizeof b, "%d %s %d", tm.tm_mday, mon[tm.tm_mon], tm.tm_year + 1900);
             song_info_line(g, sl_tr("Added"), b);
         }
     }
@@ -269,10 +268,13 @@ static void acts_begin(void)
         lv_obj_add_flag(acts, LV_OBJ_FLAG_CLICKABLE);   /* swallow taps */
         lv_obj_remove_flag(acts, LV_OBJ_FLAG_EVENT_BUBBLE);
     }
+    acts_gen++;
     lv_obj_clean(acts);
     /* Zune: a black sheet, square, its actions in lowercase */
     lv_obj_set_style_bg_color(acts, lv_color_hex(C_SHEET), 0);   /* the theme as it is now */
     lv_obj_set_style_radius(acts, sl_zune() ? 0 : SL_R_XL, 0);
+    if (sl_comic()) sl_elevate(acts, SL_E3, 0);   /* the comic ones: an ink line and a hard shadow */
+    else { lv_obj_set_style_outline_width(acts, 0, 0); lv_obj_set_style_shadow_width(acts, 0, 0); }
 }
 static void acts_show(void)
 {
@@ -380,11 +382,11 @@ static void acts_open(int t)
 }
 static void acts_open_np(int t) { acts_np = true; acts_open(t); }
 
-/* ------------------------------------------- album and artist sheets */
-/* Hold an album's cover (#137) or an artist's row: play, shuffle, queue or
- * keep it in a playlist without opening it (#114); Select starts picking
- * there, with this one picked. */
+/* album and artist sheets */
+/* Hold an album's cover or an artist's row: play, shuffle, queue or keep it in a playlist without
+ * opening it; Select starts picking there, with this one picked. */
 static void q_add_many(const int *l, int n);
+static void q_add_many_at(const int *l, int n, bool next);
 static void sel_start(int kind, void *view, lv_obj_t *page, int first);
 static void sel_paint_artist(lv_obj_t *r, bool on);
 static void sel_refresh_async(void *p);
@@ -393,7 +395,7 @@ static lv_obj_t *top_body(void) { return lv_obj_get_child(pages[npages - 1], 1);
 static void album_act_cb(lv_event_t *e)
 {
     intptr_t v = (intptr_t)lv_event_get_user_data(e);
-    int a = (int)(v >> 3), k = (int)(v & 7);
+    int a = (int)(v >> 4), k = (int)(v & 15);
     acts_close();
     if (a < 0 || a >= sl_lib.n_albums) return;
     const struct sl_album *al = &sl_lib.albums[a];
@@ -401,6 +403,7 @@ static void album_act_cb(lv_event_t *e)
     {
         case 0: case 1: if (play_album(a, 0, k == 1)) np_show_auto(); break;
         case 2: q_add_many(al->tracks, al->n_tracks); break;
+        case 7: q_add_many_at(al->tracks, al->n_tracks, true); break;
         case 3: pl_open_many(al->tracks, al->n_tracks); break;
         case 4:
             for (int j = 0; j < sl_lib.n_albums; j++)
@@ -418,6 +421,7 @@ static void album_act_cb(lv_event_t *e)
             if (album_view && lv_obj_get_parent(album_view->body) == pages[npages - 1])
                 sel_start(SEL_ALBUMS, album_view, pages[npages - 1], a);
             break;
+        case 8: album_delete_ask(a); break;
         case 6:
         {
             bool on = !fav_has(a);
@@ -437,9 +441,10 @@ static void album_acts_open(int a, bool pick)
     if (al->year) snprintf(b, sizeof b, "%s · %d · %s", al->artist, al->year, sg);
     else snprintf(b, sizeof b, "%s · %s", al->artist, sg);
     acts_head(a, al->title, b);
-    intptr_t v = (intptr_t)a << 3;
+    intptr_t v = (intptr_t)a << 4;
     acts_row_cb(LV_SYMBOL_PLAY, "Play", album_act_cb, v | 0);
     acts_row_cb(LV_SYMBOL_SHUFFLE, "Shuffle", album_act_cb, v | 1);
+    acts_row_cb(LV_SYMBOL_NEXT, "Play next", album_act_cb, v | 7);
     acts_row_cb(LV_SYMBOL_LIST, "Add to queue", album_act_cb, v | 2);
     acts_row_cb(LV_SYMBOL_PLUS, "Add to playlist", album_act_cb, v | 3);
     acts_row_cb(LV_SYMBOL_AUDIO, "Go to artist", album_act_cb, v | 4);
@@ -447,6 +452,7 @@ static void album_acts_open(int a, bool pick)
     lv_obj_t *heart = sl_icon(lv_obj_get_child(acts, -1), IC_HEART, 24, C_TEXT, C_SHEET);   /* a heart, as the album page's */
     sl_align(heart, LV_ALIGN_LEFT_MID, 16, 0);
     if (pick) acts_row_cb(LV_SYMBOL_OK, "Select", album_act_cb, v | 5);
+    if (fm_del_allowed()) acts_row_cb(LV_SYMBOL_TRASH, "Delete album", album_act_cb, v | 8);   /* as Files may */
     acts_show();
 }
 static void album_long_cb(lv_event_t *e)
@@ -495,7 +501,7 @@ static void artist_long_cb(lv_event_t *e)
     artist_acts_open((int)(intptr_t)lv_obj_get_user_data(r) - 1);
 }
 
-/* ------------------------------------------------------- the play menu */
+/* the play menu */
 /* Songs, Albums and Artists: Play and Shuffle in the header, and beside
  * them "more": play in order, shuffle, add one at random, go to the song
  * playing, and Select. */
@@ -746,7 +752,7 @@ static void row_long_cb(lv_event_t *e)
     lv_indev_wait_release(lv_indev_active());
 }
 
-/* ------------------------------------------------------------ Up Next */
+/* Up Next */
 static lv_obj_t *uq, *uq_list;
 static bool uq_dragging;
 static int uq_snapshot_amount, uq_snapshot_current;
@@ -757,12 +763,19 @@ static lv_obj_t *uq_queue_rows[UQ_QMAX], *uq_drag_row;
 static int uq_queue_k, uq_queue_run;    /* the next queued row to make, and how many are queued */
 static int uq_next_indexes[60], uq_next_count;
 static lv_obj_t *uq_next_rows[60];
-/* Each row reads its file name and cover from the card: 60 at once held
- * the open 605 ms on the R1 with a 4248-song list. The sheet opens with
- * the first few next-up rows; the rest follow while it sits still, or as
- * the list nears its end. */
+/* Each row reads its file name and cover from the card (60 at once held the open ~600 ms), so the
+ * sheet opens with the first few next-up rows; the rest follow while it sits still or as the list
+ * nears its end. */
 #define UQ_FIRST 10
 static int uq_next_k, uq_next_ahead;     /* the next row's place in play order, and the last */
+/* A rebuild while open keeps the song rows it can, keyed by track and kind (Earlier, playing, queue
+ * or Next up), so a skip moves rows instead of making them again (~7 ms per row on the R1). */
+#define UQ_EARLIER 16
+#define UQ_ROWS (UQ_QMAX + 60 + 1 + UQ_EARLIER)
+struct uq_kept { lv_obj_t *row; int key; };
+static struct uq_kept uq_kept[UQ_ROWS], uq_pool[UQ_ROWS];   /* the rows shown, and last build's while building */
+static lv_obj_t *uq_pool_by_ptr[UQ_ROWS];
+static int uq_kept_n, uq_pool_n, uq_pool_at, uq_rows_made, uq_made;   /* rows made in all, and by the last build */
 static uint32_t uq_scrolled_at;
 static int uq_drag_group;
 static lv_timer_t *uq_rebuild_timer;
@@ -998,10 +1011,86 @@ static void uq_handle_cb(lv_event_t *e)
     }
 }
 
+/* Rows are kept only while the sheet stays open in one look: opened again,
+ * or in a new theme, language, text size or accent, they are all made new. */
+static bool uq_rows_keep(void)
+{
+    static int look[5];
+    int now[5] = { sl_theme(), sl_ui_rtl(), sl_text_step, (int)global_settings.sloppy_accent_color,
+                   global_settings.sloppy_language };
+    bool same = !memcmp(look, now, sizeof now);
+    memcpy(look, now, sizeof now);
+    return uq_open && same;
+}
+/* under a finger: made again, as before, so a press never lands on a row moved under it */
+static bool uq_pressed(lv_obj_t *r)
+{
+    if (lv_obj_has_state(r, LV_STATE_PRESSED)) return true;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(r); i++)
+        if (lv_obj_has_state(lv_obj_get_child(r, i), LV_STATE_PRESSED)) return true;
+    return false;
+}
+static int uq_ptr_cmp(const void *a, const void *b)
+{
+    uintptr_t x = (uintptr_t)*(lv_obj_t *const *)a, y = (uintptr_t)*(lv_obj_t *const *)b;
+    return x < y ? -1 : x > y;
+}
+/* where last build's row for this key is, or -1 */
+static int uq_pool_find(int key)
+{
+    for (int i = 0; i < uq_pool_n; i++)
+    {
+        int j = (uq_pool_at + i) % uq_pool_n;   /* the one wanted is most often the next kept */
+        if (uq_pool[j].row && uq_pool[j].key == key) return j;
+    }
+    return -1;
+}
+static lv_obj_t *sw_row;                 /* sloppy_swipe.inc: the row being swiped */
+/* last build's row for this key, moved to the end of the list */
+static lv_obj_t *uq_take(int key)
+{
+    int j = uq_pool_find(key);
+    if (j < 0) return NULL;
+    lv_obj_t *r = uq_pool[j].row;
+    uq_pool[j].row = NULL;
+    uq_pool_at = j + 1;
+    lv_obj_move_to_index(r, -1);
+    lv_anim_delete(r, set_ty);           /* shifted by a drag: the new order puts it there */
+    set_ty(r, 0);
+    return r;
+}
+static void uq_keep(lv_obj_t *r, int key)
+{
+    if (uq_kept_n < UQ_ROWS) uq_kept[uq_kept_n++] = (struct uq_kept){ r, key };
+}
+#include "src/misc/lv_event_private.h"
+/* a kept row's callbacks are told its new place */
+static void uq_cb_data(lv_obj_t *o, lv_event_cb_t cb, int v)
+{
+    for (uint32_t i = 0; i < lv_obj_get_event_count(o); i++)
+    {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(o, i);
+        if (lv_event_dsc_get_cb(d) == cb) d->user_data = (void *)(intptr_t)v;
+    }
+}
 static lv_obj_t *uq_row(int idx, int k, const char *path, bool now)
 {
-    int t = sl_lib_find_path(path);
-    lv_obj_t *r = box(uq_list);
+    int t = sl_lib_find_path(path), key = t * 4 + (now ? 1 : 2);
+    lv_obj_t *r = t >= 0 ? uq_take(key) : NULL;
+    if (r)
+    {
+        lv_obj_set_user_data(r, (void *)(intptr_t)idx);
+        if (!now)
+        {
+            uq_cb_data(r, uq_jump_cb, k);
+            for (uint32_t i = 0; i < lv_obj_get_child_count(r); i++)
+                uq_cb_data(lv_obj_get_child(r, i), uq_remove_cb, idx);
+        }
+        uq_keep(r, key);
+        return r;
+    }
+    uq_rows_made++;
+    r = box(uq_list);
     lv_obj_set_size(r, lv_pct(100), UQ_ROW_H - 4);
     lv_obj_add_style(r, &st_row, 0);
     lv_obj_set_user_data(r, (void *)(intptr_t)idx);
@@ -1052,11 +1141,12 @@ static lv_obj_t *uq_row(int idx, int k, const char *path, bool now)
         lv_obj_add_event_cb(h, uq_handle_cb, LV_EVENT_ALL, NULL);
     }
     sw_attach(r, t);
+    if (t >= 0) uq_keep(r, key);
     return r;
 }
 
 /* a row's file name, timed: with the card's cache cold (memory short over
- * Bluetooth) these reads were most of a 411 ms build (a test R1, Nov 12) */
+ * Bluetooth) these reads were most of a 411 ms build */
 static uint32_t uq_names_ms;
 static int uq_track_info(int idx, struct playlist_track_info *info)
 {
@@ -1112,17 +1202,19 @@ static void uq_build(void)
 {
     uint32_t started = sl_ms();
     uq_names_ms = 0;
-    /* A rebuild replaces every row, so no drag can survive it: reset the
+    int made = uq_rows_made;
+    /* A rebuild makes the lifted row again, so no drag can survive it: reset the
      * drag state so a lost release can't strand the list unscrollable. */
     uq_dragging = false;
     if (uq_settle_timer) lv_timer_pause(uq_settle_timer);
     if (uq_list) lv_obj_add_flag(uq_list, LV_OBJ_FLAG_SCROLLABLE);
     uq_build_rows();
+    uq_made = uq_rows_made - made;
     /* Rows that were translated or shadowed during a drag can leave pixels
      * outside the rebuilt rows' areas; repaint the whole sheet once. */
     if (uq) lv_obj_invalidate(uq);
-    sl_log("up next built: %d tracks, %d queued rows, %d next rows, %lu ms (%lu reading names)",
-           playlist_amount(), uq_queue_count, uq_next_count, (unsigned long)(sl_ms() - started), (unsigned long)uq_names_ms);
+    sl_log("up next built: %d tracks, %d queued rows, %d next rows, %d made, %lu ms (%lu reading names)",
+           playlist_amount(), uq_queue_count, uq_next_count, uq_made, (unsigned long)(sl_ms() - started), (unsigned long)uq_names_ms);
 }
 #include "sloppy_history_state.h"     /* SL_HIST_VALID_CLOCK */
 static int hist_recent_when(int *out, uint32_t *when, int max);   /* sloppy_history.inc */
@@ -1258,28 +1350,46 @@ static void uq_day_label(char *b, size_t n, uint32_t when, uint32_t now)
     else if (da == dn - 1 || (d.tm_yday == 0 && a.tm_year == d.tm_year - 1 && a.tm_mon == 11 && a.tm_mday == 31)) strlcpy(b, sl_tr("YESTERDAY"), n);
     else
     {
-        snprintf(up, sizeof up, "%s %d %s", sl_tr(days[a.tm_wday % 7]), a.tm_mday, sl_tr(months[a.tm_mon % 12]));
+        sl_date_line(up, sizeof up, days[a.tm_wday % 7], a.tm_mday, a.tm_mon % 12, months[a.tm_mon % 12]);
         strlcpy(b, sl_upper(up, up, sizeof up), n);
     }
 }
-#define UQ_EARLIER 16
 static void uq_build_rows(void)
 {
     int previous_scroll = lv_obj_get_scroll_y(uq_list), prev_queue = uq_queue_count;
-    /* a rebuild while open keeps the place: the rows down to it and a
-     * screenful more, not all that were there (60 held the R1 ~600 ms on
-     * each song change); the rest follow as on open */
+    /* a rebuild while open keeps the place: the rows down to it and a screenful more, past that
+     * only rows kept from before (remaking all 60 cost ~600 ms per song change); the rest follow as
+     * on open */
     int want = UQ_FIRST;
     if (uq_open && uq_next_count > want)
     {
         want += previous_scroll / UQ_ROW_H;
         if (want > uq_next_count) want = uq_next_count;
     }
-    /* lv_obj_clean scrolls a scrolled list back to its top, and that
-     * scroll's event asked for more rows after rows just deleted (the same
-     * fault froze Files, 29 Nov) */
+    /* lv_obj_clean scrolls a scrolled list back to its top, and that scroll's event asks for more
+     * rows after rows just deleted. A row being swiped, lifted by a drag or under a finger is made
+     * again. */
     uq_cleaning = true;
-    lv_obj_clean(uq_list);
+    uq_pool_n = uq_pool_at = 0;
+    if (uq_rows_keep())
+    {
+        /* the rows that can stay; the rest of the list goes */
+        for (int i = 0; i < uq_kept_n; i++)
+        {
+            lv_obj_t *r = uq_kept[i].row;
+            if (r == sw_row || r == uq_drag_row || lv_obj_has_flag(r, LV_OBJ_FLAG_FLOATING) || uq_pressed(r)) continue;
+            uq_pool_by_ptr[uq_pool_n] = r;
+            uq_pool[uq_pool_n++] = uq_kept[i];
+        }
+        qsort(uq_pool_by_ptr, uq_pool_n, sizeof uq_pool_by_ptr[0], uq_ptr_cmp);
+        for (int32_t i = (int32_t)lv_obj_get_child_count(uq_list) - 1; i >= 0; i--)
+        {
+            lv_obj_t *c = lv_obj_get_child(uq_list, i);   /* NULL past the end: a swiped row takes its strip along */
+            if (c && !bsearch(&c, uq_pool_by_ptr, uq_pool_n, sizeof uq_pool_by_ptr[0], uq_ptr_cmp)) lv_obj_delete(c);
+        }
+    }
+    else lv_obj_clean(uq_list);
+    uq_kept_n = 0;
     uq_cleaning = false;
     uq_hist_mark = NULL;
     q_tidy();
@@ -1309,7 +1419,11 @@ static void uq_build_rows(void)
         uq_day_label(head, sizeof head, when[k], now);
         if (strcmp(head, day)) { strlcpy(day, head, sizeof day); section(uq_list, day); }
         shown_earlier++;
-        lv_obj_t *r = box(uq_list);
+        lv_obj_t *r = uq_take(t * 4);
+        if (r) { uq_keep(r, t * 4); continue; }
+        uq_rows_made++;
+        r = box(uq_list);
+        uq_keep(r, t * 4);
         lv_obj_set_size(r, lv_pct(100), 64);
         lv_obj_add_style(r, &st_row, 0);
         lv_obj_add_style(r, &st_row_pr, LV_STATE_PRESSED);
@@ -1347,10 +1461,9 @@ static void uq_build_rows(void)
         uq_row(cur, 0, now_path, true);
     }
 
-    /* Rows in play order: the queued run (sloppy_queue.h keeps it whole,
-     * straight after this song), then what follows it. The flags come from
-     * memory; a file name is read (card I/O without dircache) only for the
-     * rows that are shown. */
+    /* Rows in play order: the queued run (sloppy_queue.h keeps it whole, straight after this song),
+     * then what follows. Flags come from memory; a file name is read (card I/O without dircache)
+     * only for rows shown. */
     int queued = q_run(), ahead = q_ahead();
     char b[64];
     /* nothing queued and nothing after: one empty state, not two headings
@@ -1404,11 +1517,14 @@ static void uq_build_rows(void)
     else if (!empty)
         section(uq_list, "NEXT UP");
     int rest = 0, k;
-    for (k = queued + 1; k <= ahead && rest < want; k++)
+    for (k = queued + 1; k <= ahead && uq_next_count < 60; k++)
     {
         int idx = (cur + k) % amount;
         if (uq_track_info(idx, &info) >= 0)
         {
+            /* past the place, only the rows kept from before: making the
+             * rest waits for the list to sit still, as on open */
+            if (rest >= want && uq_pool_find(sl_lib_find_path(info.filename) * 4 + 2) < 0) break;
             uq_next_indexes[uq_next_count] = idx;
             uq_next_rows[uq_next_count++] = uq_row(idx, k, info.filename, false);
             rest++;
@@ -1422,6 +1538,13 @@ static void uq_build_rows(void)
         lv_obj_t *e = text(uq_list, queued ? "Nothing after your queue." : "Nothing after this song.", &ss_regular_18, C_DIM);
         lv_obj_set_style_pad_all(e, 10, 0);
     }
+    /* last build's rows not shown now */
+    uq_cleaning = true;
+    for (int i = 0; i < uq_pool_n; i++)
+        if (uq_pool[i].row) lv_obj_delete(uq_pool[i].row);
+    uq_cleaning = false;
+    uq_pool_n = 0;
+    uq_drag_row = NULL;                  /* lifted by a drag and made again, or gone */
     lv_obj_t *clr = lv_obj_get_child(lv_obj_get_child(uq, 1), 1);
     if (queued) lv_obj_remove_flag(clr, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(clr, LV_OBJ_FLAG_HIDDEN);
@@ -1431,10 +1554,9 @@ static void uq_build_rows(void)
     lv_obj_scroll_to_y(uq_list, previous_scroll, LV_ANIM_OFF);
 }
 
-/* Pulling the sheet down, from its header anywhere, or from the list once
- * it is scrolled to the top: the sheet follows the finger (touch_read's
- * G_SHEET), and closes on a long enough pull or a flick. A drag handle
- * keeps reordering, and a sideways swipe stays a row swipe. */
+/* Pulling the sheet down from its header, or from the list scrolled to the top, follows the finger
+ * (touch_read's G_SHEET) and closes on a long pull or a flick. A drag handle still reorders; a
+ * sideways swipe stays a row swipe. */
 #define UQ_TOP 48
 static bool uq_sheet_grab(lv_obj_t *hit)
 {
@@ -1513,7 +1635,7 @@ static void uq_show(void)
         lv_obj_set_size(uq, W, H - 48);
         lv_obj_set_pos(uq, 0, 48);
         lv_obj_set_style_radius(uq, SL_R_LG, 0);
-        lv_obj_set_style_bg_color(uq, lv_color_hex(0x1b2a3a), 0);
+        lv_obj_set_style_bg_color(uq, lv_color_hex(C_SHEET), 0);
         lv_obj_set_style_bg_opa(uq, LV_OPA_COVER, 0);
         sl_elevate(uq, SL_E4, 0);
         lv_obj_add_flag(uq, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_USER_1);
@@ -1554,7 +1676,7 @@ static void uq_show(void)
     /* the theme, each time (the sheet is built once): Zune's is black,
      * square, its title big and lowercase */
     /* light: a white sheet, as its rows are drawn in the theme's ink */
-    lv_obj_set_style_bg_color(uq, lv_color_hex(sl_zune() ? 0x050505 : sl_theme() == 1 ? C_CARD : 0x1b2a3a), 0);
+    lv_obj_set_style_bg_color(uq, lv_color_hex(sl_zune() ? 0x050505 : sl_theme() == 1 ? C_CARD : sl_navy() ? 0x1b2a3a : C_SHEET), 0);   /* the sheets' grey (Navy: its blue) */
     lv_obj_set_style_radius(uq, sl_zune() ? 0 : SL_R_LG, 0);
     lv_obj_set_style_bg_color(lv_obj_get_child(uq, 0), sl_theme() == 1 ? lv_color_hex(C_DIM) : lv_color_white(), 0);
     {
@@ -1586,7 +1708,7 @@ static void uq_show(void)
     anim_prop(uq, set_ty, from, 0, SL_T_PAGE, NULL);
 }
 
-/* --------------------------------------------------------- crossfade */
+/* crossfade */
 static int xf_seconds(void)
 {
     return global_settings.crossfade == CROSSFADE_ENABLE_OFF ? 0 : global_settings.crossfade_fade_out_duration;
@@ -1799,14 +1921,10 @@ static void style_switch(lv_obj_t *sw)
     lv_obj_set_ext_click_area(sw, (SL_TAP - 36) / 2);   /* the 36 px track takes a finger-sized tap */
 }
 
-/* --------------------------------------------------------- equalizer */
-/* A ten-band octave graphic equalizer on Rockbox's DSP: a low shelf, eight
- * peaking bands and a high shelf. The bands sit on the ISO octave centres.
- * Peaking bands use Q 1.41, the bandwidth of one octave, so a band moves its
- * own octave and neighbours do not pile up. The shelves turn over at the
- * band edge (44 Hz, 11.3 kHz), so the 31 Hz and 16 kHz bands reach their
- * gain where their label says. The graph draws the response the DSP applies,
- * computed from the same RBJ filter formulas. */
+/* equalizer */
+/* Ten-band octave EQ on Rockbox's DSP: low shelf, eight peaks at Q 1.41 (one octave, so neighbours
+ * don't pile up), high shelf, on ISO centres. Shelves turn over at the band edge (44 Hz, 11.3 kHz)
+ * so 31 Hz and 16 kHz reach their labelled gain. The graph uses the DSP's RBJ formulas. */
 #define EQ_MAX_DB 12
 static const char *eq_names[EQ_NUM_BANDS] = { "31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k" };
 static const int eq_centres[EQ_NUM_BANDS] = { 31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 };
@@ -1833,7 +1951,7 @@ static void eq_level_refresh(void);
 static int set_text_h(const char *s, const lv_font_t *f, int w);
 static lv_obj_t *eq_labels[EQ_NUM_BANDS], *eq_prof_row, *eq_chips_box, *eq_pq_row, *eq_presets_head;
 /* curves of your own, saved by name: a line each, "name<TAB>ten gains in dB" */
-#define EQ_MINE_FILE ROCKBOX_DIR "/sloppy/eq-presets.txt"
+#define EQ_MINE_FILE ROCKBOX_DIR "/gabagool/eq-presets.txt"
 #define EQ_MINE_MAX 8
 static struct { char name[24]; signed char g[EQ_NUM_BANDS]; } eq_mine[EQ_MINE_MAX];
 static int eq_n_mine;
@@ -1843,11 +1961,9 @@ static int eq_sel = 4;                      /* the band the readout and -/+ adju
 
 static int eq_gain(int i) { return global_settings.eq_band_settings[i].gain / 10; }
 
-/* A headphone profile from AutoEq: each band keeps the frequency and Q the
- * profile gave it, and the graph shows that curve. Without one the bands
- * sit on the octaves above. The profile's name lives in a file of its own,
- * so the bands' own settings carry the rest. */
-#define EQ_PROFILE_FILE ROCKBOX_DIR "/sloppy/eq-profile.txt"
+/* An AutoEq headphone profile keeps each band's own frequency and Q, and the graph shows that
+ * curve; without one the bands sit on the octaves. The profile's name lives in a file of its own. */
+#define EQ_PROFILE_FILE ROCKBOX_DIR "/gabagool/eq-profile.txt"
 #define EQ_AUTOEQ_DIR   "/AutoEq"
 static char eq_profile[64];
 static bool eq_profile_read;
@@ -1865,7 +1981,7 @@ static void eq_profile_save(const char *name)
     strlcpy(eq_profile, name, sizeof eq_profile);
     eq_profile_read = true;
     if (!name[0]) { remove(EQ_PROFILE_FILE); return; }
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     /* through a .tmp: emptied by a power cut, the bands would quietly
      * turn back into octaves */
     int fd = open(EQ_PROFILE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -1933,10 +2049,9 @@ static void eq_apply_all(void)
             if (!eq_kind_is_pass(eq_band_kind(i, a)) && a->gain > maxg) maxg = a->gain;
         }
     }
-    /* overlapping bands can pass any one band's boost, and a sharp shelf or
-     * pass filter rings past its own: the curve's highest point, an
-     * eightieth of a decade apart, and around each band a 48th of an
-     * octave apart, where a Q 20 resonance hides between the others */
+    /* overlapping bands can pass any one band's boost, and a sharp shelf or pass filter rings past
+     * its own: sample the curve every 1/80 decade, and every 1/48 octave around each band, where a
+     * Q 20 resonance hides */
     if (any)
     {
         static float oct48[49];
@@ -2283,7 +2398,7 @@ static void eq_mine_write(void)
         for (int i = 0; i < EQ_NUM_BANDS; i++)
             len += snprintf(b + len, sizeof b - len, "%d%s", eq_mine[k].g[i], i + 1 < EQ_NUM_BANDS ? " " : "\n");
     }
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(EQ_MINE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) { toast_warn("Could not save the preset. Check the card."); return; }
     bool ok = write(fd, b, len) == len;
@@ -2476,10 +2591,9 @@ static int eq_tenths(const char *s)
     if (digits == 1) frac *= 10;
     return sign * (v * 10 + (frac + 5) / 10);
 }
-/* ---- PEQ files: AutoEq's ParametricEQ.txt, Equalizer APO's config and
- * the HiBy Music app's JSON preset, read into one list of filters, then
- * placed on the ten bands, any filter on any band. Past ten, the quietest
- * are left out. */
+/* PEQ files: AutoEq's ParametricEQ.txt, Equalizer APO's config and the HiBy Music app's JSON
+ * preset, read into one list of filters, then placed on the ten bands, any filter on any band. Past
+ * ten, the quietest are left out. */
 #define EQ_IMPORT_MAX 32
 struct eq_filter { int type, hz, gain, q; };     /* an EQ_TYPE_*; gain and Q in tenths */
 struct eq_import
@@ -2657,11 +2771,9 @@ static int eq_place(const struct eq_import *im, struct eq_band_setting *b, bool 
     for (int i = 1; i < fit; i++)
         for (int j = i; j > 0 && im->f[order[j]].hz < im->f[order[j - 1]].hz; j--)
         { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
-    /* A file the fixed layout holds (a low shelf, a high shelf, eight
-     * peaks at most) goes where it always did: the shelves at the ends,
-     * the peaks between, untyped, on the filters it had. Anything else:
-     * each band its own type, the first and last left free while there's
-     * room (Tone's shelves borrow them). */
+    /* A file that fits the fixed layout (low shelf, high shelf, at most eight peaks) keeps it:
+     * shelves at the ends, peaks between, untyped. Anything else: each band its own type, the first
+     * and last left free while there's room (Tone's shelves borrow them). */
     bool fixed = nl <= 1 && nh <= 1 && nx == 0 && np <= EQ_NUM_BANDS - 2;
     int at = fixed ? 1 : fit <= EQ_NUM_BANDS - 2 ? 1 : 0;
     for (int k = 0; k < fit; k++)
@@ -2761,7 +2873,7 @@ static int eq_af_cmp(const void *a, const void *b) { return strcasecmp(((const s
 /* ---- AutoEq by name, over Wi-Fi: AutoEq's own index of every pair it has
  * measured comes once and stays on the card; a search reads it here, and
  * the chosen pair's ParametricEQ.txt joins the others in /AutoEq. */
-#define EQ_INDEX_FILE  ROCKBOX_DIR "/sloppy/autoeq-index.md"
+#define EQ_INDEX_FILE  ROCKBOX_DIR "/gabagool/autoeq-index.md"
 #define EQ_INDEX_URL   "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/INDEX.md"
 #define EQ_RESULTS_URL "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/"
 #define EQ_FOUND_MAX   30
@@ -2868,7 +2980,7 @@ static char eq_find_q[64];
 static void eq_index_done(bool ok, const char *text, int len)
 {
     if (!ok || !strstr(text, "- [")) { toast_warn("Could not reach AutoEq"); return; }
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(EQ_INDEX_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     bool saved = fd >= 0 && write(fd, text, len) == len;
     if (fd >= 0) close(fd);
@@ -3007,6 +3119,7 @@ static void eq_level_card(lv_obj_t *body)
     lv_slider_set_mode(s, LV_SLIDER_MODE_SYMMETRICAL);   /* filled from 0 dB, either way */
     lv_obj_add_event_cb(s, eq_pre_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(s, eq_pre_cb, LV_EVENT_RELEASED, NULL);
+    opt_steps_add(eq_pre_row);
     set_switch(c, "Auto level", "Lowers the preamp further whenever a boost would clip",
                global_settings.sloppy_eq_auto_level, eq_auto_level);
     eq_level_line = set_text(c, "", C_SUB);
@@ -3261,13 +3374,10 @@ static void eq_page(void)
     page_push(p);
 }
 
-/* ------------------------------------------------------------ tone tuning */
-/* HiBy's MSEB, made from what Rockbox's DSP has: Temperature tilts the tone
- * controls' 200 Hz and 3.5 kHz shelves against each other; Bass texture is
- * perceptual bass enhancement; the rest are EQ filters. With the octave
- * bands they add to those bands' gains; with a headphone profile each takes
- * a band the profile leaves flat, or says there is none. Nothing reacts to
- * the music (no de-esser, no transient shaper), and the page says so. */
+/* tone tuning */
+/* HiBy's MSEB from Rockbox DSP parts: Temperature tilts the tone controls' 200 Hz and 3.5 kHz
+ * shelves; Bass texture is perceptual bass; the rest are EQ filters, added to the octave bands or
+ * each on a band a headphone profile leaves flat. Nothing reacts to the music; the page says so. */
 enum { TN_TEMP, TN_DEEP, TN_TEXTURE, TN_THICK, TN_VOCAL, TN_SIB, TN_AIR, TN_N };
 struct tone_spec
 {
@@ -3482,6 +3592,7 @@ static void tone_slider(lv_obj_t *c, int k)
     lv_slider_set_value(s, tone_value(k), LV_ANIM_OFF);
     lv_obj_add_event_cb(s, tone_slider_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
     lv_obj_add_event_cb(s, tone_slider_cb, LV_EVENT_RELEASED, (void *)(intptr_t)k);
+    opt_steps_add(r);
     lv_obj_set_style_bg_opa(s, LV_OPA_40, LV_PART_KNOB | LV_STATE_DISABLED);
     lv_obj_set_style_bg_opa(s, LV_OPA_40, LV_PART_INDICATOR | LV_STATE_DISABLED);
     /* the ends, under the track's ends */
@@ -3561,7 +3672,7 @@ static void tone_page(void)
     page_push(p);
 }
 
-/* ------------------------------------------------------- play settings */
+/* play settings */
 static void play_order_card(lv_obj_t *body);
 static void play_book_rewind(int on) { global_settings.sloppy_book_rewind = on; }
 static void play_settings_page(void)
@@ -3637,7 +3748,7 @@ static void play_settings_page(void)
     xf_switch = set_switch(xg, "Also when I skip a song", NULL, xf_on_skip(), NULL);
     lv_obj_add_event_cb(xf_switch, xf_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
     xf_labels(xf_seconds());
-    /* gapless, said plainly (#107): there is no switch, it is always so */
+    /* gapless, said plainly: there is no switch, it is always so */
     opt_note(body, "Gapless is always on: an album made to flow, live or mixed, plays with no gap between songs, "
                    "MP3 too when the encoder noted its padding (LAME or iTunes). Crossfade overlaps songs instead.");
 
@@ -3650,21 +3761,15 @@ static void play_settings_page(void)
     page_push(p);
 }
 
-/* ------------------------------------------------------------ quick panel */
+/* quick panel */
 static lv_obj_t *qp, *qp_bd, *qp_clock, *qp_date, *qp_bright, *qp_vol, *qp_np_t, *qp_np_a, *qp_np_pp;
 static lv_obj_t *qp_np_btn[3];            /* prev, play, next */
 static int8_t qp_np_idle = -1;            /* 0 a song; 1 nothing playing; 2 nor any session to resume */
-/* The shortcuts, chosen in Settings > Notification Center from QP_FNS
- * kinds: shuffle, repeat, crossfade, EQ, sleep, lock, settings, library,
- * ReplayGain, Bluetooth, speed, headset keys, Wi-Fi, USB mode, dark mode,
- * notifications, a screenshot and music transfer. Each is one letter in
- * the setting, 0-9 then a-h. The folded panel shows the first eight; pulled
- * further it grows to the rest (qp_fn, qp_total of them), sixteen to a page.
- * The setting lists them in order. Ending in '.', those are all the panel
- * holds (the Settings page writes it so: chosen and ordered, Sonix's 16
- * and more); without it, as written before, up to eight are the folded
- * panel's and every other kind follows in its own order. */
-#define QP_FNS 18
+/* Shortcuts setting: one letter per QP_FNS kind (0-9, a-h), in order; folded shows eight, pulled
+ * further the rest (qp_fn, qp_total), 16 a page. Ending in '.' the list is complete; without it
+ * (older settings) up to eight are folded and every other kind follows in its own order. */
+#define QP_FNS 19
+#define QP_FNS_1_5 ((1u << 18) - 1)     /* the first 18, all there were in 1.5 */
 #define QP_PAGE 16                      /* tiles to a page of the grown card: four rows */
 static lv_obj_t *qp_tiles[QP_FNS], *qp_tile_lbl[QP_FNS];
 static int8_t qp_tile_state[QP_FNS];
@@ -3672,18 +3777,18 @@ static int qp_fn[QP_FNS], qp_n, qp_total;
 static const char *const qp_fn_names[QP_FNS] = {
     "Shuffle", "Repeat", "Crossfade", "Equalizer", "Sleep timer", "Lock", "Settings", "Library",
     "ReplayGain", "Bluetooth", "Playback speed", "Headset controls", "Wi-Fi", "USB mode", "Dark mode",
-    "Notifications", "Screenshot", "Transfer music" };
-static const char qp_fn_keys[QP_FNS + 1] = "0123456789abcdefgh";
+    "Notifications", "Screenshot", "Transfer music", "Low Battery Mode" };
+static const char qp_fn_keys[QP_FNS + 1] = "0123456789abcdefghi";
 /* each one's symbol (dark mode's moon is drawn: qx_dark_icon_draw), and
  * the colour of its icon in Settings, that of the page it belongs with */
 static const char *const qp_fn_syms[QP_FNS] = { LV_SYMBOL_SHUFFLE, LV_SYMBOL_LOOP, SL_SYM_XFADE, SL_SYM_EQ,
     LV_SYMBOL_POWER, LV_SYMBOL_EYE_CLOSE, LV_SYMBOL_SETTINGS, LV_SYMBOL_DIRECTORY,
     LV_SYMBOL_VOLUME_MID, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO,
-    LV_SYMBOL_WIFI, LV_SYMBOL_USB, "", LV_SYMBOL_BELL, LV_SYMBOL_IMAGE, LV_SYMBOL_UPLOAD };
+    LV_SYMBOL_WIFI, LV_SYMBOL_USB, "", LV_SYMBOL_BELL, LV_SYMBOL_IMAGE, LV_SYMBOL_UPLOAD, LV_SYMBOL_BATTERY_1 };
 static const uint32_t qp_fn_tints[QP_FNS] = { 0xe8408a, 0x8b6fd6, 0xf0602f, 0x1fb39a,
     0x6c63ff, 0x3aa856, 0x66738a, 0x4f7fe0,
     0xf0602f, 0x2d7ff0, 0xe89a1c, 0xb8894f,
-    0x0aa9c7, 0xe89a1c, 0x6c63ff, 0x1fb39a, 0xd93fa0, 0x3aa856 };
+    0x0aa9c7, 0xe89a1c, 0x6c63ff, 0x1fb39a, 0xd93fa0, 0x3aa856, 0xe0a810 };
 /* The panel's shortcuts, in order, into fn (QP_FNS long); *total of them.
  * Returns how many the folded panel shows. */
 static int qp_fn_parse(int *fn, int *total)
@@ -3706,6 +3811,9 @@ static int qp_fn_parse(int *fn, int *total)
         for (; n < 8; n++) { fn[n] = n; seen |= 1u << n; }
     }
     int folded = only ? LV_MIN(n, 8) : n;
+    if (only && (seen & QP_FNS_1_5) == QP_FNS_1_5)   /* every shortcut 1.5 had: one added since joins at the end */
+        for (int f = 0; f < QP_FNS; f++)
+            if (!(seen & 1u << f)) fn[n++] = f;
     if (!only)                           /* then the rest, in their order */
         for (int f = 0; f < QP_FNS; f++)
             if (!(seen & 1u << f)) fn[n++] = f;
@@ -3723,10 +3831,9 @@ static lv_obj_t *qp_pet, *qp_pet_canvas, *qp_pet_line, *qp_pet_name;
 static lv_obj_t *qp_notes, *qp_notes_head, *qp_notes_new, *qp_notes_rows, *qp_notes_empty;
 static lv_obj_t *qp_scroll;              /* everything on the panel but its handle */
 #define QP_GRAB_STRIP 44                  /* the handle's band at the foot: 18 below it, 20 above */
-/* Pulled further, the panel grows (qx_set): the shortcuts card by up to
- * two rows, to every shortcut it holds. The sliders ride down under it.
- * More than a page of them (QP_PAGE), the card pages sideways (qx_page_*)
- * with dots under the tiles, in a band the card grows by too. */
+/* Pulled further (qx_set), the shortcuts card grows by up to two rows, the sliders riding down
+ * under it. Past a page (QP_PAGE) the card pages sideways (qx_page_*) with dots in a band the card
+ * grows by too. */
 #define QX_ROW  114                     /* a row of tiles (QP_TILE_H) */
 #define QX_DOTS 18                      /* the band the page dots sit in */
 #define QX_DOT  6                       /* a dot, and the gap between two is 8 */
@@ -3753,14 +3860,13 @@ static unsigned long sleep_seen_at, sleep_seen_len;   /* where the song was at t
 static uint32_t sleep_end_ms;           /* a length's end, on sl_ms's clock */
 static void sleep_stop_streams(void);    /* the radio and AirPlay (sloppy_stations.inc) */
 static bool sleep_streams_on(void);
-/* The last half minute of a timer in minutes eases everything down to
- * silence (pcmbuf_sleep_fade), so the stop at the end is not a cut (#38). */
+/* The last half minute of a timer in minutes eases everything down to silence (pcmbuf_sleep_fade),
+ * so the stop at the end is not a cut. */
 #define SLEEP_FADE_MS 30000
 static bool sleep_fading;
-/* The timer counts its own minutes (Rockbox's would pause only songs, and
- * then start again): at the end it stops whatever plays, songs, a book,
- * the radio or AirPlay, and goes off. The length chosen is kept
- * (sloppy_sleep_timer), so the tile starts it again with one tap. */
+/* The timer counts its own minutes (Rockbox's would pause only songs, then start again): at the end
+ * it stops whatever plays (songs, a book, the radio or AirPlay). The length is kept
+ * (sloppy_sleep_timer), so the tile restarts it with one tap. */
 static void sleep_set(int choice)
 {
     if (choice < 0 || choice >= SLEEP_CHOICES) choice = 0;
@@ -3882,6 +3988,7 @@ static const char *qp_tile_label(int k, char *b, int n)
         case 15: return "Notifications";
         case 16: return "Screenshot";
         case 17: { const char *ip; return wf_transfer_on(&ip) ? ip : "Transfer"; }   /* the address to type */
+        case 18: return "Low Power";   /* "Low Battery" took a smaller face than its neighbours at Larger text */
         default: return "Library";
     }
 }
@@ -3901,9 +4008,10 @@ static bool qp_tile_on(int k)
         case 10: return speed_pct() != 100;
         case 11: return global_settings.sloppy_remote_keys;
         case 12: return global_settings.sloppy_wifi;
-        case 14: return global_settings.sloppy_theme != 1;
+        case 14: return sl_theme() != 1;
         case 15: return notes_on();
         case 17: return wf_transfer_on(NULL);
+        case 18: return sl_lowbat();
         default: return false;
     }
 }
@@ -3912,12 +4020,9 @@ static void label_if_changed(lv_obj_t *o, const char *value)
     value = sl_tr(value);
     if (strcmp(lv_label_get_text(o), value)) lv_label_set_text(o, value);
 }
-/* A tile's name under its circle, kept to its own cell: in the text size's
- * face when it fits; else a smaller face; else two lines of the smallest.
- * Bigger text and longer words (German, "Notifications") ran into the next
- * tile's name and down onto the circle. The cell is the row's pitch tall
- * and its circle ends at QP_TILE_TOP. Not LONG_DOT: it writes the dots
- * into the label's text, and the next refresh measured those. */
+/* A tile's name stays in its own cell (the row's pitch tall, the circle ending at QP_TILE_TOP): the
+ * text size's face if it fits, else a smaller one, else two lines of the smallest. Not LONG_DOT: it
+ * writes the dots into the label's text, and the next refresh measured those. */
 #define QP_TILE_W   ((W - 28) / 4)
 #define QP_TILE_H   114
 #define QP_TILE_TOP 78                  /* first row clear of the circle */
@@ -4033,14 +4138,16 @@ static void qp_refresh(void)
     label_if_changed(qp_date, b);
     struct mp3entry *id3 = something_playing() ? audio_current_track() : NULL;
     char name[64];
-    label_if_changed(qp_np_t, id3 ? track_title(id3, name, sizeof name) : "Nothing playing");
-    label_if_changed(qp_np_a, id3 ? track_artist(id3) : "");
+    const char *st = NULL, *sa = NULL;
+    bool saved = !id3 && sl_saved_song(&st, &sa);   /* after a start: the song Play picks up */
+    label_if_changed(qp_np_t, id3 ? track_title(id3, name, sizeof name) : saved ? st : "Nothing playing");
+    label_if_changed(qp_np_a, id3 ? track_artist(id3) : saved ? sa : "");
     /* nothing playing: no song to skip, so no skip buttons, and the words
      * sit in the middle of the card; play stays while there is a last
      * session to pick up (toggle_play resumes it) */
-    if (qp_np_idle != !id3 + (!id3 && global_status.resume_index == -1))
+    if (qp_np_idle != (!id3 && !saved) + (!id3 && global_status.resume_index == -1))
     {
-        qp_np_idle = !id3 + (!id3 && global_status.resume_index == -1);
+        qp_np_idle = (!id3 && !saved) + (!id3 && global_status.resume_index == -1);
         lv_obj_set_y(qp_np_t, qp_np_idle ? 52 - lv_obj_get_style_height(qp_np_t, 0) / 2 : 22);
         sl_align(qp_np_pp, LV_ALIGN_RIGHT_MID, qp_np_idle ? -20 : -72, 0);   /* alone: at the card's inset, as the words are */
         for (int i = 0; i < 3; i++)
@@ -4109,10 +4216,9 @@ static void qp_settings_from_home(void)
     lv_obj_remove_flag(pages[0], LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_x(pages[0], 0);
 }
-/* What needs the screen without the panel on it (the power sheet frosts
- * what is there; a new theme rebuilds the panel): once it has gone
- * (qp_hidden_cb), from a timer, not from inside the panel's animation. A
- * panel caught and opened again on the way forgets it. */
+/* What needs the screen without the panel (the power sheet frosts what is there; a new theme
+ * rebuilds the panel) runs from a timer once it has gone (qp_hidden_cb), not inside its animation.
+ * A panel caught and opened again on the way forgets it. */
 static void qp_close_then(void (*fn)(void))
 {
     qp_close();
@@ -4121,12 +4227,12 @@ static void qp_close_then(void (*fn)(void))
 /* Dark mode: Light, or back to the dark look it left (Dark at first).
  * Leaving Zule brings the tiles home back, and returning brings its list,
  * as on the Theme page; the other homes are left as they are. */
-static int qp_dark_theme;
+static int qp_dark_theme, qp_light_theme = 1;   /* and the light look it left: Light, or a light comic one */
 static void qp_dark_mode_toggle(void)
 {
     int was = global_settings.sloppy_theme;
-    if (was != 1) qp_dark_theme = was;
-    global_settings.sloppy_theme = was != 1 ? 1 : qp_dark_theme;
+    if (sl_theme() != 1) { qp_dark_theme = was; global_settings.sloppy_theme = qp_light_theme; }
+    else { qp_light_theme = was; global_settings.sloppy_theme = qp_dark_theme; }
     if (was == 3 || global_settings.sloppy_theme == 3)
         global_settings.sloppy_home_style = global_settings.sloppy_theme == 3 ? 2 : 1;
     if (settings_save() != 0) toast_warn("Could not save customization settings");
@@ -4211,6 +4317,7 @@ static void qp_display_page(void)
     lv_slider_set_value(slider, sl_bright_value(), LV_ANIM_OFF);
     lv_obj_add_event_cb(slider, qp_display_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(slider, qp_display_bright_cb, LV_EVENT_RELEASED, NULL);
+    opt_steps_add(r);
     opt_note(body, "The last steps at the dark end go below the lowest backlight, for reading in bed.");
     g = set_group(body, "LOCK BEHAVIOR");
     set_action_sub(g, LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Lock now", "Turn off the screen and lock", qp_lock_now_cb, NULL);
@@ -4307,6 +4414,7 @@ static void qp_tile_press(lv_event_t *e)
             qp_prepare_settings();
             wf_share_cb(NULL);
             return;
+        case 18: global_settings.sloppy_lowbat = !sl_lowbat(); sl_power_apply(); statusbar_update(); break;
     }
     settings_save();
     qp_refresh();
@@ -4372,11 +4480,9 @@ static void qp_drag_cb(lv_event_t *e)
             qp_close();                                  /* tap on the empty bottom */
     }
 }
-/* From the bottom edge, up: the panel goes, however far down its list is.
- * The contact is the panel's from the press (touch_read, G_PANEL), so the
- * list never scrolls first. The handle widens and brightens under the
- * thumb; a flick or a long enough drag puts the panel away, a short one
- * lets it spring back, and a tap there closes it as before. */
+/* From the bottom edge, up: the panel goes. The contact is the panel's from the press (touch_read,
+ * G_PANEL), so the list never scrolls first. A flick or a long drag puts it away, a short one
+ * springs back, a tap closes it. */
 #define QP_EDGE 56
 static lv_obj_t *qp_grab;
 static void qp_grab_lit(bool on)
@@ -4404,14 +4510,9 @@ static void qp_edge_release(int dy, int vy)
     else anim_prop(qp, set_ty, dy < 0 ? dy : 0, 0, 260, NULL);
 }
 
-/* --------------------------------------- the panel, pulled further
- * Android's quick settings: pulled down again from the top of its list,
- * or further in the one pull, the shortcuts card grows by up to two rows
- * to every shortcut it holds, paging sideways past sixteen. The sliders
- * ride down under it, Now Playing and the notifications step out of the
- * way, Edit and Power come up by the heading. Pushed up it folds back; a flick decides either way. A frame is
- * the card's height and a few translations over the glass already taken:
- * nothing is blurred again. */
+/* the panel, pulled further: pulled down again from the top of its list, or further in one pull,
+ * the shortcuts card grows by up to two rows; pushed up it folds back, a flick decides. A frame is
+ * the card's height and a few moves over the glass already taken: nothing is blurred again. */
 static void qx_page_show(int page);
 static void qx_set(int px)
 {
@@ -4555,12 +4656,9 @@ static void qx_release(int dy, int vy)
     (void)dy;
     qx_animate(vy > 500 ? qx_grow : vy < -500 ? 0 : qx_px > qx_grow / 2 ? qx_grow : 0);
 }
-/* The pull from the top edge: the panel's edge follows the finger, then
- * catches up with the screen's foot. It opens folded, however far or fast
- * it is pulled: every control showing is a second swipe's, on the open
- * panel (qx_grab). One pull used to go on to grow it past 600 px, and a
- * long first swipe showed all of it when the owner wanted the short panel
- * ("it shouldnt ever reveal the whole controls, a second swipe does that"). */
+/* The pull from the top edge: the panel's edge follows the finger, then catches up with the
+ * screen's foot. It always opens folded, however far or fast the pull; showing every control takes
+ * a second swipe on the open panel (qx_grab). */
 #define QX_PULL_A 240                   /* the edge under the finger this far */
 #define QX_PULL_B 600                   /* fully down here */
 static int qp_pull_edge(int dy)
@@ -4606,15 +4704,9 @@ static void qx_dark_icon_draw(lv_event_t *e)
     lv_draw_arc(lv_event_get_layer(e), &d);
 }
 
-/* ------------------------------------------------ frosted glass (iOS 7)
- * When the panel starts to come down, the screen behind it is
- * shrunk 4x, box-blurred twice (close to a gaussian of ~18 px),
- * given more colour, tinted for the theme and scaled back up with an
- * ordered dither so RGB565 does not band. A still copy of the sharp screen
- * is kept too, and a full-screen backdrop under the panel shows the frosted
- * copy where the panel is and the sharp one below it: a sheet of frosted
- * glass sliding down. Both are plain copies, no blending, and the screen
- * below the panel's edge is never redrawn while it moves. */
+/* frosted glass: the screen is shrunk 4x, box-blurred twice (~18 px gaussian), saturated, tinted
+ * and scaled up with an ordered dither so RGB565 doesn't band. The backdrop shows it above the
+ * panel's edge and a sharp copy below, plain copies, so nothing redraws while it moves. */
 #define QG_S  4
 #define QG_W  (W / QG_S)
 #define QG_H  (H / QG_S)
@@ -4640,10 +4732,9 @@ static void qg_blur_line(uint8_t *p, int n, int step)
     }
 }
 
-/* Down every column at once, a row at a time: the same sums as
- * qg_blur_line(p, QG_H, QG_W), byte for byte. Walking each column alone
- * strode 120 bytes per sample through the 24 KB plane, a cache miss on
- * nearly every one: most of the 47 ms capture on the R1. */
+/* Down every column at once, a row at a time: the same sums as qg_blur_line(p, QG_H, QG_W), byte
+ * for byte. One column at a time strode 120 bytes per sample through the 24 KB plane, a cache miss
+ * nearly every time: most of the 47 ms capture. */
 static void qg_blur_cols(uint8_t *p)
 {
     static uint8_t src[QG_W * QG_H];
@@ -4731,8 +4822,8 @@ static void qp_glass_capture(void)
     if (!screen) return;
     uint32_t t0 = sl_ms();
     /* let go when memory ran short: taking 1.5 MB back on the next pull
-     * pushed the music and the code out and the pull took seconds (the R1
-     * log). The panel's own backdrop stands in until there is room. */
+     * pushed the music and the code out and the pull took seconds. The panel's own backdrop stands in until there
+     * is room. */
     if ((!qp_glass_px || !qp_sharp_px) &&
         !sl_mem_room((long)(!qp_glass_px + !qp_sharp_px) * W * H * 2 / 1024, "the glass"))
         return;
@@ -4883,11 +4974,10 @@ static void qp_slider_glass(lv_obj_t *s)
     lv_obj_set_style_shadow_opa(s, 70, LV_PART_KNOB);
     lv_obj_set_style_shadow_color(s, lv_color_black(), LV_PART_KNOB);
 }
-/* ------------------------------------------- after two quick crashes */
-/* The two starts before this one ended within a minute without a clean
- * shutdown (sl_trouble_start): nothing played by itself, and a note offers
- * to skip the song that was on. Stopped, a skip moves the saved resume
- * point on, so that song is never opened; playing, it is Next. */
+/* after two quick crashes */
+/* The last two starts ended within a minute without a clean shutdown (sl_trouble_start): nothing
+ * plays by itself and a note offers to skip the song. Stopped, a skip moves the saved resume point
+ * on so that song is never opened; playing, it is Next. */
 static int trouble_index = -1;           /* the saved song in the loaded queue */
 static void trouble_note_clear(void)
 {
@@ -4964,7 +5054,7 @@ static void trouble_note_tick(lv_timer_t *t)
     notify_ex(NS_MUSIC, NOTE_WARN, NOTE_PRIVATE, NA_TROUBLE, "trouble",
               "A song may be causing trouble. The player restarted twice. Tap to skip it.");
 }
-/* ------------------------------------------------- the notifications */
+/* the notifications */
 /* Where a notification leads. The panel goes first; a page already open
  * comes back to the top rather than opening twice. */
 static void sl_wifi_page(void);
@@ -4988,6 +5078,9 @@ static void note_open(int where)
             break;
         case NA_UPDATE: if (!page_bring_back(up_page_obj)) update_page(); break;
         case NA_TROUBLE: trouble_page(); break;
+        case NA_LOWBAT:                  /* "Tap to turn it off" */
+            if (sl_lowbat()) { global_settings.sloppy_lowbat = 0; settings_save(); sl_power_apply(); statusbar_update(); toast("Low Battery Mode is off"); }
+            break;
     }
 }
 static void qp_note_clear_cb(lv_event_t *e)
@@ -5458,13 +5551,21 @@ static void quick_panel_rebuild(void)
  * first pull does not have to allocate and lay out the whole panel. */
 static void qp_warmup(lv_timer_t *timer)
 {
-    /* In two turns, the UI drawing and taking touches between them: done
-     * in one, an R1 held its start screen 1.5 s (26 Nov). Each is timed. */
-    static int stage;
+    /* In two turns, the UI drawing and taking touches between them (in one, the start screen held
+     * 1.5 s). Each is timed. */
+    static int stage, waits;
     static uint32_t built_ms;
     uint32_t t0 = sl_ms();
     if (stage == 0)
     {
+        /* when nothing is touched or moving: the build held the screen 200-450 ms (an R1, 19 Dec); a
+         * pull before then builds it itself, as it always could. Fifteen seconds at most. */
+        if (!qp && waits++ < 50 && (lv_display_get_inactive_time(NULL) < 1500 || lv_anim_count_running()))
+        {
+            lv_timer_set_period(timer, 300);
+            return;
+        }
+        waits = 0;
         stage = 1;
         if (!qp) { qp_build(); built_ms = sl_ms() - t0; lv_timer_set_period(timer, 200); return; }
     }
@@ -5481,10 +5582,9 @@ static void qp_warmup(lv_timer_t *timer)
     built_ms = 0;
     sl_perf_memory("home warmed");
 }
-/* A touch at the top edge may become a pull. The capture is most of its
- * first frame (47 ms on the R1); taken while the finger travels the 12 px
- * before the pull is decided, the panel moves on the next frame. Not while
- * something animates: that frame would hitch instead. */
+/* A touch at the top edge may become a pull: the capture (47 ms) is taken while the finger travels
+ * the 12 px before the pull is decided, so the panel moves on the next frame. Not while something
+ * animates: that frame would hitch. */
 static void qp_glass_early(void)
 {
     if (qp_open || (qp && !lv_obj_has_flag(qp, LV_OBJ_FLAG_HIDDEN)) || lv_anim_count_running() ||
@@ -5499,10 +5599,9 @@ static void qp_drag_to(int dy)
     {
         sl_perf_begin("panel pull");
         qp_long_consumed = false;
-        /* Before the panel is drawn over the screen. The glass from the
-         * touch-down will do unless much was drawn since: a progress bar
-         * or the clock vanish in the blur. The sharp copy, shown as it is
-         * below the panel, is always the screen now. */
+        /* Before the panel is drawn: the glass from touch-down will do unless much was drawn since
+         * (a progress bar or the clock vanish in the blur). The sharp copy below the panel is
+         * always taken now. */
         unsigned long since = sl_flushed_px - qp_glass_flushed;
         if (!qp_glass_ok || since > W * H / 20 || sl_ms() - qp_glass_at > 1000)
             qp_glass_capture();
@@ -5571,13 +5670,10 @@ static bool overlay_visible(void)
            (acts && !lv_obj_has_flag(acts, LV_OBJ_FLAG_HIDDEN));
 }
 
-/* ------------------------------------------------------ picking songs */
-/* Hold a song in a list to pick it, then tap more: each picked row is
- * marked, and a bar at the foot plays them, queues them or loves them all
- * at once. The marks are kept by track, so the list's rows can come and go
- * under them as it scrolls. Albums and artists are picked the same way,
- * from their sheet or the play menu: marked by album, or by an artist's
- * first place in albums_by_artist, and the bar acts on all their songs. */
+/* picking songs */
+/* Hold a song in a list to pick it, then tap more; a bar at the foot plays, queues or loves them
+ * all. Marks are kept by track (albums by album, artists by their first place in albums_by_artist),
+ * so rows can come and go as the list scrolls. */
 static uint32_t *sel_bits;
 static int sel_count, sel_kind, sel_n;    /* sel_n: what a mark can be, tracks or albums */
 static void *sel_view;                   /* the song list, the album grid, or the Artists page's body */
@@ -5856,23 +5952,26 @@ static void sel_play_cb(lv_event_t *e)
     free(l);
     sel_end();
 }
-/* songs onto the end of the queue, or played when nothing is */
-static void q_add_many(const int *l, int n)
+/* songs onto the end of the queue (or next), or played when nothing is */
+static void q_add_many_at(const int *l, int n, bool next)
 {
     if (n <= 0) return;
     if (!something_playing()) { if (play_list(l, n, 0, false)) np_show_auto(); return; }
     int ok = 0;
     char path[MAX_PATH];
-    /* to the list's room, and saved once at the end, not after every song */
-    for (int i = 0; i < n && q_room() > 0; i++)
-        if (q_insert(sl_track_path(l[i], path, sizeof path), false, false) >= 0) ok++;
+    /* to the list's room, and saved once at the end, not after every song;
+     * Play next goes last first, so they play in order */
+    for (int i = next ? n - 1 : 0; (next ? i >= 0 : i < n) && q_room() > 0; i += next ? -1 : 1)
+        if (q_insert(sl_track_path(l[i], path, sizeof path), next, false) >= 0) ok++;
         else break;
     if (ok) playlist_sync(NULL);
     char b[128];
-    snprintf(b, sizeof b, sl_tr(ok == 1 ? "Added %d song to the queue" : "Added %d songs to the queue"), ok);
+    if (next && n == 1) strlcpy(b, sl_tr("Plays next"), sizeof b);
+    else snprintf(b, sizeof b, sl_tr(ok == 1 ? "Added %d song to the queue" : "Added %d songs to the queue"), ok);
     ok == n ? toast(b) : toast_warn("Could not queue every song");
     if (uq_open) uq_rebuild_soon();
 }
+static void q_add_many(const int *l, int n) { q_add_many_at(l, n, false); }
 static void sel_queue_cb(lv_event_t *e)
 {
     (void)e;

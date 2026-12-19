@@ -3,7 +3,7 @@
  *
  * The library lives in RAM as two arrays (tracks, albums) whose strings all
  * sit in one arena. After a full read of the tag database the arena and the
- * arrays are written to /.rockbox/sloppy/library.bin together with the
+ * arrays are written to /.rockbox/gabagool/library.bin together with the
  * database's commit id and the list orders; the next boot loads that file
  * instead of doing thousands of small database lookups. Both run in small
  * steps between frames so the interface never freezes: the file a slice
@@ -32,10 +32,9 @@ struct sl_lib sl_lib;
  * an album per song artist. A cache read the other way is read again. */
 bool sl_lib_keep_apart;
 
-#define CACHE_DIR   ROCKBOX_DIR "/sloppy"
+#define CACHE_DIR   ROCKBOX_DIR "/gabagool"
 #define CACHE_FILE  CACHE_DIR "/library.bin"
-#define CACHE_MAGIC 0x534c4f43   /* "SLOC": an album's year is its original release year when a song has one
-                                    (SLOB: the list orders kept too; SLOA: folders once; SLO9: whole paths) */
+#define CACHE_MAGIC 0x534c4f45   /* "SLOE": untagged "Artist - Album" folders name both */
 #define CACHE_HDR   7            /* magic, songs, albums, string bytes, checksum, options, folders */
 #define MAX_TRACKS 500000        /* and folders: sl_track's dir has 24 bits */
 #define MAX_ALBUMS 200000
@@ -63,7 +62,7 @@ static int64_t lib_us(void)
     return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
 
-/* ------------------------------------------------------------ arena */
+/* arena */
 static char *arena;
 static size_t arena_len, arena_cap;
 
@@ -110,15 +109,14 @@ static int *ahash;            static int ahash_cap;
  * its file's name, not its whole path (2 MB of 4.6 for 70k songs) */
 static int32_t *rd;           static int n_rd, cap_rd;
 static int *dhash;            static int dhash_cap, dlast = -1;
-/* during a scan: albums named by their songs' own artist, for want of an
- * album artist tag (a compilation tagged that way splits into one album
- * per artist until join_compilations puts it back together), and albums
- * whose year is a song's original release year, a bit each */
+/* during a scan, a bit each: albums named by their songs' own artist for want of an
+ * album artist tag (join_compilations rejoins them), and albums whose year is a song's
+ * original release year */
 enum { RA_LOOSE = 1, RA_ORIG = 2 };
 static unsigned char *ra_loose; static int cap_loose;
 static bool scan_loose;
 
-/* -------------------------------------------------------- helpers */
+/* helpers */
 static unsigned album_hash(const char *artist, const char *album)
 {
     unsigned h = 2166136261u;
@@ -312,14 +310,9 @@ static int cmp_artist(const void *a, const void *b)
     return artist_order(x->artist, x->year, y->artist, y->year);
 }
 
-/* Albums of one title in one folder, each named after a different song
- * artist because none had an album artist tag, are one compilation: they
- * become a single album by Various Artists, every song keeping its own
- * artist. Where one album of that title in that folder does have the tag,
- * the untagged ones join it instead, under its name. The emptied albums
- * are removed and the rest renumbered. An album's discs in folders of
- * their own beside each other (CD1, Disc 2, disk_03) count as one folder
- * (a user's compilation stayed an album a disc). */
+/* Untagged albums of one title in one folder, each named after a different song
+ * artist, become one Various Artists album (songs keep their artists); if one album
+ * there has the tag, the rest join it. Disc folders side by side (CD1, Disc 2) count as one. */
 static int jc_n;
 static const int *jc_first;              /* an album's first song, for its folder */
 static int *jc_home;                     /* a folder's album folder: itself, or the first of its discs' */
@@ -387,9 +380,8 @@ static bool join_compilations(void)
     for (int a = 0; a < n_ra; a++) first[a] = -1;
     for (int i = 0; i < n_rt; i++)
         if (rt[i].album >= 0 && rt[i].album < n_ra && first[rt[i].album] < 0) first[rt[i].album] = i;
-    /* the tagged albums too: a compilation with the album artist on some
-     * of its songs only stayed in two or three parts (a user), the tagged
-     * songs one album and the rest one a song artist */
+    /* the tagged albums too: a compilation with the album artist on only some songs
+     * would stay in parts, the tagged songs one album and the rest one a song artist */
     int n = 0;
     for (int a = 0; a < n_ra; a++)                    /* "Singles" is ours, for songs with no album at all */
         if (first[a] >= 0 && strcmp(STR(ra[a].title), "Singles")) loose[n++] = a;
@@ -778,12 +770,10 @@ static bool cache_order_ok(int k)
     return artist_order(STR(ra[u].artist), ra[u].year, STR(ra[v].artist), ra[v].year) <= 0;
 }
 
-/* ------------------------------------------------------- cue sheets */
-/* A long file with a cue sheet (beside it, "<name>.cue", or inside it: a
- * FLAC's CUESHEET comment, an APE tag's Cuesheet item, as in .ape and .wv
- * images) is an album in one file: its tracks become songs, each the file
- * from its INDEX 01, the album named by the sheet. A sheet naming more
- * than one file is left alone (those files are songs of their own). */
+/* cue sheets */
+/* A long file with a cue sheet ("<name>.cue" beside it, a FLAC CUESHEET comment or an
+ * APE Cuesheet item) is an album in one file: each track a song from its INDEX 01.
+ * A sheet naming more than one file is left alone. */
 #define CUE_MIN_MS (8 * 60 * 1000)      /* shorter files are songs, sheet or not */
 #define CUE_TEXT (64 * 1024)
 struct sl_cue {
@@ -961,7 +951,42 @@ static bool cue_find(const char *path)
     return got && cue_parse_text();
 }
 
-/* --------------------------------------------------- stepped loader */
+/* stepped loader */
+/* Songs without tags: their folder names the album (up 1) and the one above the artist
+ * (up 2), as Artist/Album/song. Never a folder at the card's top (it holds everything);
+ * then the fallbacks stand: Singles and Unknown Artist. */
+static bool folder_name(const char *path, int up, char *out, size_t n)
+{
+    const char *end = strrchr(path, '/');
+    for (int k = 1; k < up && end && end > path; k++)
+    {
+        const char *p = end - 1;
+        while (p > path && *p != '/') p--;
+        end = p;
+    }
+    if (!end || end <= path) return false;
+    const char *start = end - 1;
+    while (start > path && *start != '/') start--;
+    if (start <= path) return false;                 /* a folder at the top: everything is in it */
+    size_t len = (size_t)(end - start - 1);
+    if (!len || len >= n) return false;
+    memcpy(out, start + 1, len);
+    out[len] = '\0';
+    return true;
+}
+/* An "Artist - Album" folder of untagged songs, with no artist folder above it: the part before the
+ * first " - " is the artist, the rest the album. */
+static bool folder_split(const char *path, char *artist, size_t an, char *album, size_t bn)
+{
+    char f[MAX_PATH];
+    if (!folder_name(path, 1, f, sizeof f)) return false;
+    char *d = strstr(f, " - ");
+    if (!d || d == f || !d[3]) return false;
+    *d = '\0';
+    strlcpy(artist, f, an);
+    if (album) strlcpy(album, d + 3, bn);
+    return true;
+}
 static const char *basename_noext(const char *path, char *buf, int size)
 {
     const char *b = strrchr(path, '/');
@@ -969,6 +994,17 @@ static const char *basename_noext(const char *path, char *buf, int size)
     char *dot = strrchr(buf, '.');
     if (dot) *dot = '\0';
     return buf;
+}
+/* "08 Song.flac", "08 - Song", "08. Song": the number a song's file name starts
+ * with, for a song the database has no track number for (decimal: "08" is not octal) */
+static int num_from_name(const char *path)
+{
+    const char *b = strrchr(path, '/');
+    b = b ? b + 1 : path;
+    int n = 0, digits = 0;
+    while (b[digits] >= '0' && b[digits] <= '9' && digits < 3) n = n * 10 + (b[digits++] - '0');
+    char c = b[digits];
+    return digits && (c == ' ' || c == '.' || c == '-' || c == '_') ? n : 0;
 }
 
 static int scan_begin(void)
@@ -1080,13 +1116,20 @@ int sl_lib_step(int budget)
         if (!tagcache_retrieve(&tcs, idx, tag_title, buf, sizeof(buf)) || !buf[0] || !strcmp(buf, "<Untagged>"))
             basename_noext(path, buf, sizeof(buf));
         scan_loose = false;
+        bool folder_artist = false;
         if (!tagcache_retrieve(&tcs, idx, tag_albumartist, artist, sizeof(artist))
             || !artist[0] || !strcmp(artist, "<Untagged>"))
         {
             scan_loose = true;
             if (!tagcache_retrieve(&tcs, idx, tag_artist, artist, sizeof(artist))
                 || !artist[0] || !strcmp(artist, "<Untagged>"))
-                strlcpy(artist, "Unknown Artist", sizeof(artist));
+            {
+                if (!folder_name(path, 2, artist, sizeof(artist)))   /* Artist/Album/song: the artist's folder */
+                {
+                    if (folder_split(path, artist, sizeof(artist), NULL, 0)) folder_artist = true;   /* "Artist - Album" */
+                    else strlcpy(artist, "Unknown Artist", sizeof(artist));
+                }
+            }
         }
         /* the song's own artist, kept only when it is not the album's */
         static char own[TAGCACHE_BUFSZ];
@@ -1095,7 +1138,12 @@ int sl_lib_step(int budget)
             own[0] = '\0';
         if (!tagcache_retrieve(&tcs, idx, tag_album, album, sizeof(album))
             || !album[0] || !strcmp(album, "<Untagged>"))
-            strlcpy(album, "Singles", sizeof(album));
+        {
+            char none[2];
+            if (folder_artist) folder_split(path, none, sizeof none, album, sizeof(album));   /* the album part */
+            else if (!folder_name(path, 1, album, sizeof(album)))   /* untagged songs in one folder are its album */
+                strlcpy(album, "Singles", sizeof(album));
+        }
 
         char genre[48];
         if (!tagcache_retrieve(&tcs, idx, tag_genre, genre, sizeof(genre)) || !strcmp(genre, "<Untagged>"))
@@ -1110,7 +1158,7 @@ int sl_lib_step(int budget)
         t->len = tagcache_get_numeric(&tcs, tag_length);
         long mtime = tagcache_get_numeric(&tcs, tag_mtime);
         t->added = mtime > 0 ? (uint32_t)mtime : 0;
-        if (t->num < 0) t->num = 0;
+        if (t->num <= 0) t->num = num_from_name(path);
         if (t->disc < 0) t->disc = 0;
         if (t->len < 0) t->len = 0;
         const char *ext = strrchr(path, '.');

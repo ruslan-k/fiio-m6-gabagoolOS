@@ -4,7 +4,7 @@
 # Requests are read from the writable strip; snapshots go next to them, so the
 # nearly-full root filesystem is never written to by this service.
 set -u
-req=${M6_BT_REQ-/run/m6-sd/.gabagoolos-m6/sloppy/m6-bt-scan.req}
+req=${M6_BT_REQ-/run/m6-sd/.gabagoolos-m6/gabagool/m6-bt-scan.req}
 reqs=${M6_BT_SNAPSHOTS-/run/m6-sd/.gabagoolos-m6/bt}
 
 scan() {

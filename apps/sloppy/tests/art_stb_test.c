@@ -1,5 +1,6 @@
 /* Build like art_miss_test.c (sim include flags, no other sources). Run with
- * a progressive JPEG: ./art-stb-test cover.jpg; STB_SURVEY=1 prints made/skipped. */
+ * a progressive JPEG: ./art-stb-test cover.jpg; STB_SURVEY=1 prints made/skipped; ART_MEM_KB=n
+ * says that much memory is free (run-art-stb-test.sh runs it both ways). */
 /* sloppy_art.c with Rockbox's decoders failing: a progressive cover.jpg
  * must end as thumbnails through stb_image, not as a miss */
 #include "sloppy_art.c"
@@ -80,6 +81,7 @@ int main(int argc, char **argv)
     static struct sl_track t; static struct sl_album al; static int idx[1] = {0}, by_title[1] = {0};
     tpath(&t, track); t.title = "a"; al.title = "Album"; al.artist = "Artist"; al.n_tracks = 1; al.tracks = idx;
     sl_lib.tracks = &t; sl_lib.n_tracks = 1; sl_lib.albums = &al; sl_lib.n_albums = 1; sl_lib.albums_by_title = by_title;
+    if (getenv("ART_MEM_KB")) art_mem_test_kb = atol(getenv("ART_MEM_KB"));   /* MemAvailable as an R1 would say it */
     sl_art_init(); sl_art_reset();
     struct timeval a0, a1; gettimeofday(&a0, NULL);
     int steps = 0; bool more = true;
@@ -92,8 +94,9 @@ int main(int argc, char **argv)
     static uint16_t px[SL_ART_GRID * SL_ART_GRID]; assert(read(fd, px, (size_t)hdr.w * hdr.h * 2) == (ssize_t)((size_t)hdr.w * hdr.h * 2)); close(fd);
     long sum = 0; for (int i = 0; i < hdr.w * hdr.h; i++) sum += px[i] >> 11;
     assert(hdr.w > 100 && hdr.h > 100 && sum > hdr.w * hdr.h);   /* a picture, not a black square */
-    char miss[600]; snprintf(miss, sizeof miss, "%s/.rockbox/sloppy/thumbs", root);
-    printf("PASS: progressive cover decoded in the background: %ux%u thumbnail, %ld ms, %d steps\n",
+    assert(hdr.w == SL_ART_GRID && hdr.h == SL_ART_GRID);           /* filling its square, as every cover does */
+    char miss[600]; snprintf(miss, sizeof miss, "%s/.rockbox/gabagool/thumbs", root);
+    printf("PASS: progressive cover decoded in the background%s: %ux%u thumbnail, %ld ms, %d steps\n", sj.dc ? " from its DC scans" : "",
            (unsigned)hdr.w, (unsigned)hdr.h, (a1.tv_sec - a0.tv_sec) * 1000L + (a1.tv_usec - a0.tv_usec) / 1000, steps);
     snprintf(b, sizeof b, "rm -rf %s", root); system(b);
     return 0;

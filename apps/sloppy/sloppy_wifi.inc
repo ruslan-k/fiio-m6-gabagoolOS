@@ -320,7 +320,7 @@ static bool wf_begin(int job)
     return true;
 }
 
-/* ------------------------------------------------------------ AirPlay audio */
+/* AirPlay audio */
 /* The stream is 44.1 kHz; the mixer runs at whatever playback last set. */
 #define AP_OUT 1024
 static int16_t ap_out[AP_OUT * 2], ap_in[AP_OUT * 2 * 5];
@@ -384,7 +384,7 @@ static void ap_poll(void)
     if (ap_active) reset_poweroff_timer();   /* playing: Auto power off waits, as it does for songs */
 }
 
-/* ------------------------------------------------------------------ DLNA */
+/* DLNA */
 static char dl_cast_path[128];
 
 static bool dl_is_current(void)
@@ -425,7 +425,7 @@ static void dl_poll(void)
                 }
                 break;
             case SL_DLNA_VOLUME:
-                if (!dl_is_current()) break;   /* a phone sets the volume of its own cast only (audit, 3 Dec) */
+                if (!dl_is_current()) break;   /* a phone sets the volume of its own cast only */
                 global_status.volume = vol_from_pct((int)c.value);
                 setvol();
                 statusbar_update();
@@ -443,12 +443,12 @@ static void dl_poll(void)
     sl_net_dlna_report(&st);
 }
 
-/* ------------------------------------------------------------- resting */
-/* The 2.4 GHz radio is one of the bigger draws on a 1150 mAh battery. With
- * the screen dark for a while and nothing using the network (AirPlay,
- * DLNA and LocalSend stay reachable while they are on), the radio powers down; it comes
- * back when the screen does. The Wi-Fi setting itself never changes. */
+/* resting */
+/* The 2.4 GHz radio is a big draw on a 1150 mAh battery: with the screen dark
+ * a while and nothing using the network, it powers down until the screen wakes.
+ * The Wi-Fi setting itself never changes. */
 #define WF_REST_AFTER_MS (3u * 60u * 1000u)
+#define WF_REST_LOWBAT_MS 30000u        /* Low Battery Mode: so it can sleep after its minute */
 static uint32_t wf_dark_since;
 static bool dl_is_current(void);
 static bool sleep_streams_on(void);
@@ -472,13 +472,14 @@ static bool wf_rest_tick(void)
                     /* internet radio stopped three minutes into a dark screen, and a
                      * podcast, server or book download was cut the same way */
                     !sleep_streams_on() && !sl_pod_busy() && !sl_sub_busy() && !sl_abs_busy() && !sl_ota_busy();
-        if (idle && !wf_resting && now - wf_dark_since >= WF_REST_AFTER_MS)
+        uint32_t after = sl_lowbat() ? WF_REST_LOWBAT_MS : WF_REST_AFTER_MS;
+        if (idle && !wf_resting && now - wf_dark_since >= after)
         {
             wf_arg_on = false;
             if (wf_begin(WF_JOB_POWER))
             {
                 wf_resting = true;
-                sl_log("wifi: resting after %u min with the screen off", WF_REST_AFTER_MS / 60000);
+                sl_log("wifi: resting after %u s with the screen off", after / 1000);
             }
         }
         return true;                    /* no status checks nobody will see */
@@ -496,7 +497,7 @@ static bool wf_rest_tick(void)
     return wf_resting;
 }
 
-/* --------------------------------------------------------------- the tick */
+/* the tick */
 /* Every 250 ms while AirPlay or DLNA runs, once a second while Wi-Fi is on
  * without them, and not at all with Wi-Fi off: an idle player sleeps. */
 static void wf_tick(lv_timer_t *timer)
@@ -557,7 +558,7 @@ static void wf_tick_start(void) { wf_tick_update(); }
 /* the next tick asks wpa_cli how the link is */
 static void wf_check_soon(void) { wf_next_status = sl_ms(); }
 
-/* ---------------------------------------------------------------- the page */
+/* the page */
 static void wf_power_cb(lv_event_t *e)
 {
     bool on = lv_obj_has_state(lv_event_get_current_target(e), LV_STATE_CHECKED);
@@ -786,7 +787,7 @@ static void sl_wifi_page(void)
     }
 }
 
-/* ------------------------------------------------------------ the password */
+/* the password */
 static lv_obj_t *wf_pw_ta;
 static char wf_pw_ssid[33];
 
@@ -845,11 +846,9 @@ static void wf_password_page(const char *ssid)
     page_push(p);
 }
 
-/* ------------------------------------------------- joining by hand (#80) */
-/* A network the scan does not list (a hidden one, or one just out of
- * range): its name, whether it has a password, the password. The
- * supplicant asks for it by name (scan_ssid), which is what a hidden
- * network answers. The keyboard types into whichever field was touched. */
+/* joining by hand */
+/* A network the scan does not list: the supplicant asks for it by name
+ * (scan_ssid), which is what a hidden network answers. */
 static lv_obj_t *wf_ot_page_obj, *wf_ot_name, *wf_ot_pw, *wf_ot_pw_head, *wf_ot_pw_group;
 static int wf_ot_secure = 1;
 static void wf_ot_focus(lv_obj_t *ta)
@@ -947,7 +946,7 @@ static void wf_other_page(void)
     page_push(p);
 }
 
-/* ---------------------------------------------------------- music transfer */
+/* music transfer */
 /* the control centre's Transfer tile: lit while the page serves, with its address */
 static bool wf_transfer_on(const char **ip)
 {
@@ -972,7 +971,7 @@ static void wf_share_cb(lv_event_t *e)
     page_push(p);
 }
 
-/* -------------------------------------------------------------- time zones */
+/* time zones */
 static const char *const tz_zones[] = {
     "Pacific/Honolulu", "America/Anchorage", "America/Los_Angeles", "America/Phoenix", "America/Denver",
     "America/Chicago", "America/Mexico_City", "America/New_York", "America/Bogota", "America/Lima",
@@ -982,7 +981,7 @@ static const char *const tz_zones[] = {
     "Europe/Amsterdam", "Europe/Stockholm", "Europe/Warsaw", "Africa/Johannesburg", "Africa/Cairo",
     "Asia/Jerusalem", "Europe/Athens", "Europe/Helsinki", "Europe/Kiev", "Europe/Istanbul", "Africa/Nairobi",
     "Europe/Moscow", "Asia/Dubai", "Asia/Tehran", "Asia/Karachi", "Asia/Kolkata", "Asia/Kathmandu",
-    "Asia/Dhaka", "Asia/Bangkok", "Asia/Jakarta", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Singapore",
+    "Asia/Dhaka", "Asia/Yangon", "Asia/Bangkok", "Asia/Jakarta", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Singapore",
     "Asia/Taipei", "Australia/Perth", "Asia/Seoul", "Asia/Tokyo", "Australia/Adelaide", "Australia/Brisbane",
     "Australia/Sydney", "Pacific/Auckland",
 };
@@ -1031,11 +1030,10 @@ static const char *tz_row_text(void)
     return b;
 }
 
-/* Is the clock true UTC? Once the internet has set it (a mark is kept on
- * the card), or once a zone was picked over a clock that kept local time.
- * Before that the R1's clock is whatever its owner set: local time, read
- * as if it were UTC. Picking Jerusalem then showed the time two hours on. */
-#define TZ_TRUE_MARK ROCKBOX_DIR "/sloppy/clock-utc"
+/* Is the clock true UTC? Once the internet set it (a mark kept on the card),
+ * or a zone was picked over a local-time clock. Before that the owner's local
+ * time is read as if it were UTC. */
+#define TZ_TRUE_MARK ROCKBOX_DIR "/gabagool/clock-utc"
 static bool tz_clock_marked;             /* known this run, whether or not the mark could be written */
 static bool tz_clock_true(void) { return wf_ntp_done || tz_clock_marked || file_exists(TZ_TRUE_MARK); }
 static void tz_clock_mark(void)
@@ -1095,7 +1093,7 @@ static lv_obj_t *tz_card(lv_obj_t *body)
     return c;
 }
 
-/* --------------------------------------------------------------- start-up */
+/* start-up */
 static void wifi_startup(void)
 {
     tz_apply();

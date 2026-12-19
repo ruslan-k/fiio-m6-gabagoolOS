@@ -16,9 +16,9 @@ port=4400
 B=http://127.0.0.1:$port
 
 [ -x "$bin" ] || { echo "SKIP: no simulator at $bin"; exit 77; }
-tok=$(cat "$root/.rockbox/sloppy/remote-phones" 2>/dev/null | head -1)
-[ -n "$tok" ] || tok=$(cat "$root/.gabagoolos-m6/sloppy/remote-phones" 2>/dev/null | head -1)
-[ -n "$tok" ] || { echo "SKIP: no token in $root/.rockbox/sloppy/remote-phones"; exit 77; }
+tok=$(cat "$root/.rockbox/gabagool/remote-phones" 2>/dev/null | head -1)
+[ -n "$tok" ] || tok=$(cat "$root/.gabagoolos-m6/gabagool/remote-phones" 2>/dev/null | head -1)
+[ -n "$tok" ] || { echo "SKIP: no token in $root/.rockbox/gabagool/remote-phones"; exit 77; }
 
 j() { curl -s -m 4 -b "gbtok=$tok" "$B$1"; }
 field() { j /api/now | sed -n "s/.*\"$1\":\([^,}]*\).*/\1/p"; }

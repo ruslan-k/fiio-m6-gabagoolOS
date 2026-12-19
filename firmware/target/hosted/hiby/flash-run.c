@@ -165,15 +165,13 @@ void flash_run_ok(const char *src, const char *dir)
     unlink(src);                         /* the copy in RAM: nothing runs from it now */
 }
 
-/* Make the flash copy of the build that is running from src: for the next
- * start. Slow (the flash is written through, a few seconds), so on a thread
- * of its own. 0: made, or there already; otherwise why not. */
-int flash_run_copy(const char *src, const char *dir)
+/* The copy itself: src to the flash, read back and compared, its "sum"
+ * note last. gentle: a pause after each block, for the music and the screen. */
+static int fr_make(const char *src, const char *dir, bool gentle)
 {
     char dst[256], tmp[260];
     unsigned long size = 0, back = 0;
     uint32_t sum = 0, sum_back = 0;
-    if (fr_state != FLASH_RUN_NO_COPY) return 1;
     if (!fr_sum(src, &size, &sum) || !size) return 2;
     mkdir(dir, 0755);
     fr_path(dst, sizeof dst, dir, FLASH_RUN_FILE);
@@ -189,7 +187,7 @@ int flash_run_copy(const char *src, const char *dir)
     while (ok && (n = read(in, buf, sizeof buf)) > 0)
     {
         ok = write(out, buf, (size_t)n) == n;
-        usleep(2000);                    /* the music and the screen first */
+        if (gentle) usleep(2000);        /* the music and the screen first */
     }
     if (n < 0) ok = false;
     if (in >= 0) close(in);
@@ -199,4 +197,31 @@ int flash_run_copy(const char *src, const char *dir)
     if (!ok || rename(tmp, dst)) { unlink(tmp); return 5; }
     if (!fr_note_write(dir, "sum", size, sum)) { fr_forget(dir); return 6; }
     return 0;
+}
+
+/* Make the flash copy of the build that is running from src: for the next
+ * start. Slow (the flash is written through, a few seconds), so on a thread
+ * of its own. 0: made, or there already; otherwise why not. */
+int flash_run_copy(const char *src, const char *dir)
+{
+    if (fr_state != FLASH_RUN_NO_COPY) return 1;
+    return fr_make(src, dir, true);
+}
+
+/* An update has just put a new player on the card (prog), and the player
+ * restarts on it: its flash copy is made now, so that the first start of
+ * the new build runs from the flash too. Started from /tmp it had a quarter
+ * of the memory less, the whole first session after every update (4 MB free
+ * while playing, covers 7 to 40 s, an R1, 18 Dec). The start checks the copy
+ * against the player the boot menu put in /tmp, as always, and one that
+ * does not come up is not tried again. 4 to 6 s on an R1; nothing plays.
+ * 0: made; otherwise why not, and the start is from /tmp as before. */
+int flash_run_prepare(const char *prog, const char *dir)
+{
+    unsigned long size = 0;
+    uint32_t sum = 0;
+    if (!fr_sum(prog, &size, &sum) || !size) return 2;
+    if (fr_note_is(dir, "bad", size, sum)) return 7;     /* this build did not come up from the flash before */
+    if (fr_note_is(dir, "sum", size, sum)) return 0;     /* its copy is there already */
+    return fr_make(prog, dir, false);
 }

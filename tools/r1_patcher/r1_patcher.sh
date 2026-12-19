@@ -178,7 +178,7 @@ sleep 1s
 EOF
     chmod 0755 "$workingdir_in/rootfs/extracted/usr/bin/hiby_player.sh"
 
-    # SloppyOS boot logo (the kernel shows logo.jpeg, HiBy keeps two spares)
+    # GabagoolOS boot logo (the kernel shows logo.jpeg, HiBy keeps two spares)
     logo="$(dirname "$(realpath "$0")")/sloppy-logo.jpeg"
     if [[ -f "$logo" ]]; then
         for f in logo.jpeg logo1.jpeg logo2.jpeg; do

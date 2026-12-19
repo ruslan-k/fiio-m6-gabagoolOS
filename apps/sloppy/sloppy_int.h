@@ -35,10 +35,8 @@ struct sl_lib {
     const char **dirs; int n_dirs;   /* each folder once, ending in '/': a song's path is its folder, then its file */
 };
 extern struct sl_lib sl_lib;
-/* Song t's path ("/Music/A/01 x.flac"), made in buf (MAX_PATH always
- * fits) and returned; "" when it has none. The library keeps no whole
- * paths, so this is the only way to one: buf is the caller's, which keeps
- * it safe on any thread and for as long as the caller needs it. */
+/* Song t's path, built into the caller's buf ("" when it has none). The
+ * library keeps no whole paths, so this is the only way to one. */
 static inline const char *sl_track_path(int t, char *buf, size_t size)
 {
     const struct sl_track *tr = &sl_lib.tracks[t];
@@ -117,11 +115,9 @@ static inline const char *sl_sort_key(const char *s)
     }
     return s;
 }
-/* Two names in list order: case and the common accents fold away (Édith
- * Piaf under E), the sort key's article and punctuation are skipped,
- * other scripts, whose bytes are all past ASCII's, come after Z, and a
- * run of digits counts as its number, so Track 2 comes before Track 10
- * (with the number equal, fewer leading zeros first). */
+/* List order: case and common accents fold away, the sort key's article and
+ * punctuation are skipped, non-ASCII scripts sort after Z, and digit runs
+ * compare as numbers (Track 2 before Track 10; equal, fewer zeros first). */
 static inline int sl_sort_cmp(const char *a, const char *b)
 {
     const unsigned char *p = (const unsigned char *)sl_sort_key(a), *q = (const unsigned char *)sl_sort_key(b);
@@ -166,13 +162,13 @@ void sl_lib_cache_drop(void);         /* the next sl_lib_begin reads the databas
 /* The update's name: the Settings hero ("FiiO M6 · <name>") and its
  * footer ("GABAGOOLOS · <NAME> UPDATE", capitals made at run time). The
  * next rename is this one line. */
-#define SL_UPDATE_NAME "Santa\xe2\x80\x99s In Town"
+#define SL_UPDATE_NAME "Woke up this morning"
 
 #define SL_ART_GRID 219
 #define SL_ART_PAGE 170
 #define SL_ART_ROW  58
 #define SL_ART_SMALL 140          /* the Zune theme's three-across album grid; made from the 219 */
-/* ------------------------------------------------------------ tokens */
+/* tokens */
 /* The shapes and timings the pages share. A rounded thing inside another
  * keeps the outer radius less its inset, so the corners stay concentric. */
 #define SL_R_SM    10            /* thumbnails, small controls */
@@ -182,7 +178,7 @@ void sl_lib_cache_drop(void);         /* the next sl_lib_begin reads the databas
 #define SL_R_XS    6             /* badges and chips; a miniature's cards */
 #define SL_R_MINI  3             /* a miniature's small parts (Settings' pictures of a screen) */
 #define SL_R_XL    26            /* sheets over everything, the control centre's glass */
-#define SL_R_SCREEN 24           /* rounded screen corners (P62): the audit's corner rule keeps words and taps out of them */
+#define SL_R_SCREEN 24           /* rounded screen corners: words and taps stay out of them */
 #define SL_R_FULL  LV_RADIUS_CIRCLE   /* round: a circle, or a bar or pill with round ends */
 #define SL_R_ICON(s_) ((s_) * 3 / 10)   /* an icon's square, rounded in proportion */
 #define SL_PILL_H  56            /* a pill button's height: twice SL_R_PILL */
@@ -256,44 +252,31 @@ void sl_art_release(void);       /* USB mode: close every folder held open on th
  * 0 working, 1 made (*px RGB565 w x h, the caller frees it), -1 none */
 void sl_art_big_start(int album, int size);
 int  sl_art_big_poll(int album, uint16_t **px, int *w, int *h);
-/* A picture for the Files viewer (JPEG or PNG): its bytes, taken over and
- * freed, decoded on a thread and fitted inside max_w x max_h. Then poll:
- * 0 still decoding, 1 done (*px RGB565 *w x *h, the caller frees it; *iw
- * x *ih the picture's own size), -1 it could not be read. */
+/* Files viewer picture: takes over and frees bytes, decodes on a thread to fit
+ * max_w x max_h. Poll: 0 busy, 1 done (caller frees *px), -1 unreadable. */
 enum { SL_PIC_STARTED, SL_PIC_BUSY, SL_PIC_UNREADABLE, SL_PIC_TOO_BIG };
 int  sl_pic_start(unsigned char *bytes, int len, int max_w, int max_h);
 int  sl_pic_poll(uint16_t **px, int *w, int *h, int *iw, int *ih);
-/* A picture on the card (JPEG or PNG, a Rockbox path) made a wallpaper,
- * all on a thread: read, decoded, cut to tw x th's shape from its middle,
- * area-averaged to exactly that, dimmed if bright (white words go on it),
- * and written raw RGB565 to out (a Rockbox path). Then poll: 0 working,
- * 1 written, -1 it could not be read or written. Answers as sl_pic_start. */
+/* Wallpaper from a card picture, on a thread: cut from its middle to tw x th,
+ * dimmed if bright, written raw RGB565 to out. Poll: 0 working, 1 written,
+ * -1 failed; start answers as sl_pic_start. */
 int  sl_wall_start(const char *path, const char *out, int tw, int th);
 /* a boot logo: the whole picture fitted inside tw x th (never enlarged),
  * undimmed, written with an 8-byte head ("SLBL", width, height); polled
  * with sl_wall_poll, as the two share one worker */
 int  sl_bootlogo_start(const char *path, const char *out, int tw, int th);
 int  sl_wall_poll(void);
-/* An artist's photo for their page: artist.jpg (.jpeg, .png) in one of
- * dirs (Rockbox paths of folders, ending in '/', the first that has one
- * wins), and folder.* and cover.* too where own[i] says the folder is the
- * artist's own. Found, decoded and cut from its middle to w x h on a
- * thread: round (w == h), plain, or plain and dimmed when bright (white
- * words go on it). Kept on the card under key, so a photo is decoded
- * once; a kept one whose photo went is deleted. Then poll: 0 working, 1
- * made (*px the caller's: RGB565 w x h, then a w x h alpha plane, as
- * LVGL's RGB565A8), -1 none. One artist at a time: another's start
- * answers SL_PIC_BUSY until that one is collected. drop: the page went;
- * what it would have had is freed. */
+bool sl_wall_idle(void);                  /* nothing being made, and nothing made waiting to be collected */
+/* An artist's photo (artist.*; folder.* and cover.* only in own[i] folders),
+ * cut to w x h on a thread, cached on the card under key. Poll: 0 working,
+ * 1 made (caller's RGB565A8), -1 none. One artist at a time (else SL_PIC_BUSY). */
 enum { SL_ARTIST_ROUND, SL_ARTIST_PLAIN, SL_ARTIST_DIMMED };
 #define SL_ARTIST_DIRS 4             /* folders looked in, at most */
 int  sl_artist_photo_start(uint32_t key, const char *const *dirs, const bool *own, int n_dirs, int w, int h, int shape);
 int  sl_artist_photo_poll(uint32_t key, uint8_t **px, int *w, int *h);
 void sl_artist_photo_drop(uint32_t key);
-/* What the big picture decodes above (and sl_art_rgb_load's) leave free,
- * in KiB, besides 1 MB over it: the UI's low-memory floor and
- * the music still to come. Kept current by sloppy.c's memory watch; read
- * on the decoders' threads. */
+/* KiB the big decodes must leave free beyond 1 MB: the UI's low-memory floor
+ * plus music to come. Set by the memory watch, read on decoder threads. */
 extern long sl_art_keep_kb;
 /* a round picture's alpha plane, s x s: whole inside the circle, nothing
  * outside it, a pixel's soft edge between; integers only (half pixels) */
@@ -308,7 +291,7 @@ static inline void sl_round_alpha(uint8_t *a, int s)
         }
 }
 
-/* breadcrumb log for field debugging: /.rockbox/sloppy/sloppy.log */
+/* breadcrumb log for field debugging: /.rockbox/gabagool/sloppy.log */
 void sl_log(const char *fmt, ...);
 /* where the UI loop is, for the watchdog's log line (sloppy.c) */
 extern const char *volatile sl_at_where;

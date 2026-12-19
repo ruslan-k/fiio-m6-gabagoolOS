@@ -1,8 +1,6 @@
-/* The Bluetooth backend (apps/hiby_bluetooth.c) and the Bluetooth volume
- * sender (hibylinux_codec.c) against pretend BlueZ and BlueALSA tools and a
- * pretend sys_server. Run by run-bt-tests.sh, which copies the sources next
- * to the stubs and puts the fake tools on PATH. Mocks prove the state and
- * the races, not the radio. */
+/* The Bluetooth backend (apps/hiby_bluetooth.c) and volume sender (hibylinux_codec.c)
+ * against pretend BlueZ, BlueALSA and sys_server, run by run-bt-tests.sh (sources next to
+ * the stubs, fake tools on PATH). Mocks prove the state and the races, not the radio. */
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
@@ -370,7 +368,7 @@ static void pair_tests(void)
     /* turned down here: no pairing, and why */
     hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0'; answer_wrong = 1;
     assert(!hiby_bt_connect(&car) && hiby_bt_last_error() == HIBY_BT_ERR_CANCELED);
-    /* a PIN to type (#168): typed, and a wrong one fails as such */
+    /* a PIN to type: typed, and a wrong one fails as such */
     file_put("pair_mode", "pin"); file_put("pin_expect", "1234");
     assert(!hiby_bt_connect(&car) && hiby_bt_last_error() == HIBY_BT_ERR_PAIR_FAILED);
     answer_wrong = 0;
@@ -450,8 +448,8 @@ static void pair_tests(void)
     assert(hiby_bt_reconnect() == 1 && hiby_pcm_get_bt_mac());
     printf("PASS: reconnect: NotReady powers the controller on again, the next try routes.\n");
 
-    /* the headphones call in while our connect to them fails (2 Dec:
-     * one pair linked while the other was paged): routed in the same try */
+    /* the headphones call in while our connect to them fails (one pair linked
+     * while the other was paged): routed in the same try */
     hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
     state("connected", false); state_int("fail", 1); state("calls_in", true);
     assert(hiby_bt_reconnect() == 1 && hiby_pcm_get_bt_mac());
@@ -469,8 +467,8 @@ static void pair_tests(void)
     state_int("fail", 0);
     printf("PASS: connect: a failed connect logs BlueZ's reason.\n");
 
-    /* GitHub #5: BlueALSA not running. Connected, but no A2DP PCM: it is
-     * started as a source, the headphones connected again, and routed */
+    /* BlueALSA not running: connected, but no A2DP PCM. It is started as a
+     * source, the headphones connected again, and routed */
     hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
     bt_ready_done = true; bt_source_restarted_at = 0;
     state("connected", false); state("bluealsa", false); state("pcm_needs_daemon", true);
@@ -539,8 +537,8 @@ static void pair_tests(void)
     state("connected", false); state("powered", false); state("stack_runs", false);
     state("daemons", true); state("asleep", true);
     assert(hiby_bt_power(true) && state_has("stack_runs", "resume\n") && !state_has("stack_runs", "suspend"));
-    /* still refused after it, with the old stack up (a power-off that hung, then a forced reset: a test R1,
-     * 5 Nov, still refused after the next boot): then HiBy's pair, bt_suspend and bt_resume, and it goes through */
+    /* still refused after it, with the old stack up (a hung power-off, then a forced reset):
+     * then HiBy's pair, bt_suspend and bt_resume, and it goes through */
     hiby_bt_power(false); state("stack_runs", false); state("daemons", true); state("wedged", true);
     assert(hiby_bt_power(true));
     assert(state_has("stack_runs", "resume\nsuspend\nresume\n") && state_has("powered", "") && state_has("bluealsa", "a2dp-source"));
@@ -557,8 +555,8 @@ static void pair_tests(void)
     state("wedged", false); state("powered", true);
     hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
     printf("PASS: power-on: the plain bt_resume first (never bt_suspend when it works); still refused with the old stack up, bt_suspend then bt_resume as HiBy does; never with the music on Bluetooth; log lines stamped with the uptime.\n");
-    /* GitHub #5: bluetoothd itself stopped answering (every bluetoothctl hung for minutes after a search on a
-     * Broadcom R1): power-on stops waiting on it after a few commands that never answer and restarts the stack */
+    /* bluetoothd itself not answering (every bluetoothctl hung for minutes after a search on a
+     * Broadcom R1): power-on stops waiting after a few unanswered commands and restarts the stack */
     hiby_bt_power(false); state("powered", false); state("stack_runs", false); state("daemons", true); state("stuck", true);
     assert(hiby_bt_power(true));
     assert(!state_has("stuck", "") && state_has("powered", "") && state_has("stack_runs", "suspend\nresume\n"));
@@ -627,7 +625,7 @@ int main(void)
     state("powered", true);
 
     /* a connect that routes reports success, and status says routed (the
-     * colon / underscore spellings of the address used to never match) */
+     * colon and underscore spellings of the address must match) */
     playing = 1;
     assert(hiby_bt_connect(&phones));
     assert(strstr(routed_to, "bluealsa:DEV=00:1A:7D:DA:71:13"));
@@ -675,7 +673,7 @@ int main(void)
     }
     assert(hiby_volume_to_absvol_step(-700) == 0 && hiby_volume_to_absvol_step(-100) == 127);
     /* up, then straight back down while the up is still being sent: the
-     * down reaches the headphones too (it used to look like no change) */
+     * down reaches the headphones too */
     int back = hiby_volume_to_absvol_step(-300);
     pthread_mutex_lock(&srv_lock); srv_delay_ms = 200; srv_count = 0; pthread_mutex_unlock(&srv_lock);
     audiohw_set_volume(-295, -295);
@@ -742,9 +740,8 @@ int main(void)
     assert(!hiby_bt_connect(&phones) && !hiby_pcm_get_bt_mac());
     printf("PASS: one bounded connect retry.\n");
 
-    /* BlueALSA answering empty now and then, while the route plays: a
-     * connect that routed says so (it said "Could not pair or route audio"
-     * over working headphones) */
+    /* BlueALSA answering empty now and then while the route plays: a
+     * connect that routed still says so */
     state_int("fail", 0);
     int ok_count = 0;
     for (int i = 0; i < 4; i++)
@@ -761,9 +758,8 @@ int main(void)
     }
     state("flaky", false);
     assert(ok_count > 0);
-    /* and the route is a connected device at once: the stale "not
-     * connected" from before the connect bounced every connect back to
-     * the jack through the button tick */
+    /* and the route is a connected device at once: a stale "not connected" from
+     * before the connect would bounce it back to the jack through the button tick */
     bt_connected_cache = false;
     hiby_bt_disconnect(); hiby_bt_take_audio_pause(); bt_dropped_mac[0] = '\0';
     bt_connected_cache = false;
@@ -797,9 +793,9 @@ int main(void)
     assert(paused && pauses == 1 && !hiby_bt_take_audio_pause());
     printf("PASS: Rockbox-thread disconnect pauses directly.\n");
 
-    /* the 22 Nov freeze: a plain thread that is no GabagoolOS worker (receive
-     * mode, the AirPods link) disconnecting while another thread's jobs set
-     * and clear bt_embedded_ui under it: no splash, sleep or pause there */
+    /* a plain thread that is no GabagoolOS worker (receive mode, the AirPods link)
+     * disconnecting while another thread's jobs set and clear bt_embedded_ui under
+     * it: no splash, sleep or pause there */
     bt_test_off_kernel = 0;
     pthread_t pl;
     plain_running = 1;

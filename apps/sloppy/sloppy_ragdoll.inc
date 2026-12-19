@@ -92,12 +92,9 @@ static void rd_step(void)
     }
 }
 
-/* ---- Knives: after Ragdoll Avalanche II. Steer the doll (the cog picks
- * how: grab a limb as in free play, pull it on a string, or an arrow
- * pad) while knives rain down faster and faster. A knife cuts a limb where it crosses it: the stump
- * stays on and bleeds, the rest drops off. Through the head, the neck or
- * the body the doll is done, in slow motion. The score is the number of
- * knives that reached the floor while the doll was still alive. */
+/* ---- Knives: after Ragdoll Avalanche II. Steer the doll (grab, string or pad, picked under the
+ * cog) while knives rain faster. A knife cuts a limb where it crosses (the stump bleeds, the rest
+ * drops); through the head, neck or body the doll is done. Score: knives floored while alive. */
 #define KN_MAX 24
 #define KN_DROPS 160
 #define KN_STAINS 40

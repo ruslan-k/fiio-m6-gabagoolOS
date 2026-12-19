@@ -110,7 +110,6 @@ static void po_cancel_cb(lv_event_t *e)
     sfx_play(SFX_UI_BACK);
     po_close();
 }
-
 static void po_tick(lv_timer_t *t)
 {
     (void)t;
@@ -225,6 +224,8 @@ static void po_offer(void)
     po.timer = lv_timer_create(po_tick, 500, NULL);
     if (po.predim)
     {
+        /* The resting dim put into the frost once (LVGL's own mix), after the glass above was made
+         * from the plain frost. Control Center takes its own glass next time (po_close_now). */
         for (int i = 0; i < W * H; i++) qp_glass_px[i] = lv_color_16_16_mix(0, qp_glass_px[i], (uint8_t)po.dim0);
         lv_image_cache_drop(&qp_glass_img);
     }

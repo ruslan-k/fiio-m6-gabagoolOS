@@ -1,19 +1,11 @@
 /* Clicker: a tally counter. GPLv2+.
- *
- * One big number on a calm page with a soft accent glow behind it. A tap
- * anywhere counts one, and so does either volume key, which stops changing
- * the volume while the page is open; the keys keep counting with the
- * player locked or dark, without lighting it. Plus and minus sit at the
- * bottom, a red Reset at the top asks first. Each count pops the number
- * and pulses the glow; that is the only motion.
- *
  * The count is saved to clicker.txt ("SLK1 n") a moment after the last
  * change, when the page closes, and before USB mode or power off. */
 
 LV_FONT_DECLARE(sl_count_184)
 LV_FONT_DECLARE(sl_count_136)
 
-#define CK_FILE ROCKBOX_DIR "/sloppy/clicker.txt"
+#define CK_FILE ROCKBOX_DIR "/gabagool/clicker.txt"
 #define CK_MAX 9999999u                     /* seven digits */
 #define CK_SAVE_MS 800                      /* quiet this long: saved */
 #define CK_BODY_Y (SB_H + 66)               /* the tap surface, under the header */
@@ -23,11 +15,11 @@ LV_FONT_DECLARE(sl_count_136)
 #define CK_BTN 84                           /* the round plus and minus */
 #define CK_BTN_Y (H - 76 - CK_BTN)
 #define CK_SHEET_H 252
-#define CK_RED (sl_theme() == 1 ? 0xd93036 : 0xe5484d)
+#define CK_RED (sl_comic() == 2 ? 0xa8141c : sl_theme() == 1 ? 0xd93036 : 0xe5484d)   /* deeper on Bold panels' yellow */
 /* the round controls and the sheet: a surface that shows on every theme,
  * including true black */
-#define CK_FILL (sl_theme() == 1 ? 0xffffff : sl_theme() == 2 ? 0x1c1c1e : 0x1b2430)
-#define CK_FILL_P (sl_theme() == 1 ? 0xdfe6ed : sl_theme() == 2 ? 0x2c2c2e : 0x2a3544)
+#define CK_FILL (sl_theme() == 1 ? 0xffffff : sl_theme() == 2 ? 0x1c1c1e : sl_navy() ? 0x1b2430 : 0x202020)
+#define CK_FILL_P (sl_theme() == 1 ? 0xdfe6ed : sl_theme() == 2 ? 0x2c2c2e : sl_navy() ? 0x2a3544 : 0x303030)
 
 static uint32_t clicker_count;
 static bool clicker_loaded;
@@ -56,7 +48,7 @@ static void clicker_save(void)
     char b[32];
     int len = snprintf(b, sizeof b, "SLK1 %lu\n", (unsigned long)clicker_count);
     clicker_dirty = false;
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(CK_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, len) == len;
@@ -172,10 +164,9 @@ static void clicker_add(int d, bool key)
     }
 }
 
-/* Either volume key counts one while the page is on top, locked and dark
- * included; nothing reaches the volume. sloppy.c asks before the lock
- * screen's key filter, which would wake a dark screen to the lock screen.
- * A key still keeps a lit screen awake and lifts a dim one, as any key. */
+/* Volume keys count while the page is on top, locked and dark included.
+ * sloppy.c asks before the lock screen's key filter, which would wake a dark
+ * screen to the lock screen. */
 static bool clicker_key(long btn)
 {
     int key = btn & ~(BUTTON_REL | BUTTON_REPEAT);
@@ -195,7 +186,7 @@ static bool clicker_key(long btn)
 static void clicker_tap_cb(lv_event_t *e) { (void)e; clicker_add(1, false); }
 static void clicker_minus_cb(lv_event_t *e) { (void)e; clicker_add(-1, false); }
 
-/* ---- Reset: a sheet that asks first ------------------------------------ */
+/* Reset: a sheet that asks first */
 static void clicker_sheet_y(void *o, int32_t v) { lv_obj_set_y(o, v); }
 static void clicker_sheet_show(bool in)
 {
@@ -275,12 +266,10 @@ static void clicker_build_sheet(lv_obj_t *p)
                  clicker_cancel_cb);
 }
 
-/* ---- the page ------------------------------------------------------------ */
-/* A soft round glow in the accent, painted once over the page colour as
- * two RGB565 pictures: the glow at rest, and a smaller bloom, the same
- * glow with a brighter middle, that a count fades out of. The page is flat
- * behind them, so they are opaque copies, and an ordered dither keeps the
- * fall-off from banding (a tinted alpha map showed rings). */
+/* the page */
+/* The glow is painted once as two opaque RGB565 pictures (rest and bloom)
+ * over the flat page; an ordered dither keeps the fall-off from banding
+ * (a tinted alpha map showed rings). */
 static int clicker_falloff(int i, int j, int size)           /* (1 - d^2)^2, of 256 */
 {
     int dx = 2 * i + 1 - size, dy = 2 * j + 1 - size;

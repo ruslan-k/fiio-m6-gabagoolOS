@@ -1,25 +1,11 @@
-/* ---------------------------------------------------------------- Files */
-/* The card as it is: every folder and file, folders first, each in natural
- * order (#164), in one list that only ever holds the rows on screen, so a
- * folder of thousands opens as fast as one of ten. A song shows its album's
- * cover when the library knows it; every other kind has its own tile. A tap
- * plays a song (the folder from there, in this order), opens a folder, a
- * cue sheet as its tracks, a playlist, a picture or a text file. A hold
- * offers the rest: queue, playlist, rename, move, copy, and Select, which
- * picks several (#37) and puts the picking bar at the foot.
- *
- * Nothing here ever replaces a file: a name that is taken is refused, a
- * move or copy onto one asks first and only ever keeps both or skips, and
- * a copy writes a hidden ".part" file and gives it its name once it is
- * whole, so a pulled card never leaves half a song under a real name.
- * Moving or renaming music asks the library to update in the background,
- * so the songs are found at their new places.
- *
- * Deleting is off unless Settings > Library > Library options allows it.
- * Then a held entry and the picking bar offer Delete, which always asks,
- * names what goes, says when what is playing is among it (it stops
- * first), and never touches .rockbox or the card itself. Folders go file
- * by file on a page with Stop, as a copy does. Included by sloppy.c. */
+/* Files */
+/* The card as it is, folders first, in natural order, in one list that only holds
+ * the rows on screen, so a folder of thousands opens fast. Included by sloppy.c.
+ * Nothing here replaces a file: a taken name is refused, a move or copy onto one
+ * keeps both or skips, and a copy writes a hidden ".part" named once whole, so a
+ * pulled card never leaves half a song under a real name. Deleting is off unless
+ * Library options allows it; it always asks, stops what is playing among it
+ * first, and never touches .rockbox or the card itself. */
 
 #define FM_SLOTS      14                 /* rows made at once: a screen and an overscan */
 #define FM_ROW        82                 /* the Songs list's pitch: a 78 px row and its gap */
@@ -104,11 +90,9 @@ static void fm_size(char *b, size_t n, long long bytes)
     long long tenths = bytes < 1024LL * 1024 * 1024 ? bytes * 10 / (1024 * 1024) : bytes * 10 / (1024LL * 1024 * 1024);
     snprintf(b, n, "%lld%c%lld %s", tenths / 10, dec, tenths % 10, bytes < 1024LL * 1024 * 1024 ? "MB" : "GB");
 }
-/* A file's size, asked for when it is first wanted (a row on screen, a
- * copy): fm_read no longer asks the card about every entry. Asking was a
- * lookup by name each, and on the card's FAT that reads the folder from
- * its start every time: a folder of some thousand entries held the UI 4
- * to 9 s on every open and after every move (an R1, 29 Nov). */
+/* A file's size, asked for when first wanted (a row on screen, a copy): on FAT a
+ * lookup by name reads the folder from its start, so asking for every entry held
+ * the UI for seconds in a big folder. */
 static long long fm_entry_size(const struct fm_view *v, int k)
 {
     struct fm_entry *en = &v->e[k];
@@ -144,7 +128,7 @@ static void fm_line(char *b, size_t n, const struct fm_view *v, int k)
     else strlcpy(b, sz, n);
 }
 
-/* ------------------------------------------------------------ reading */
+/* reading */
 static bool fm_push(struct fm_view *v, const char *name, int kind, long long size)
 {
     size_t len = strlen(name) + 1;
@@ -235,7 +219,7 @@ static void fm_view_free_lists(struct fm_view *v)
     v->pool_n = v->pool_cap = 0;
 }
 
-/* ------------------------------------------------------------ paths gathered */
+/* paths gathered */
 /* the songs a pick stands for: files as they are, folders walked */
 struct fm_paths { char *pool; size_t n, cap; uint32_t *off; int count, offcap; bool capped; };
 static bool fm_paths_add(struct fm_paths *ps, const char *path)
@@ -297,7 +281,7 @@ static void fm_gather_entry(struct fm_paths *ps, const struct fm_view *v, int k)
     else if (v->e[k].kind == FK_AUDIO) fm_paths_add(ps, full);
 }
 
-/* ------------------------------------------------------------ playing */
+/* playing */
 static bool fm_play_paths(const struct fm_paths *ps, int start, bool shuffle)
 {
     if (!ps->count) { toast("No songs here"); return false; }
@@ -360,7 +344,7 @@ static void fm_play_from(struct fm_view *v, int k)
     fm_paths_free(&ps);
 }
 
-/* ------------------------------------------------------------ the list */
+/* the list */
 static void fm_row_cb(lv_event_t *e);
 static void fm_long_cb(lv_event_t *e);
 static int fm_head_h(void) { return lv_font_get_line_height(&ss_semibold_18) + 20; }
@@ -491,10 +475,9 @@ static void fm_empty(struct fm_view *v)
 static void fm_build(struct fm_view *v)
 {
     for (int s = 0; s < FM_SLOTS; s++) { v->rows[s] = NULL; v->idx[s] = -1; }
-    /* Before the clean: a scrolled list is scrolled back to its top by it,
-     * and that scroll's event made rows inside the host just deleted. The
-     * UI then looped for good in freed objects: a move or copy out of a
-     * scrolled folder froze the player (29 Nov). */
+    /* Before the clean: it scrolls a scrolled list back to its top, and that
+     * scroll's event made rows inside the host just deleted, so the UI looped
+     * for good in freed objects. */
     v->host = NULL;
     lv_obj_clean(v->body);
     if (!v->n) { fm_empty(v); return; }
@@ -616,7 +599,7 @@ static void sl_files_page(const char *path, int offset)
     fm_bind(v);
 }
 
-/* ------------------------------------------------------------ names */
+/* names */
 /* rename and new folder: a name typed, checked, then done or refused */
 static struct { struct fm_view *v; int k; bool folder; char ext[16]; } fm_nm;
 static lv_obj_t *fm_nm_ta;
@@ -720,7 +703,7 @@ static void fm_name_page(struct fm_view *v, int k)
     page_push(p);
 }
 
-/* ------------------------------------------------------------ move and copy */
+/* move and copy */
 enum { FM_MOVE, FM_COPY };
 enum { FM_ASK, FM_KEEP_BOTH, FM_SKIP };
 static struct {
@@ -1194,7 +1177,7 @@ static void fm_copy_begin(int mode)
 }
 
 
-/* ------------------------------------------------------------ delete */
+/* delete */
 #define FM_DEL_SHOWN 5                   /* names a several-item delete lists; then "and N more" */
 static bool fm_del_allowed(void) { return global_settings.sloppy_files_delete != 0; }
 /* never: the card itself, a path that climbs out of it, or GabagoolOS's own folder */
@@ -1470,7 +1453,59 @@ static void fm_delete_ask(struct fm_view *v, const int *ks, int n)
     page_push(p);
 }
 
-/* ------------------------------------------------------------ the sheets */
+/* An album's songs off the card: the same question and run as a delete in Files,
+ * with the album's files as what was picked (a cue sheet's tracks are its one
+ * file). Only while Files may delete. */
+static void album_delete_ask(int a)
+{
+    if (!fm_del_allowed() || a < 0 || a >= sl_lib.n_albums) return;
+    if (fdl.running || cp.running) { toast("Wait for the copy or delete running now"); return; }
+    const struct sl_album *al = &sl_lib.albums[a];
+    fd_clear_src();
+    fdl.src = calloc((size_t)al->n_tracks + 1, sizeof *fdl.src);
+    if (!fdl.src) { toast_warn("Not enough memory"); return; }
+    char full[MAX_PATH];
+    for (int i = 0; i < al->n_tracks; i++)
+    {
+        sl_track_path(al->tracks[i], full, sizeof full);
+        bool again = false;
+        for (int j = 0; j < fdl.n && !again; j++) again = !strcmp(fdl.src[j], full);
+        if (again) continue;
+        if (fm_del_refused(full)) { sl_log("files: refused to delete %s", full); fd_clear_src(); return; }
+        if ((fdl.src[fdl.n] = strdup(full))) fdl.n++;
+    }
+    if (!fdl.n) { fd_clear_src(); return; }
+    /* back where the album was opened from: its own page goes with it */
+    intptr_t top = npages ? (intptr_t)lv_obj_get_user_data(pages[npages - 1]) : 0;
+    fdl.origin = npages > 1 && top == (PG_ALBUM | a) ? pages[npages - 2] : pages[npages - 1];
+    fdl.from[0] = '\0';                  /* no Files folder to read again */
+    char t[MAX_PATH + 32], b[96];
+    snprintf(t, sizeof t, sl_tr("Delete \"%s\"?"), al->title);
+    lv_obj_t *p, *body = page_new(t, &p);
+    lv_obj_t *g = set_group(body, NULL);
+    set_text(g, fdl.n == 1 ? "This removes it from the card and can't be undone."
+                           : "This removes them from the card and can't be undone.", C_TEXT);
+    for (int i = 0; i < al->n_tracks && i < FM_DEL_SHOWN; i++)
+    {
+        /* the song's name over its file's, as Files names what goes */
+        sl_track_path(al->tracks[i], full, sizeof full);
+        lv_obj_t *r = set_info(g, LV_SYMBOL_AUDIO, 0x2f9e8f, "", fm_base(full), true);
+        lv_label_set_text(lv_obj_get_child(r, 0), sl_lib.tracks[al->tracks[i]].title);
+    }
+    if (al->n_tracks > FM_DEL_SHOWN)
+    {
+        snprintf(b, sizeof b, sl_tr("and %d more"), al->n_tracks - FM_DEL_SHOWN);
+        set_text(g, b, C_SUB);
+    }
+    if (fd_hits_playing(fdl.src, fdl.n))
+        set_info(g, LV_SYMBOL_WARNING, 0xf0602f, "Playing now", "The song playing is in this. It stops first.", true);
+    g = set_group(body, NULL);
+    set_action(g, LV_SYMBOL_LEFT, 0x6a7280, "Cancel", NULL, fd_keep_cb, NULL);
+    set_danger(g, LV_SYMBOL_TRASH, "Delete", fd_go_cb, NULL);
+    page_push(p);
+}
+
+/* the sheets */
 enum { FA_PLAY, FA_SHUFFLE, FA_NEXT, FA_QUEUE, FA_PLAYLIST, FA_RENAME, FA_MOVE, FA_COPY, FA_SELECT, FA_OPEN,
        FA_NEWFOLDER, FA_PLAYALL, FA_SHUFFLEALL, FA_DELETE };
 static struct fm_view *fm_acts_view;
@@ -1580,7 +1615,7 @@ static void fm_acts(struct fm_view *v, int k)
         fm_acts_row(k, FA_QUEUE, LV_SYMBOL_LIST, "Add to queue");
         fm_acts_row(k, FA_PLAYLIST, LV_SYMBOL_PLUS, "Add to playlist");
     }
-    else if (kind != FK_OTHER) fm_acts_row(k, FA_OPEN, LV_SYMBOL_EYE_OPEN, "Open");
+    else if (kind != FK_OTHER) fm_acts_row(k, FA_OPEN, LV_SYMBOL_EYE_OPEN, sl_trk("Open (action)", "Open"));
     fm_acts_row(k, FA_RENAME, LV_SYMBOL_EDIT, "Rename");
     fm_acts_row(k, FA_MOVE, LV_SYMBOL_DIRECTORY, "Move to…");
     fm_acts_row(k, FA_COPY, LV_SYMBOL_COPY, "Copy to…");
@@ -1661,7 +1696,7 @@ static void fm_sel_more(void)
     acts_show();
 }
 
-/* ------------------------------------------------------------ text */
+/* text */
 /* A text file, the first 16 KB of it, in paragraphs (each its own label,
  * so no one label lays out the whole file). Not UTF-8: read as Latin-1. */
 static void fm_to_utf8(char *out, size_t n, const char *in, size_t len)
@@ -1750,7 +1785,7 @@ static void fm_text_page(const char *path)
     page_push(p);
 }
 
-/* ------------------------------------------------------------ pictures */
+/* pictures */
 /* A JPEG or PNG: read a slice a frame, decoded on a thread (sloppy_art.c),
  * then shown as the screenshot viewer shows a shot: rounded, edged, raised. */
 #define FM_PIC_W (W - 2 * SL_GUTTER)
@@ -1901,10 +1936,9 @@ static void fm_pic_page(const char *path)
     lv_timer_resume(pic.timer);
 }
 
-/* The side keys in a viewer (RD #5), as a reader's: in a picture, Volume
- * up shows the folder's picture before it and Volume down or Next the one
- * after, in the same page; in a text, Volume up and down turn its pages.
- * Elsewhere they are the volume and the next song as ever. */
+/* The side keys in a viewer, as a reader's: in a picture, Volume up shows the folder's
+ * picture before it and Volume down or Next the one after; in a text, Volume up and
+ * down turn its pages. Elsewhere they are the volume and the next song as ever. */
 static void pic_step(int dir)
 {
     struct fm_view *v = pic.view;
@@ -1963,12 +1997,10 @@ static bool fm_key(int b, bool rel, bool repeat)
     return false;
 }
 
-/* ------------------------------------------------------------ cue sheets */
-/* A cue sheet as its tracks (#163, the core reads cue sheets): each one
- * plays the album's file from its start. A sheet naming more than one
- * file plays them in turn. The file it names may have been converted
- * since (a .wav become a .flac): the same name with any audio ending in
- * the same folder is taken. */
+/* cue sheets */
+/* A cue sheet as its tracks, each playing the album's file from its start; a sheet
+ * naming several files plays them in turn. A named file converted since (a .wav
+ * become a .flac) is found by the same name with any audio ending. */
 #define CUE_TRACKS 99
 #define CUE_FILES 8
 static struct {

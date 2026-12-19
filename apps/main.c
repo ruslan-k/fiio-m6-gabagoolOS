@@ -19,9 +19,13 @@
  *
  ****************************************************************************/
 #include "config.h"
-#if defined(HIBY_R1) && !defined(SIMULATOR) && !defined(BOOTLOADER)
+#if (defined(HIBY_R1) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR) && !defined(BOOTLOADER)
 #include <unistd.h>
+#ifdef HIBY_R1
 #include "flash-run.h"
+#endif
+#include "sloppy/sloppy_cardmove.h"   /* before file.h and dir.h: the C library's own calls, absolute paths */
+struct sl_cardmove sl_cardmove_done;
 #endif
 #ifdef HAVE_SLOPPY_UI
 #include "sloppy/sloppy.h"
@@ -209,11 +213,16 @@ int main(void)
 
 #endif
 #if defined(HIBY_R1) && !defined(SIMULATOR) && !defined(BOOTLOADER)
+    /* the card's .rockbox/sloppy becomes .rockbox/gabagool, saves and all, before anything opens it */
+    sl_cardmove("/data/mnt/sd_0/.rockbox", &sl_cardmove_done);
     /* before anything is opened: carry on from the R1's flash when this
      * build's copy is there, and give /tmp's 13 MB of RAM back (flash-run.c).
-     * An empty file run-from-tmp in the card's .rockbox/sloppy turns it off. */
-    if (access("/data/mnt/sd_0/.rockbox/sloppy/run-from-tmp", F_OK))
+     * An empty file run-from-tmp in the card's .rockbox/gabagool turns it off. */
+    if (access("/data/mnt/sd_0/.rockbox/gabagool/run-from-tmp", F_OK))
         flash_run_boot(FLASH_RUN_SRC, FLASH_RUN_DIR);
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR) && !defined(BOOTLOADER)
+    /* Migrate legacy .gabagoolos-m6/sloppy -> .gabagoolos-m6/gabagool before anything opens it. */
+    sl_cardmove(PIVOT_ROOT ROCKBOX_DIR, &sl_cardmove_done);
 #endif
     SLOPPY_TRACE("main");
     CHART(">init");
@@ -562,7 +571,7 @@ static void init(void)
     SLOPPY_TRACE("playlist_init");
     shortcuts_init();
     SLOPPY_TRACE("shortcuts_init");
-#ifndef HAVE_SLOPPY_UI   /* SloppyOS loads these only if classic Rockbox is opened */
+#ifndef HAVE_SLOPPY_UI   /* GabagoolOS loads these only if classic Rockbox is opened */
     if (global_settings.emoji_enabled)
         emoji_init();
     audiobooks_init();

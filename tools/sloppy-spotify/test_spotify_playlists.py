@@ -75,20 +75,20 @@ tok = sp.load_token(); tok["expires_at"] = 0; sp.save_token(tok)
 card = os.path.join(work, "card"); os.makedirs(os.path.join(card, ".rockbox"))
 assert sp.main(["export", "--card", card, "--all"]) == 0
 assert seen["token_posts"][-1]["grant_type"] == "refresh_token" and sp.load_token()["refresh_token"] == "ref2"
-a = open(os.path.join(card, ".rockbox/sloppy/spotify/A.tsv"), encoding="utf-8").read().splitlines()
+a = open(os.path.join(card, ".rockbox/gabagool/spotify/A.tsv"), encoding="utf-8").read().splitlines()
 assert a[:3] == ["#SLOPPY-SPOTIFY\t1", "#id\tA", "#name\tRoad Trip"]
 assert a[4:] == ["Night Tide\tMira Sol;Kite\tHarbor Lights\t241000\tUSX1",
                  "Two Lines\tMira Sol;Kite\tHarbor Lights\t2000\tUSX1"]     # order kept, no episode, no tabs
-c = open(os.path.join(card, ".rockbox/sloppy/spotify/C.tsv"), encoding="utf-8").read()
+c = open(os.path.join(card, ".rockbox/gabagool/spotify/C.tsv"), encoding="utf-8").read()
 assert "Silent City" in c                                                    # a collaboration counts
-assert not os.path.exists(os.path.join(card, ".rockbox/sloppy/spotify/B.tsv"))   # followed: not readable
+assert not os.path.exists(os.path.join(card, ".rockbox/gabagool/spotify/B.tsv"))   # followed: not readable
 assert sp.main(["export", "--card", work, "--all"]) == 1                    # not a card
 assert "user-top-read" not in seen["scope"]                                  # only when asked
 assert sp.main(["export", "--card", card, "--top-artists"]) == 1            # not allowed at sign-in
 sp.main(["login", "--client-id", "myapp", "--port", "8899", "--top-artists"])
 assert "user-top-read" in seen["scope"]
 assert sp.main(["export", "--card", card, "--top-artists"]) == 0
-top = open(os.path.join(card, ".rockbox/sloppy/spotify/top-artists.txt"), encoding="utf-8").read().splitlines()
+top = open(os.path.join(card, ".rockbox/gabagool/spotify/top-artists.txt"), encoding="utf-8").read().splitlines()
 assert top[0] == "#SLOPPY-SPOTIFY-TOP\t1" and top[2:] == ["Mira Sol", "Kite Band"]
 assert sp.main(["logout"]) == 0 and not os.path.exists(sp.TOKEN)
 assert sp.main(["list"]) == 1                                                # signed out

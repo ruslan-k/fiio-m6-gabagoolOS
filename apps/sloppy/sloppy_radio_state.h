@@ -1,9 +1,6 @@
-/* Sloppy FM economy: buildings, upgrade trees, plaques, Request Line
- * callers and Syndication prestige. No LVGL here so tests/radio_test.c can
- * drive the whole game. GPLv2+.
- *
- * Table indices are saved as bits. Never reorder or remove an entry;
- * only append. */
+/* Sloppy FM economy: buildings, upgrades, plaques, Request Line and Syndication, with no
+ * LVGL so tests/radio_test.c can drive the whole game. GPLv2+.
+ * Table indices are saved as bits: never reorder or remove an entry, only append. */
 #ifndef SLOPPY_RADIO_STATE_H
 #define SLOPPY_RADIO_STATE_H
 #include <stdint.h>
@@ -44,7 +41,7 @@ struct sl_fm_rates {
     double each[FM_B_MAX];   /* listeners/s from one building of each kind */
 };
 
-/* ------------------------------------------------------------ tables */
+/* tables */
 enum {
     FM_INTERN, FM_JINGLE, FM_CALLIN, FM_STREET, FM_TOWER,
     FM_CHOPPER, FM_SAT, FM_PODCAST, FM_STREAM, FM_ALGO,
@@ -441,7 +438,7 @@ static const uint32_t fm_pl_call[8] = { 1, 7, 27, 77, 150, 300, 777, 1500 };
 static const uint32_t fm_pl_upg[16] = { 10, 25, 50, 75, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 700 };
 static const uint32_t fm_pl_rights[12] = { 1, 10, 50, 100, 500, 1000, 5000, 10000, 50000, 100000, 1000000, 10000000 };
 
-/* ----------------------------------------------------------- helpers */
+/* helpers */
 static bool fm_bit(const uint32_t *w, int i) { return (w[i >> 5] >> (i & 31)) & 1; }
 static void fm_set(uint32_t *w, int i) { w[i >> 5] |= 1u << (i & 31); }
 static bool sl_fm_has(const struct sl_fm_state *s, int u) { return fm_bit(s->upgrades, u); }
@@ -477,12 +474,8 @@ static void sl_fm_fmt(double v, char *out, size_t n)
     else snprintf(out, n, "%.3f %s", floor(m * 1000) / 1000, names[e]);
 }
 
-/* Fills `u` with upgrade `i`; false for an unused id. Ids:
- *   FM_TIER_ID(b, t)     building tiers          0..383
- *   FM_INTERN_ID + b     intern specialisations  385..407
- *   FM_PAIR_ID + k       crossovers              408..479
- *   FM_UPG_EXTRA + k     the fm_extra table      480..599
- *   FM_PLAYLIST_ID + k   playlists               600..839 */
+/* Fills `u` with upgrade `i`; false for an unused id. Id ranges: tiers 0..383, intern
+ * specialisations 385..407, crossovers 408..479, fm_extra 480..599, playlists 600..839. */
 static bool sl_fm_upgrade(int i, struct fm_upgrade *u)
 {
     static const char *const pct_desc[4] = { "+2% all listeners", "+3% all listeners",
@@ -810,7 +803,7 @@ static void sl_fm_recalc(const struct sl_fm_state *s, struct sl_fm_rates *r)
     if (s->format == FMT_TALK) r->per_tap *= 3;
 }
 
-/* ------------------------------------------------------------ actions */
+/* actions */
 static void sl_fm_earn(struct sl_fm_state *s, double add)
 {
     if (!(add > 0)) return;
@@ -969,7 +962,7 @@ static double sl_fm_payola(const struct sl_fm_state *s, const struct sl_fm_rates
     return (a < b ? a : b) + 13;
 }
 
-/* --------------------------------------------------------------- save */
+/* save */
 static uint32_t sl_fm_checksum(const struct sl_fm_state *s)
 {
     const uint8_t *p = (const uint8_t *)s;

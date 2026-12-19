@@ -4,6 +4,7 @@
 #include "wallpapers/pillars.inc"
 #include "wallpapers/red_roots.inc"
 #include "wallpapers/nexus_background.inc"
+#include "wallpapers/card_previews.inc"
 static lv_obj_t *home_settings_icon;
 static bool home_icon_small;              /* settings glyph on a small metro tile */
 #define ACCENT_WHEEL_SIZE 224
@@ -18,7 +19,7 @@ static lv_color_hsv_t accent_pick;
 static int accent_for_wall;               /* 0 the accent; 1 home, 2 lock: the Colour wallpaper's */
 static uint32_t accent_now(void) { return accent_for_wall ? (uint32_t)global_settings.sloppy_wall_color & 0xffffff : C_ACCENT & 0xffffff; }
 static bool appearance_reload_pending;
-static bool appearance_reload_settings_only;
+static int appearance_reload_settings_only;   /* 0 Customization too, 1 Settings too, 2 the home alone */
 static lv_timer_t *appearance_reload_timer;
 static lv_obj_t *wallpaper_nexus_preview;
 static struct { int x, y; uint32_t start; } wallpaper_nexus_bursts[4];
@@ -37,13 +38,12 @@ static lv_obj_t *set_row(lv_obj_t *g, const char *sym, uint32_t tint,
                          const char *t1, const char *t2, intptr_t ud);
 static void appearance_page(void);
 
-/* Your picture (id 9): one made from a screenshot or a picture in Files
- * ("Set as wallpaper"), cut to the screen and kept on the card as raw
- * RGB565 (sl_wall_start), so it loads in one read, home and lock alike.
- * In memory only while one of them shows it. */
+/* Your picture (id 9): from a screenshot or a picture in Files, cut to the screen and kept on the
+ * card as raw RGB565 (sl_wall_start) so it loads in one read. In memory only while home or lock
+ * shows it. */
 #define WALL_CUSTOM 9
 #define WALL_COLOR 10                     /* one colour, picked on a wheel */
-#define WALL_CUSTOM_FILE ROCKBOX_DIR "/sloppy/wallpaper.rgb565"
+#define WALL_CUSTOM_FILE ROCKBOX_DIR "/gabagool/wallpaper.rgb565"
 static uint16_t *wall_custom_px;
 static uint16_t wall_custom_small[60 * 100];
 static lv_image_dsc_t wall_custom_dsc[2];
@@ -102,12 +102,93 @@ static void wallpaper_custom_free(void)
     wall_custom_px = NULL;
     memset(wall_custom_dsc, 0, sizeof wall_custom_dsc);
 }
+
+/* Our own pictures (ids 11 on): raw 480x800 RGB565 in .rockbox/wallpapers, outside sloppy/ so an
+ * update brings them, read in one go while home or lock shows one. The picker's samples are in the
+ * program (wallpapers/card_previews.inc). */
+#define WALL_CARD 11
+#define WALL_CARD_DIR ROCKBOX_DIR "/wallpapers/"
+static const char *const wall_card_file[] = { "horsehead", "rho-ophiuchi", "cats-paw", "lynds-483", "red-spider",
+                                              "herbig-haro", "ic-348", "westerlund-1", "red-panda", "hedgehog", "fox" };
+#define WALL_LAST (WALL_CARD + (int)ARRAYLEN(wall_card_file) - 1)
+static struct { int id; uint16_t *px; lv_image_dsc_t dsc; } wall_card_px[2];   /* home's and lock's at most */
+static lv_image_dsc_t wall_card_small[ARRAYLEN(wall_card_file)];
+static uint32_t wall_card_missing;           /* a bit for each one not on the card */
+static void wallpaper_card_trim(void)        /* give back what neither screen shows */
+{
+    for (int i = 0; i < 2; i++)
+        if (wall_card_px[i].px && wall_card_px[i].id != global_settings.sloppy_home_wallpaper
+            && wall_card_px[i].id != global_settings.sloppy_lock_wallpaper)
+        {
+            free(wall_card_px[i].px);
+            memset(&wall_card_px[i], 0, sizeof wall_card_px[i]);
+        }
+}
+static bool wallpaper_card_there(int id)     /* for the picker: is its file on the card */
+{
+    int k = id - WALL_CARD;
+    if (wall_card_missing & 1u << k) return false;
+    char path[96];
+    snprintf(path, sizeof path, WALL_CARD_DIR "%s.rgb565", wall_card_file[k]);
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) { close(fd); return true; }
+    wall_card_missing |= 1u << k;
+    return false;
+}
+static const lv_image_dsc_t *wallpaper_card(int id, bool preview)
+{
+    int k = id - WALL_CARD;
+    if (preview)
+    {
+        lv_image_dsc_t *d = &wall_card_small[k];
+        d->header.magic = LV_IMAGE_HEADER_MAGIC;
+        d->header.cf = LV_COLOR_FORMAT_RGB565;
+        d->header.w = 60; d->header.h = 100; d->header.stride = 120;
+        d->data = (const uint8_t *)wall_card_preview[k];
+        d->data_size = sizeof wall_card_preview[k];
+        return d;
+    }
+    for (int i = 0; i < 2; i++) if (wall_card_px[i].px && wall_card_px[i].id == id) return &wall_card_px[i].dsc;
+    if (wall_card_missing & 1u << k) return NULL;
+    wallpaper_card_trim();
+    int slot = wall_card_px[0].px ? 1 : 0;
+    if (wall_card_px[slot].px) return NULL;  /* both screens show another: never more than two */
+    char path[96];
+    snprintf(path, sizeof path, WALL_CARD_DIR "%s.rgb565", wall_card_file[k]);
+    size_t size = (size_t)LCD_WIDTH * LCD_HEIGHT * 2, got = 0;
+    int fd = open(path, O_RDONLY);
+    uint16_t *px = fd >= 0 ? malloc(size) : NULL;
+    while (px && got < size)
+    {
+        ssize_t r = read(fd, (char *)px + got, size - got < 65536 ? size - got : 65536);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    if (fd >= 0) close(fd);
+    if (!px || got != size)
+    {
+        free(px);
+        if (fd < 0 || px) wall_card_missing |= 1u << k;   /* no memory: try again later */
+        sl_log("wallpaper: %s could not be read (%s)", wall_card_file[k], fd < 0 ? "not on the card" : !px ? "no memory" : "cut short");
+        return NULL;
+    }
+    lv_image_dsc_t *d = &wall_card_px[slot].dsc;
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_RGB565;
+    d->header.w = LCD_WIDTH; d->header.h = LCD_HEIGHT; d->header.stride = LCD_WIDTH * 2;
+    d->data = (const uint8_t *)px;
+    d->data_size = (uint32_t)size;
+    wall_card_px[slot].px = px;
+    wall_card_px[slot].id = id;
+    return d;
+}
 static int wallpaper_id(bool lock)
 {
     int id = lock ? global_settings.sloppy_lock_wallpaper :
                     global_settings.sloppy_home_wallpaper;
     if (id == WALL_CUSTOM && !wallpaper_custom_load()) return 0;   /* gone from the card: plain */
-    return id >= 0 && id <= WALL_COLOR ? id : 0;
+    if (id >= WALL_CARD && id <= WALL_LAST && !wallpaper_card(id, false)) return 0;
+    return id >= 0 && id <= WALL_LAST ? id : 0;
 }
 
 /* Words on it go white: the photos, and a Colour dark enough */
@@ -280,13 +361,9 @@ static void wallpaper_nexus_pulse_areas(const struct nexus_pulse *p, lv_area_t *
                          p->x + p->glow + pad, p->y + p->glow + pad };
 }
 
-/* Each pulse on the home and lock screens is always the same few shapes:
- * a trail of 20 fading cells, then a soft glow, a halo and the head. Drawn
- * shape by shape that is 23 blends per pulse, every frame, which the tiles
- * scrolling over the wallpaper made the costliest part of the screen. So
- * each colour's trail (one per direction) and head are drawn once into
- * small see-through pictures, and a pulse is two of those: the same pixels
- * for a fraction of the work. About 180 KB, only while Nexus is in use. */
+/* A pulse is always the same shapes (a 20-cell trail, glow, halo, head): 23 blends a pulse every
+ * frame, the costliest part of a scrolling home. Each colour's trail and head are drawn once into
+ * small see-through pictures: about 180 KB, only while Nexus is in use. */
 static lv_draw_buf_t *nexus_trail[4][4], *nexus_head[4];   /* [colour][dir], [colour] */
 static bool nexus_sprites_ok;
 #define NEXUS_CELL  14
@@ -459,6 +536,16 @@ static void wallpaper_draw_id(lv_layer_t *layer, const lv_area_t *area, int id, 
         lv_draw_image(layer, &d, &a);
         return;
     }
+    if (id >= WALL_CARD && id <= WALL_LAST)
+    {
+        const lv_image_dsc_t *src = wallpaper_card(id, preview);
+        if (!src) return;
+        lv_draw_image_dsc_t d;
+        lv_draw_image_dsc_init(&d);
+        d.src = src;
+        lv_draw_image(layer, &d, &a);
+        return;
+    }
     if (id == 8)
     {
         lv_draw_image_dsc_t d;
@@ -577,12 +664,9 @@ static void wallpaper_draw_id(lv_layer_t *layer, const lv_area_t *area, int id, 
     }
 }
 
-/* The drawn wallpapers (1-4) are dozens of soft shapes: the glow alone
- * blends 26 large circles, ten times a photo's cost, and scrolling tiles
- * repaint the whole screen every frame. They never move, so each is drawn
- * once into a picture, home and lock screen one each, and then copied like
- * a photo. The picture is made outside a redraw, right after the first
- * frame that needs it, which draws the shapes itself. */
+/* The drawn wallpapers (1-4) are dozens of soft shapes (the glow alone ten times a photo's cost),
+ * so each is drawn once into a picture, home and lock one each, and copied like a photo. Made
+ * outside a redraw, right after the first frame that needs it, which draws the shapes itself. */
 static struct wallpaper_cache
 {
     lv_draw_buf_t *buf;
@@ -762,6 +846,9 @@ static void wallpaper_tick(lv_timer_t *timer)
 
 static bool cf_is_open(void);
 static void cf_close(void);
+/* Text size: its page again after the reload a new size needs, so - and + (and a drag) stay on it */
+static bool text_size_reopen;
+static void text_size_page(void);
 static void appearance_reload(void *settings_only)
 {
     sl_log("customization reload: begin (pages %d, style %d, wallpaper %d)",
@@ -785,6 +872,8 @@ static void appearance_reload(void *settings_only)
     if ((intptr_t)settings_only != 2) system_page();   /* 2: from the control centre, home alone */
     if (!settings_only) appearance_page();
     if (mini) lv_obj_move_foreground(mini);
+    th_after_reload();                   /* a theme put on: its page again */
+    if (text_size_reopen) { text_size_reopen = false; text_size_page(); }   /* a size picked: its page again, at that size */
     sl_log("customization reload: complete (pages %d)", npages);
     sl_log_flush();
 }
@@ -797,7 +886,7 @@ static void appearance_reload_cb(lv_timer_t *timer)
     appearance_reload((void *)(intptr_t)appearance_reload_settings_only);
 }
 
-static void appearance_reload_soon(bool settings_only)
+static void appearance_reload_soon(int settings_only)
 {
     appearance_reload_settings_only = settings_only;
     appearance_reload_pending = true;
@@ -929,8 +1018,11 @@ static void settings_icon_page(void)
 static void theme_choice_cb(lv_event_t *e)
 {
     int choice = (int)(intptr_t)lv_event_get_user_data(e);
-    if (choice == global_settings.sloppy_theme) return;   /* not sl_theme(): Zune reads as True dark */
+    int navy = choice == 7;              /* Navy: Dark in its old blue */
+    if (navy) choice = 0;
+    if (choice == global_settings.sloppy_theme && navy == global_settings.sloppy_theme_navy) return;   /* not sl_theme(): Zune reads as True dark */
     global_settings.sloppy_theme = choice;
+    global_settings.sloppy_theme_navy = navy;
     /* Zule is the whole look, so its list home comes with it, and leaving
      * it brings the tiles back; Home layout can still change either after */
     global_settings.sloppy_home_style = choice == 3 ? 2 : 1;
@@ -941,11 +1033,14 @@ static void theme_choice_cb(lv_event_t *e)
  * ground, the accent on the first; Zule's are big words on black. */
 static void theme_sketch(lv_obj_t *pic, int th)
 {
-    static const uint32_t bg[] = { 0x0d1219, 0xf1f4f7, 0x000000, 0x000000 };
-    static const uint32_t card[] = { 0x18202b, 0xffffff, 0x000000, 0x000000 };
-    static const uint32_t ink[] = { 0xffffff, 0x182735, 0xffffff, 0xffffff };
+    /* 4-6 the comic ones, the last Navy */
+    static const uint32_t bg[] = { 0x101010, 0xf1f4f7, 0x000000, 0x000000, 0x1b2a4e, 0xffd84d, 0xffffff, 0x0d1219 };
+    static const uint32_t card[] = { 0x181818, 0xffffff, 0x000000, 0x000000, 0x24386a, 0xffffff, 0xffffff, 0x18202b };
+    static const uint32_t ink[] = { 0xffffff, 0x182735, 0xffffff, 0xffffff, 0xffffff, 0x141414, 0x141414, 0xffffff };
+    static const uint32_t comic_accent[] = { 0xffd84d, 0x1e40af, 0x1a3d8f }, comic_shadow[] = { 0xffd84d, 0xff8fb1, 0xffd84d };
     lv_obj_t *s = set_pic_screen(pic, SET_PIC_W, SET_PIC_H, bg[th]);
-    uint32_t accent = th == 3 ? ZN_PINK : C_ACCENT;
+    bool comic = th >= 4 && th <= 6;
+    uint32_t accent = th == 3 ? ZN_PINK : comic ? comic_accent[th - 4] : C_ACCENT;
     if (th == 3)
     {
         for (int i = 0; i < 4; i++)
@@ -965,9 +1060,17 @@ static void theme_sketch(lv_obj_t *pic, int th)
     lv_obj_set_style_radius(c, SL_R_XS, 0);
     lv_obj_set_style_bg_color(c, lv_color_hex(card[th]), 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(c, lv_color_hex(th == 1 ? 0x182735 : 0xffffff), 0);
-    lv_obj_set_style_border_opa(c, th == 2 ? 70 : 24, 0);
-    lv_obj_set_style_border_width(c, 1, 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(comic ? (th == 4 ? 0x0a1020 : 0x141414) : th == 1 ? 0x182735 : 0xffffff), 0);
+    lv_obj_set_style_border_opa(c, comic ? LV_OPA_COVER : th == 2 ? 70 : 24, 0);
+    lv_obj_set_style_border_width(c, comic ? 2 : 1, 0);
+    if (comic)
+    {
+        lv_obj_set_style_shadow_width(c, 1, 0);
+        lv_obj_set_style_shadow_opa(c, LV_OPA_COVER, 0);
+        lv_obj_set_style_shadow_offset_x(c, 3, 0);
+        lv_obj_set_style_shadow_offset_y(c, 3, 0);
+        lv_obj_set_style_shadow_color(c, lv_color_hex(comic_shadow[th - 4]), 0);
+    }
     for (int i = 0; i < 3; i++)
     {
         lv_obj_t *dot = box(c);
@@ -991,15 +1094,23 @@ static lv_obj_t *opt_switch(lv_obj_t *c, const char *label, bool on, void (*appl
 static void theme_corners_set(int on) { global_settings.sloppy_round_corners = on; sl_corners_apply(); }
 static void theme_page(void)
 {
-    static const char *const names[] = { "Dark", "Light", "True dark", "Zule" };
-    static const char *const notes[] = { "Deep blue GabagoolOS", "Bright cards and dark text",
+    /* Navy (7) is Dark in its old blue, listed after it; the comic ones after the rest */
+    static const int order[] = { 0, 7, 1, 2, 4, 5, 6 };   /* Zule is a theme of its own now (Themes) */
+    static const char *const names[] = { "Dark", "Light", "True dark", "Zule", "Night watch", "Bold panels", "Highlighter", "Navy" };
+    static const char *const notes[] = { "Charcoal grey GabagoolOS", "Bright cards and dark text",
                                          "True black surfaces for OLED",
-                                         "Black, pink and big lowercase words" };
-    lv_obj_t *p, *body = page_new("Theme", &p);
+                                         "Black, pink and big lowercase words",
+                                         "Comic: night-sky navy and yellow", "Comic: white panels on sunny yellow",
+                                         "Comic: white paper and a yellow highlighter", "Deep blue GabagoolOS" };
+    int now = sl_navy() && !sl_comic() ? 7 : global_settings.sloppy_theme;
+    lv_obj_t *p, *body = page_new("Colours", &p);
     lv_obj_t *g = set_group(body, "APPEARANCE");
-    for (int i = 0; i < 4; i++)
-        theme_sketch(lv_obj_get_child(set_pick(g, names[i], notes[i], i == global_settings.sloppy_theme,
+    for (int k = 0; k < (int)ARRAYLEN(order); k++)
+    {
+        int i = order[k];
+        theme_sketch(lv_obj_get_child(set_pick(g, names[i], notes[i], i == now,
                                                theme_choice_cb, (void *)(intptr_t)i), 2), i);
+    }
     lv_obj_t *c = opt_card(body, "Screen", "Rounds off the screen's square corners, as on a phone");
     opt_switch(c, "Rounded corners", global_settings.sloppy_round_corners == 1, theme_corners_set);
     page_push(p);
@@ -1017,6 +1128,11 @@ static lv_obj_t *opt_card(lv_obj_t *body, const char *title, const char *note);
 static lv_obj_t *opt_switch(lv_obj_t *c, const char *label, bool on, void (*apply)(int value));
 static lv_obj_t *opt_chips(lv_obj_t *c, const char *const *names, int n, int sel, void (*apply)(int value));
 static void home_pull_refresh(int on) { global_settings.sloppy_pull_refresh = on; }
+static void home_apps_folder(int on)
+{
+    global_settings.sloppy_apps_folder = on;
+    appearance_changed();                /* the home built again, Playroom named for it */
+}
 
 /* Each home in miniature: two rounded cards a row with their icons, live
  * tiles of three sizes, or big words down the screen. */
@@ -1075,6 +1191,9 @@ static void home_style_page(void)
     /* off by default: a pull past the top only springs back */
     lv_obj_t *c = opt_card(body, "Pull to refresh", NULL);
     opt_switch(c, "Pull down to refresh", global_settings.sloppy_pull_refresh, home_pull_refresh);
+    /* off by default: the apps and games on the home, under its places */
+    c = opt_card(body, "Apps and games", "On: Playroom becomes Apps, one folder with every app and game in it, and the home keeps only its places.");
+    opt_switch(c, "Keep them in one folder", global_settings.sloppy_apps_folder, home_apps_folder);
     page_push(p);
 }
 
@@ -1114,16 +1233,33 @@ static void lock_player_cb(lv_event_t *e)
     if (settings_save() != 0) toast_warn("Could not save lock screen settings");
 }
 
-/* A sketch of each layout: art, two lines of text and the controls. */
-static void lock_player_sketch(lv_obj_t *pic, bool big)
+/* A sketch of each layout: art, two lines of text and the controls. Big:
+ * the art across the middle; Small: beside the song; Blurred: the art's
+ * colours soft behind it all, the art small; Full: the art the whole screen. */
+static void lock_player_sketch(lv_obj_t *pic, int style)
 {
+    bool big = style == 0 || style == 3, behind = style >= 2;
     lv_obj_t *s = set_pic_screen(pic, SET_PIC_W, SET_PIC_H, C_BG);
-    lv_obj_t *art = box(s);
-    lv_obj_set_size(art, big ? 72 : 22, big ? 58 : 22);   /* big: edge to edge */
-    lv_obj_set_pos(art, big ? 0 : 8, big ? 6 : 20);
-    lv_obj_set_style_radius(art, big ? 0 : SL_R_MINI, 0);
-    lv_obj_set_style_bg_color(art, lv_color_hex(C_ACCENT), 0);
-    lv_obj_set_style_bg_opa(art, LV_OPA_COVER, 0);
+    if (behind)
+    {
+        lv_obj_t *bg = box(s);
+        lv_obj_set_size(bg, lv_pct(100), lv_pct(100));
+        lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(bg, lv_color_hex(C_ACCENT), 0);
+        lv_obj_set_style_bg_grad_color(bg, lv_color_hex(style == 2 ? 0x2a3a6e : 0x000000), 0);
+        lv_obj_set_style_bg_grad_dir(bg, LV_GRAD_DIR_VER, 0);
+        if (style == 2) lv_obj_set_style_bg_opa(bg, LV_OPA_70, 0);   /* soft: the colours, dimmed */
+    }
+    if (style != 3)
+    {
+        lv_obj_t *art = box(s);
+        lv_obj_set_size(art, big ? 72 : 22, big ? 58 : 22);   /* big: edge to edge */
+        lv_obj_set_pos(art, big ? 0 : 8, big ? 6 : 20);
+        lv_obj_set_style_radius(art, big ? 0 : SL_R_MINI, 0);
+        lv_obj_set_style_bg_color(art, lv_color_hex(style == 2 ? 0xffffff : C_ACCENT), 0);
+        lv_obj_set_style_bg_opa(art, LV_OPA_COVER, 0);
+    }
+    uint32_t ink = behind ? 0xffffff : C_TEXT;
     for (int i = 0; i < 3; i++)
     {
         lv_obj_t *line = box(s);
@@ -1132,7 +1268,7 @@ static void lock_player_sketch(lv_obj_t *pic, bool big)
         lv_obj_set_pos(line, big ? (72 - w) / 2 : (i == 2 ? 8 : 36),
                        big ? 70 + i * 8 : (i == 2 ? 52 : 24 + i * 10));
         lv_obj_set_style_radius(line, SL_R_FULL, 0);
-        lv_obj_set_style_bg_color(line, lv_color_hex(i == 2 ? C_ACCENT : C_TEXT), 0);
+        lv_obj_set_style_bg_color(line, lv_color_hex(i == 2 && !behind ? C_ACCENT : ink), 0);
         lv_obj_set_style_bg_opa(line, i == 1 ? LV_OPA_50 : LV_OPA_COVER, 0);
     }
     for (int i = 0; i < 3; i++)
@@ -1142,7 +1278,7 @@ static void lock_player_sketch(lv_obj_t *pic, bool big)
         lv_obj_set_size(dot, d, d);
         lv_obj_set_style_radius(dot, SL_R_FULL, 0);
         lv_obj_set_pos(dot, 36 - d / 2 + (i - 1) * 16, (big ? 96 : 68) - d / 2);
-        lv_obj_set_style_bg_color(dot, lv_color_hex(C_TEXT), 0);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(ink), 0);
         lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
     }
 }
@@ -1234,6 +1370,24 @@ static void np_style_cb(lv_event_t *e)
     if (settings_save() != 0) toast_warn("Could not save Now Playing settings");
 }
 
+/* sloppy_vinyl.inc and Now Playing, later in sloppy.c */
+static lv_obj_t *np;
+static int np_btn_kind(void);
+static void vnl_btn_icon(void);
+static void vnl_btn_style(void);
+static void vnl_apply(lv_obj_t *np_parent, bool drop);
+static void np_button_set(int chip)
+{
+    static const int8_t kind_of[4] = { 0, 1, 3, 2 };   /* the chips' order: Tape, Turntable, Departures, Hidden */
+    int k = kind_of[chip >= 0 && chip < 4 ? chip : 0];
+    global_settings.sloppy_np_button = k;
+    if (k == 2) global_settings.sloppy_np_vinyl = 0;   /* no button: nothing it could put away again */
+    vnl_btn_icon();
+    vnl_btn_style();
+    vnl_apply(np, false);
+    now_playing_retheme();
+}
+static void np_board_look_set(int look) { global_settings.sloppy_board_look = look; now_playing_retheme(); }
 static void np_cover_ink_set(int on) { global_settings.sloppy_np_cover_ink = on; now_playing_retheme(); }
 static void np_status_set(int on) { global_settings.sloppy_np_status = on; now_playing_retheme(); }
 static void np_album_set(int on) { global_settings.sloppy_np_album = on; now_playing_retheme(); }
@@ -1256,7 +1410,15 @@ static void np_style_page(void)
     lv_obj_t *g = set_group(body, "Style");
     for (int i = 0; i < 4; i++)
         np_style_sketch(lv_obj_get_child(set_pick(g, names[i], notes[i], i == choice, np_style_cb, (void *)(intptr_t)i), 2), i);
-    lv_obj_t *c = opt_card(body, "Song", "The album on a line of its own, under the artist");
+    static const char *const kinds[] = { "Tape", "Turntable", "Departures", "Hidden" };
+    static const int8_t chip_of[4] = { 0, 1, 3, 2 };   /* stored: tape, turntable, hidden, departures */
+    lv_obj_t *c = opt_card(body, "Cover button", "The round button over the cover turns it into a cassette (art by TyElam), a turntable or a departures board, or isn't there");
+    opt_chips(c, kinds, 4, chip_of[np_btn_kind()], np_button_set);
+    static const char *const looks[] = { "Amber", "White flaps", "Sideways" };
+    int look = global_settings.sloppy_board_look;
+    c = opt_card(body, "Departures board", "Amber letters on black, white flaps, or the board on its side, read with the player turned");
+    opt_chips(c, looks, 3, look >= 0 && look <= 2 ? look : 0, np_board_look_set);
+    c = opt_card(body, "Song", "The album on a line of its own, under the artist");
     opt_switch(c, "Show the album", global_settings.sloppy_np_album, np_album_set);
     c = opt_card(body, "Colours", "The seek bar, play button and heart in the cover's own colour");
     opt_switch(c, "Colours from the cover", global_settings.sloppy_np_cover_ink, np_cover_ink_set);
@@ -1268,13 +1430,21 @@ static void np_style_page(void)
     page_push(p);
 }
 
-/* A little player in the hand it is held: sideways with the row across, or
- * upright with the row running down. The middle cover faces out, the
- * others are slivers either side. */
-static void cf_style_sketch(lv_obj_t *pic, bool vertical)
+/* A little player as it is held: sideways with the row across, or upright with it running down; the
+ * middle cover faces out, the others are slivers. A short bar marks the top: on its side, right (0)
+ * or left (2). */
+static void cf_style_sketch(lv_obj_t *pic, int kind)
 {
+    bool vertical = kind == 1;
     /* the player itself, in the picture's room: upright, or on its side */
     lv_obj_t *s = set_pic_screen(pic, vertical ? 60 : SET_PIC_W, vertical ? 96 : 46, 0x000000);
+    lv_obj_t *top = box(s);
+    lv_obj_set_size(top, vertical ? 14 : 3, vertical ? 3 : 14);
+    lv_obj_align(top, vertical ? LV_ALIGN_TOP_MID : kind == 2 ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID,
+                 vertical ? 0 : kind == 2 ? 3 : -3, vertical ? 3 : 0);
+    lv_obj_set_style_radius(top, SL_R_FULL, 0);
+    lv_obj_set_style_bg_color(top, lv_color_hex(0x5f6670), 0);
+    lv_obj_set_style_bg_opa(top, LV_OPA_COVER, 0);
     lv_color_t accent = lv_color_hex(C_ACCENT);
     static const int8_t at[] = { -26, -19, 19, 26, 0 };   /* the middle last, on top */
     for (int i = 0; i < 5; i++)
@@ -1325,21 +1495,28 @@ static void usb_screen_page(void)
     lv_obj_t *g = set_group(body, "While the player is on a computer");
     for (int i = 0; i < 2; i++)
         usb_screen_sketch(lv_obj_get_child(set_pick(g, names[i], notes[i], i == choice, usb_screen_cb, (void *)(intptr_t)i), 2), i == 1);
+    opt_note(body, usblogo_have() ? "Your picture from the USBlogo folder shows instead. Empty the folder to see these again."
+                                  : "Your own picture: put one (JPG, PNG or BMP) in a folder called USBlogo at the top of the card. "
+                                    "It shows from the next start, in place of these.");
     page_push(p);
 }
 
-/* Customization > Cover Flow: the player on its side, or upright. */
+/* Customization > Cover Flow: on its side either way round (the R1 has no tilt sensor to tell), or
+ * upright. The setting's values: 0 on its side, 2 the other way, 1 upright. */
 static void cf_style_page(void)
 {
-    static const char *const names[] = { "Horizontal", "Vertical" };
+    static const char *const names[] = { "Horizontal", "Horizontal, the other way", "Vertical" };
     static const char *const notes[] = { "Turn the player on its side, albums in a row",
-                                         "Keep it upright, albums stacked top to bottom" };
+                                         "On its other side, albums in a row",
+                                         "Upright, albums top to bottom" };
+    static const int kinds[] = { 0, 2, 1 };
     lv_obj_t *p, *body = page_new("Cover Flow", &p);
-    int choice = global_settings.sloppy_cf_vertical == 1 ? 1 : 0;
+    int v = global_settings.sloppy_cf_vertical;
+    int choice = v == 1 || v == 2 ? v : 0;
     lv_obj_t *g = set_group(body, "Orientation");
-    for (int i = 0; i < 2; i++)
-        cf_style_sketch(lv_obj_get_child(set_pick(g, names[i], notes[i], i == choice, cf_style_cb, (void *)(intptr_t)i), 2),
-                        i == 1);
+    for (int i = 0; i < 3; i++)
+        cf_style_sketch(lv_obj_get_child(set_pick(g, names[i], notes[i], kinds[i] == choice, cf_style_cb, (void *)(intptr_t)kinds[i]), 2),
+                        kinds[i]);
     page_push(p);
 }
 
@@ -1350,18 +1527,20 @@ static void lock_on_apply(int on)
 }
 static void lock_player_page(void)
 {
-    static const char *const names[] = { "Big cover", "Small cover" };
+    static const char *const names[] = { "Big cover", "Small cover", "Blurred cover", "Full-screen cover" };
     static const char *const notes[] = { "Art fills the middle of the screen",
-                                         "Art beside the song, more wallpaper" };
+                                         "Art beside the song, more wallpaper",
+                                         "The art's colors behind everything, soft",
+                                         "Art fills the whole screen" };
     lv_obj_t *p, *body = page_new("Lock screen", &p);
-    int choice = global_settings.sloppy_lock_player == 1 ? 1 : 0;
+    int v = global_settings.sloppy_lock_player, choice = v >= 0 && v < 4 ? v : 0;
     /* off: a tap, a key or Power on a dark screen goes straight back in */
     set_switch(set_group(body, "Lock screen"), "Lock screen", "Swipe up to unlock when the screen wakes. Off: straight back to where you were",
                !global_settings.sloppy_lock_off, lock_on_apply);
     lv_obj_t *g = set_group(body, "Layout");
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 4; i++)
         lock_player_sketch(lv_obj_get_child(set_pick(g, names[i], notes[i], i == choice, lock_player_cb,
-                                                     (void *)(intptr_t)i), 2), i == 0);
+                                                     (void *)(intptr_t)i), 2), i);
     opt_note(body, "Shows on the lock screen while music is playing or paused, with previous, play/pause and next.");
     page_push(p);
 }
@@ -1427,6 +1606,7 @@ static void sounds_page(void)
     lv_slider_set_value(sounds_slider, sfx_volume_pct(), LV_ANIM_OFF);
     lv_obj_add_event_cb(sounds_slider, sounds_slider_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(sounds_slider, sounds_slider_cb, LV_EVENT_RELEASED, NULL);
+    opt_steps_add(r);
     sounds_value_show(sfx_volume_pct());
     /* the interface's own sounds: pages, switches, lock, notifications */
     sounds_ui_switch = set_switch(c, "Interface sounds", "Pages, switches, lock and notifications",
@@ -1697,13 +1877,14 @@ static void accent_page_as(int for_wall);
 static void wallpaper_choice_cb(lv_event_t *e)
 {
     int choice = (int)(intptr_t)lv_event_get_user_data(e);
-    bool lock = choice >= 16;
-    int id = choice & 15;
+    bool lock = choice >= 64;
+    int id = choice & 63;
     if (id == WALL_COLOR) { accent_page_as(lock ? 2 : 1); return; }   /* the wheel: Use this color sets it */
     if (lock) global_settings.sloppy_lock_wallpaper = id;
     else global_settings.sloppy_home_wallpaper = id;
     if (global_settings.sloppy_home_wallpaper != WALL_CUSTOM && global_settings.sloppy_lock_wallpaper != WALL_CUSTOM)
         wallpaper_custom_free();             /* nothing shows it */
+    wallpaper_card_trim();
     appearance_changed();
 }
 
@@ -1749,14 +1930,21 @@ static void wallpaper_page(bool lock)
 {
     static const char *const names[] = { "Plain", "Soft glow", "Fine grid",
                                          "Constellation", "Waves", "Orion nebula",
-                                         "Eagle nebula", "Red roots", "Nexus live", "Your picture", "Color" };
+                                         "Eagle nebula", "Red roots", "Nexus live", "Your picture", "Color",
+                                         "Horsehead nebula", "Rho Ophiuchi", "Cat's Paw nebula", "Lynds 483",
+                                         "Red Spider nebula", "Herbig-Haro 46/47", "IC 348", "Westerlund 1",
+                                         "Red panda", "Hedgehog", "Fox cub" };
     lv_obj_t *p, *body = page_new(lock ? "Lock wallpaper" : "Home wallpaper", &p);
     lv_obj_t *g = set_group(body, "Background");
-    for (int i = 0; i <= WALL_COLOR; i++)
+    int in_grp = 0;
+    for (int i = 0; i <= WALL_LAST; i++)
     {
         if (i == WALL_CUSTOM && !wallpaper_custom_load()) continue;   /* none made yet */
+        if (i >= WALL_CARD && !wallpaper_card_there(i)) continue;      /* a card without them */
+        int grp = i < WALL_CARD ? 0 : i < WALL_CARD + 8 ? 1 : 2;
+        if (grp != in_grp) { g = set_group(body, grp == 1 ? "Deep space" : "Animals"); in_grp = grp; }
         lv_obj_t *row = set_pick(g, names[i], NULL, wallpaper_id(lock) == i, wallpaper_choice_cb,
-                                 (void *)(intptr_t)(i | (lock ? 16 : 0)));
+                                 (void *)(intptr_t)(i | (lock ? 64 : 0)));
         /* drawn on a child, so the screen's rounded corners clip it */
         lv_obj_t *sample = box(set_pic_screen(lv_obj_get_child(row, 2), 60, 100, C_BG));
         lv_obj_set_size(sample, lv_pct(100), lv_pct(100));

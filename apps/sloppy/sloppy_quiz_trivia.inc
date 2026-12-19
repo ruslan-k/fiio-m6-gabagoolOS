@@ -1,8 +1,6 @@
-/* Offline trivia. The first groups adapt factual topics from QuizWitz's
- * 2026 movie/TV roundup (https://www.quizwitz.com/blog/2026/07/28/movie-tv-quiz-questions/);
- * wording and distractors were written for GabagoolOS.
- * Further groups cover mainstream releases and series. The correct answer
- * starts at slot zero and is shuffled for every question by the game. */
+/* Offline trivia. The first groups adapt factual topics from QuizWitz's 2026 movie/TV
+ * roundup (https://www.quizwitz.com/blog/2026/07/28/movie-tv-quiz-questions/), reworded.
+ * The correct answer is at slot zero; the game shuffles it every question. */
 
 /* Movies: classics and science fiction. */
 { QUIZ_MOVIE, "What color are Dorothy's slippers in The Wizard of Oz?", {"Ruby red", "Emerald green", "Silver", "Gold"}, 0 },

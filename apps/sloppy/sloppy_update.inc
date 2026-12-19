@@ -1,10 +1,6 @@
-/* Settings > Software update, the interface's side of sloppy_ota.c: what
- * this build is, an update found on the card or sent from the phone
- * remote, its notes, Install, the progress, Restart to update, the errors
- * in plain words and Previous version. The checks run on the engine's
- * thread; this reads its state with the UI tick and never waits but for
- * the swap itself, on the way to a restart. Included from sloppy.c before
- * the remote, which answers /api/update with these words. */
+/* Settings > Software update, the interface's side of sloppy_ota.c. The checks run on
+ * the engine's thread; this reads its state with the UI tick and never waits but for the
+ * swap itself, on the way to a restart. Included from sloppy.c before the remote. */
 #include "sloppy_ota.h"
 
 static lv_obj_t *up_page_obj, *up_box, *up_bar, *up_line, *up_title;
@@ -100,7 +96,7 @@ static void up_line_words(const struct sl_ota_status *s, char *b, size_t n)
     }
 }
 
-/* ------------------------------------------------------------ pieces */
+/* pieces */
 static lv_obj_t *up_label(lv_obj_t *parent, const char *s, const lv_font_t *f, uint32_t color, bool wrap)
 {
     lv_obj_t *l = text(parent, s, f, color);
@@ -191,7 +187,114 @@ static void up_progress(void)
     if (lv_bar_get_value(up_bar) != v) lv_bar_set_value(up_bar, v, LV_ANIM_OFF);
 }
 
-/* ------------------------------------------------------------ the actions */
+/* once a day */
+/* Once a day, on Wi-Fi with the battery at 30% or charging, the player fetches the feed's
+ * few lines and asks on a quiet home screen; not now asks again a day later or for a
+ * newer version, a failed look an hour later. State file: "<time> <version> <time>". */
+#define UP_AUTO_FILE ROCKBOX_DIR "/gabagool/update-check"
+#define UP_AUTO_DAY (24L * 60 * 60)
+#define UP_AUTO_CLOCK_OK 1767225600L     /* 1 Jan 2026: before it, the clock was never set */
+static struct { bool loaded, mine, asked, looked; long last, no_at; char no[16]; uint32_t next_ms; } up_auto;
+static void up_auto_load(void)
+{
+    up_auto.loaded = true;
+    char b[80] = "";
+    int fd = open(UP_AUTO_FILE, O_RDONLY);
+    if (fd < 0) return;
+    ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    b[n > 0 ? n : 0] = '\0';
+    if (sscanf(b, "%ld %15s %ld", &up_auto.last, up_auto.no, &up_auto.no_at) < 1) up_auto.last = 0;
+    if (!strcmp(up_auto.no, "-")) up_auto.no[0] = '\0';
+}
+static void up_auto_save(void)
+{
+    char b[80];
+    int n = snprintf(b, sizeof b, "%ld %s %ld\n", up_auto.last, up_auto.no[0] ? up_auto.no : "-", up_auto.no_at);
+    int fd = open(UP_AUTO_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    if (write(fd, b, (size_t)n) != n) sl_log("update: the daily check's file was not written");
+    close(fd);
+}
+static long up_auto_now(void) { long t = (long)time(NULL); return t >= UP_AUTO_CLOCK_OK ? t : 0; }
+static void up_auto_set(int on)
+{
+    global_settings.sloppy_update_auto = on;
+    if (settings_save() != 0) toast_warn("Could not save the setting");
+}
+static void update_page(void);
+static char up_auto_version[16];
+static void up_auto_cb(lv_event_t *e)
+{
+    int yes = (int)(intptr_t)lv_event_get_user_data(e);
+    acts_close();
+    sl_log("update: asked about %s, %s", up_auto_version, yes ? "update now" : "not now");
+    if (!yes)
+    {
+        snprintf(up_auto.no, sizeof up_auto.no, "%s", up_auto_version);
+        up_auto.no_at = up_auto_now();
+        up_auto_save();
+        return;
+    }
+    update_page();
+    if (!sl_ota_download()) toast_warn("The update could not start");
+}
+static void up_auto_ask(const struct sl_ota_status *s)
+{
+    char t[96];
+    snprintf(up_auto_version, sizeof up_auto_version, "%s", s->net_version);
+    snprintf(t, sizeof t, sl_tr("GabagoolOS %s is available"), s->net_version);
+    acts_begin();
+    lyr_sheet_head(t, "Download it now? Nothing on the player changes until you restart it.");
+    acts_row_cb(LV_SYMBOL_DOWNLOAD, "Update now", up_auto_cb, 1);
+    acts_row_cb(LV_SYMBOL_CLOSE, "Not now", up_auto_cb, 0);
+    acts_show();
+}
+static bool up_auto_home_quiet(void)
+{
+    return !acts_open_now && npages == 1 && !lv_obj_has_flag(pages[0], LV_OBJ_FLAG_HIDDEN) && !wallpaper_screen_dark &&
+           !sl_power_hides_ui() && !overlay_visible() && !qp_is_visible() && !is_playing();
+}
+static void up_auto_tick(const struct sl_ota_status *s)
+{
+    if (!global_settings.sloppy_update_auto) return;
+    if (!up_auto.loaded) up_auto_load();
+    uint32_t now_ms = sl_ms();
+    /* our own look has its answer */
+    if (up_auto.mine && s->net != SL_OTA_NET_CHECKING)
+    {
+        up_auto.mine = false;
+        bool answered = s->net == SL_OTA_NET_NEWER || s->net == SL_OTA_NET_LATEST;
+        sl_log("update: the daily look: %s", s->net == SL_OTA_NET_NEWER ? "a newer version" : answered ? "this is the newest" : "no answer, again in an hour");
+        if (answered) { up_auto.last = up_auto_now(); up_auto_save(); }
+        else up_auto.next_ms = now_ms + 60u * 60 * 1000;
+    }
+    /* a newer version, not turned down today: asked when home is quiet */
+    long now = up_auto_now();
+    bool declined = up_auto.no[0] && !strcmp(up_auto.no, s->net_version) &&
+                    (!now || !up_auto.no_at || now - up_auto.no_at < UP_AUTO_DAY);
+    if (s->net == SL_OTA_NET_NEWER && !declined && !up_auto.asked && up_auto_home_quiet() &&
+        (s->state == SL_OTA_NONE || s->state == SL_OTA_REJECTED))
+    {
+        up_auto.asked = true;
+        up_auto_ask(s);
+    }
+    /* the look itself */
+    if (up_auto.mine || (up_auto.next_ms && (int32_t)(now_ms - up_auto.next_ms) < 0) || now_ms < 60000) return;
+    if (!wf_online() || !up_battery_ok() || !s->key) return;
+    if (s->net == SL_OTA_NET_CHECKING || s->net == SL_OTA_NET_DOWNLOADING || s->net == SL_OTA_NET_NEWER) return;
+    if (s->state == SL_OTA_WORKING || s->state == SL_OTA_RECEIVING || s->state == SL_OTA_FOUND || s->state == SL_OTA_READY) return;
+    /* a day since the last answer; a clock never set: once a start */
+    bool due = now ? (!up_auto.last || now - up_auto.last >= UP_AUTO_DAY || now < up_auto.last) : !up_auto.looked;
+    if (!due) return;
+    up_auto.looked = up_auto.mine = true;
+    up_auto.asked = false;
+    up_auto.next_ms = now_ms + 60000;
+    sl_ota_lang(up_lang_code());
+    sl_ota_check_online();
+}
+
+/* the actions */
 static void up_install_cb(lv_event_t *e) { (void)e; if (!sl_ota_install()) toast_warn("The update could not start"); }
 static void up_check_cb(lv_event_t *e) { (void)e; sl_ota_check_online(); }
 static void up_download_cb(lv_event_t *e) { (void)e; if (!sl_ota_download()) toast_warn("The update could not start"); }
@@ -213,14 +316,14 @@ static void up_online(lv_obj_t *body, const struct sl_ota_status *s)
             up_mb(a, sizeof a, s->net_size);
             up_label(g, a, &ss_regular_16, C_SUB, false);
             up_pill(g, "Download", true, up_download_cb);
+            up_notes(body, s->net_notes);    /* what's in it, before the download */
             break;
         case SL_OTA_NET_LATEST:
             up_label(g, "You have the newest version.", &ss_regular_18, C_TEXT, true);
             up_pill(g, "Check for updates", false, up_check_cb);
             break;
         case SL_OTA_NET_FAILED:
-            /* not on a network at all is said as that: "couldn't reach the server"
-             * sent its reader looking at the server (29 Nov) */
+            /* not on a network at all is said as that, not as the server's fault */
             if (!wf_st.connected) up_label(g, "Join a Wi-Fi network first", &ss_semibold_21, C_TEXT, true);
             else
             {
@@ -238,9 +341,27 @@ static void up_online(lv_obj_t *body, const struct sl_ota_status *s)
             break;
         }
     }
+    set_switch(set_group(body, NULL), "Check for updates automatically", "Once a day on Wi-Fi. Nothing downloads until you say so.",
+               global_settings.sloppy_update_auto, up_auto_set);
 }
 static void up_cancel_cb(lv_event_t *e) { (void)e; sl_ota_cancel(); }
 static void up_again_cb(lv_event_t *e) { (void)e; sl_ota_scan(); }
+/* The new player is copied to the R1's flash before the restart (hiby/flash-run.c), so
+ * its first start runs from there with full memory, not from RAM. 4 to 6 s; a failure
+ * only leaves the next start in RAM. */
+static void up_flash_copy(void)
+{
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    char prog[300];
+    snprintf(prog, sizeof prog, "%s/.rockbox/rockbox.r1", sl_net_card_root() ? sl_net_card_root() : "");
+    toast("Finishing the update\xe2\x80\xa6");
+    lv_refr_now(disp);
+    uint32_t t0 = sl_ms();
+    int why = flash_run_prepare(prog, FLASH_RUN_DIR);
+    if (!why) sl_log("update: the new player's flash copy is made (%lu ms): its first start runs from it", (unsigned long)(sl_ms() - t0));
+    else sl_log("update: no flash copy of the new player (%d): its first start runs from RAM", why);
+#endif
+}
 /* on the way out: what plays paused and its place saved, then the swap */
 static void up_leave(int (*swap)(void))
 {
@@ -257,6 +378,7 @@ static void up_leave(int (*swap)(void))
         return;
     }
     up_restarting = true;
+    up_flash_copy();
     sl_log_flush();
     system_reboot();
 }
@@ -281,7 +403,35 @@ static void up_revert_page(void)
 }
 static void up_revert_cb(lv_event_t *e) { (void)e; up_revert_page(); }
 
-/* ------------------------------------------------------------ the page */
+/* the boot menu an update carried: HiBy's recovery puts it in on a restart */
+static const char *up_bm_line(int bm)
+{
+    return bm == SL_OTA_BM_FAILED ? "The player started with the old one. Try again, with the player charging."
+                                  : "The player restarts, HiBy's own installer puts it in, and GabagoolOS is back in about a minute.";
+}
+static void up_bm_go(void)
+{
+    if (!up_battery_ok()) { toast_warn("Charge to 30% first, or plug in a charger."); return; }
+    toast("Restarting to install the boot menu\xe2\x80\xa6");
+    up_leave(sl_ota_bootmenu_go);
+}
+static void up_bm_go_cb(lv_event_t *e) { (void)e; up_bm_go(); }
+static void up_bm_sheet_cb(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    acts_close();
+    if (k) up_bm_go();
+}
+static void up_bm_sheet(int bm)
+{
+    acts_begin();
+    lyr_sheet_head(bm == SL_OTA_BM_FAILED ? "The boot menu didn't install" : "Install the new boot menu", up_bm_line(bm));
+    acts_row_cb(LV_SYMBOL_DOWNLOAD, "Install now", up_bm_sheet_cb, 1);
+    acts_row_cb(LV_SYMBOL_CLOSE, "Not now", up_bm_sheet_cb, 0);
+    acts_show();
+}
+
+/* the page */
 static void up_fill(void)
 {
     if (!up_box) return;
@@ -310,7 +460,7 @@ static void up_fill(void)
             up_label(g, l, &ss_regular_16, C_SUB, false);
             up_pill(g, "Install", true, up_install_cb);
             up_notes(body, s->notes);
-            if (s->boot_menu) opt_note(body, "It also brings a new boot menu, which is not installed from here. Update the boot menu with HiBy's updater when the notes say so.");
+            if (s->boot_menu) opt_note(body, "This update also brings a new boot menu. After the restart, GabagoolOS asks to install it: one more restart, about a minute.");
             break;
         }
         case SL_OTA_WORKING:
@@ -351,6 +501,7 @@ static void up_fill(void)
             up_pill(g, "Restart to update", true, up_restart_cb);
             if (!up_battery_ok()) up_label(g, "Charge to 30% first, or plug in a charger.", &ss_regular_16, C_ACCENT_TXT, true);
             up_notes(body, s->notes);
+            if (s->boot_menu) opt_note(body, "This update also brings a new boot menu. After the restart, GabagoolOS asks to install it: one more restart, about a minute.");
             opt_note(body, "If the new version doesn't start, hold Volume Down while the player starts, then Tools > Run script > GabagoolOS - undo update.sh.");
             break;
         }
@@ -382,6 +533,13 @@ static void up_fill(void)
             break;
         }
     }
+    if (s->bm && s->state != SL_OTA_WORKING)
+    {
+        lv_obj_t *g = up_card(body, "Boot menu");
+        up_label(g, s->bm == SL_OTA_BM_FAILED ? "The boot menu didn't install" : "A new boot menu is ready", &ss_semibold_21, C_TEXT, true);
+        up_label(g, up_bm_line(s->bm), &ss_regular_16, C_SUB, true);
+        up_pill(g, "Install the boot menu", true, up_bm_go_cb);
+    }
     if (s->prev && s->state != SL_OTA_WORKING)
     {
         lv_obj_t *g = set_group(body, "Previous version");
@@ -392,7 +550,7 @@ static void up_fill(void)
 }
 static int up_shape_of(const struct sl_ota_status *s)
 {
-    return s->from_net << 16 | s->net << 13 | s->key << 12 | s->prev << 11 | (s->trial || s->notes[0]) << 10 | s->state << 5 | s->why;
+    return s->bm << 17 | s->from_net << 16 | s->net << 13 | s->key << 12 | s->prev << 11 | (s->trial || s->notes[0]) << 10 | s->state << 5 | s->why;
 }
 static void up_page_deleted(lv_event_t *e) { (void)e; up_page_obj = up_box = up_bar = up_line = up_title = NULL; }
 static void update_page(void)
@@ -420,7 +578,7 @@ static const char *set_v_update(void)
     return SL_VERSION;
 }
 
-/* ------------------------------------------------------------ with the UI tick */
+/* with the UI tick */
 static void up_poll(void)
 {
     if (!up_since_ms) up_since_ms = sl_ms() | 1;
@@ -436,6 +594,14 @@ static void up_poll(void)
         system_reboot();
     }
     if (s.trial && sl_ms() - up_since_ms > SL_OTA_HEALTHY_MS) sl_ota_healthy();
+    if (!s.trial && !s.restart) up_auto_tick(&s);
+    /* a boot menu to put in: asked once a start, when the new build is kept */
+    static bool bm_asked;
+    if (s.bm && !bm_asked && !s.trial && !s.restart && sl_ms() - up_since_ms > 6000)
+    {
+        bm_asked = true;
+        up_bm_sheet(s.bm);
+    }
     if (s.updated_to[0])
     {
         char b[160];

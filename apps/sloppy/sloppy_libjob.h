@@ -1,11 +1,6 @@
-/* GabagoolOS library jobs over Wi-Fi: lyrics for every song (LRCLIB) and
- * the covers albums lack (MusicBrainz and the Cover Art Archive). One job
- * at a time, on its own thread; the interface hands it songs or albums a
- * few at a time (sl_libjob_want / sl_libjob_give) and reads how it goes.
- * Nothing here blocks: start, stop and the rest only set what the thread
- * reads. What is on the card already is skipped, and what the web did not
- * have is remembered, so a job stopped (or the player turned off) carries
- * on where it was. Plain POSIX, like sloppy_net.c. */
+/* GabagoolOS library jobs over Wi-Fi: lyrics (LRCLIB) and missing covers (MusicBrainz,
+ * Cover Art Archive), one job at a time on its own thread, fed a few items at a time
+ * (sl_libjob_want / sl_libjob_give). Nothing here blocks. Plain POSIX, like sloppy_net.c. */
 #ifndef SLOPPY_LIBJOB_H
 #define SLOPPY_LIBJOB_H
 #include <stdbool.h>
@@ -54,11 +49,10 @@ int sl_libjob_saved(int kind);          /* where the last one stopped, 0 from th
 bool sl_libjob_lrc_path(const char *song, char *out, size_t n, const char *ext);   /* "x.flac" -> "x<ext>" */
 bool sl_libjob_json_str(const char *json, const char *key, char *out, size_t cap);  /* first "key":"..." */
 
-/* Audiobook covers: a book's picture (src, as Rockbox names it: a picture
- * file when size is 0, else size bytes at off in its audio) made into two
- * LVGL squares under SL_BOOK_ART_DIR on a thread, one book at a time; one
- * that cannot be read leaves "<key>.none" (sl_book_art_name with px 0) */
-#define SL_BOOK_ART_DIR "/.rockbox/sloppy/books/art"
+/* Audiobook covers: src is a picture file when size is 0, else size bytes at off in
+ * its audio; made into two squares under SL_BOOK_ART_DIR on a thread, one book at a
+ * time. An unreadable one leaves "<key>.none" (sl_book_art_name with px 0) */
+#define SL_BOOK_ART_DIR "/.rockbox/gabagool/books/art"
 #define SL_BOOK_ART_BIG 219         /* the Library's covers (SL_ART_GRID), and the book being heard, scaled */
 #define SL_BOOK_ART_ROW 58          /* rows (SL_ART_ROW) */
 enum { SL_BOOK_ART_UNSYNC = 1, SL_BOOK_ART_BASE64 = 2 };   /* the picture as the tags keep it */

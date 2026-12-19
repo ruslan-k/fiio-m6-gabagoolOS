@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define M6_BT_SNAPSHOT_PATH "/data/mnt/sd_0/.gabagoolos-m6/sloppy/m6-bt-test.snapshot"
+#define M6_BT_SNAPSHOT_PATH "/data/mnt/sd_0/.gabagoolos-m6/gabagool/m6-bt-test.snapshot"
 #define M6_BT_SNAPSHOT_MAX 64
 #define M6_BT_SNAPSHOT_TTL_MS 600000   /* an inquiry takes 25 s and the service sleeps 30 s */
 struct m6_bt_peers { char mac[M6_BT_SNAPSHOT_MAX][18]; unsigned count; };

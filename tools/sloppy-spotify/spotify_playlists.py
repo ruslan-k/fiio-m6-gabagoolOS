@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Copy the song lists of your Spotify playlists onto a SloppyOS card.
+"""Copy the song lists of your Spotify playlists onto a GabagoolOS card.
 
 The HiBy R1 has no TLS, so it cannot reach Spotify. This runs on a
 computer instead: it signs in to *your own* Spotify app (Authorization Code
 with PKCE, no client secret), reads the playlists you pick and writes one
-file per playlist to <card>/.rockbox/sloppy/spotify/<id>.tsv. On the player,
+file per playlist to <card>/.rockbox/gabagool/spotify/<id>.tsv. On the player,
 Playlists > Spotify playlists matches them to the songs on the card.
 
 Only metadata is copied (title, artists, album, length, ISRC). No audio,
@@ -43,7 +43,16 @@ TOKEN = os.path.join(CONFIG, "token.json")
 SCOPES = "playlist-read-private playlist-read-collaborative"
 TOP_SCOPE = "user-top-read"           # only with login --top-artists
 LIKED_SCOPE = "user-library-read"     # only with login --liked
-CARD_DIR = os.path.join(".rockbox", "sloppy", "spotify")
+CARD_DIR = os.path.join(".rockbox", "gabagool", "spotify")
+OLD_CARD_DIR = os.path.join(".rockbox", "sloppy", "spotify")   # the folder's name up to GabagoolOS 1.6.2
+
+
+def card_folder(card):
+    """The new folder, or the old one on a card whose player hasn't moved it yet (1.6.2 and before)."""
+    if not os.path.isdir(os.path.join(card, ".rockbox", "gabagool")) and \
+            os.path.isdir(os.path.join(card, ".rockbox", "sloppy")):
+        return os.path.join(card, OLD_CARD_DIR)
+    return os.path.join(card, CARD_DIR)
 
 
 class Fail(Exception):
@@ -236,9 +245,9 @@ def top_artists():
 
 
 def write_top(card, names):
-    folder = os.path.join(card, CARD_DIR)
+    folder = card_folder(card)
     if not os.path.isdir(os.path.join(card, ".rockbox")):
-        raise Fail("%s does not look like a SloppyOS card (no .rockbox folder)." % card)
+        raise Fail("%s does not look like a GabagoolOS card (no .rockbox folder)." % card)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "top-artists.txt")
     tmp = path + ".tmp"
@@ -253,9 +262,9 @@ def write_top(card, names):
 
 
 def write_card(card, pid, name, rows):
-    folder = os.path.join(card, CARD_DIR)
+    folder = card_folder(card)
     if not os.path.isdir(os.path.join(card, ".rockbox")):
-        raise Fail("%s does not look like a SloppyOS card (no .rockbox folder)." % card)
+        raise Fail("%s does not look like a GabagoolOS card (no .rockbox folder)." % card)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "%s.tsv" % "".join(c for c in pid if c.isalnum()))
     tmp = path + ".tmp"

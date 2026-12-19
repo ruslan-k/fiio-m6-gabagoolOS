@@ -1,12 +1,6 @@
-/* GabagoolOS and Last.fm: the request a scrobble becomes. No LVGL, no
- * Rockbox, no I/O. GPLv2+.
- *
- * Last.fm's API 2.0 takes a form of parameters, signed: every parameter
- * but format, sorted by name, written name then value with nothing
- * between, the shared secret after them, and the MD5 of that in hex as
- * api_sig (last.fm/api/authspec). The session key a sign-in gives never
- * runs out; only the owner taking the player off their Last.fm account
- * ends it (error 9), and then the player says so and keeps what waits. */
+/* GabagoolOS and Last.fm: the request a scrobble becomes. No LVGL, no Rockbox, no I/O. GPLv2+.
+ * API 2.0 signing (last.fm/api/authspec): every parameter but format, sorted by name, name then
+ * value, the secret after, MD5 in hex as api_sig. The session key never expires; error 9: revoked. */
 #ifndef SLOPPY_LASTFM_STATE_H
 #define SLOPPY_LASTFM_STATE_H
 #include <stdbool.h>
@@ -26,7 +20,7 @@ enum { SL_LFM_E_AUTH = 4, SL_LFM_E_SESSION = 9, SL_LFM_E_KEY = 10, SL_LFM_E_OFFL
        SL_LFM_E_UNAUTHORISED_TOKEN = 14, SL_LFM_E_TOKEN_EXPIRED = 15, SL_LFM_E_TEMPORARY = 16,
        SL_LFM_E_SUSPENDED = 26, SL_LFM_E_RATE = 29 };
 
-/* ------------------------------------------------------------ MD5 (RFC 1321) */
+/* MD5 (RFC 1321) */
 struct sl_md5 { uint32_t a, b, c, d; uint64_t len; uint8_t buf[64]; size_t n; };
 static inline void sl_md5_block(struct sl_md5 *m, const uint8_t *p)
 {
@@ -87,7 +81,7 @@ static inline void sl_md5_hex(struct sl_md5 *m, char out[33])
     for (int i = 0; i < 16; i++) snprintf(out + i * 2, 3, "%02x", (unsigned)((v[i / 4] >> (8 * (i % 4))) & 0xff));
 }
 
-/* ------------------------------------------------------------ requests */
+/* requests */
 struct sl_lfm_param { char k[16]; const char *v; };
 
 static inline int sl_lfm_param_cmp(const void *a, const void *b)

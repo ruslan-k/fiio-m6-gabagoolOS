@@ -1,18 +1,7 @@
 /*
- *  Now Playing's glass (Customization > Now Playing > Glass, the default).
- *  Below the cover lies a lake: the cover reflected in it, upside down from
- *  the cover's foot, as clear as calm water there and softening, rippling
- *  a little and sinking into a deep tint of the cover the farther down it
- *  goes; over it all, a light frosted glass the controls sit on. How dark
- *  the water is comes from the cover: a dark one shows through nearly as
- *  it is, a bright one is held down until white type reads on it.
- *
- *  Built once per cover, not per frame: sampled at 1/4 size, once lightly
- *  and once well blurred and mixed by depth, coloured, then grown back
- *  with bilinear smoothing, the ripple and an ordered dither so RGB565
- *  does not band. One RGB565A8 image; its alpha only fades the frost in
- *  over the cover's foot, so the two meet without a seam. Classic is the
- *  black panel under the cover, as before.
+ *  Now Playing's glass: the cover reflected below itself, blurring and tinting
+ *  with depth under frosted glass, held dark enough for white type. Built once
+ *  per cover at 1/4 size, grown back with an ordered dither so RGB565 doesn't band.
  */
 
 #define NG_FADE   120                    /* rows over the cover it fades in across */
@@ -137,10 +126,8 @@ static void ng_paint(uint8_t *out, const uint16_t *src, int w, int h, int stride
             {
                 int vy = NG_TOP + gy * NG_S + (s >> 1) * (NG_S / 2) + NG_S / 4;
                 int vx = gx * NG_S + (s & 1) * (NG_S / 2) + NG_S / 4;
-                /* under the cover: its mirror, as the cover is shown (centred,
-                 * one to one, the art box's colour round a smaller picture),
-                 * mirrored at the picture's own foot, so a letterboxed cover
-                 * meets its reflection instead of a black strip */
+                /* the mirror, as the cover is shown, flipped at the picture's own
+                 * foot so a letterboxed cover meets its reflection, not a black strip */
                 int foot = src && h < W ? (W - h) / 2 + h : W;
                 int cy = vy < foot ? vy : 2 * foot - 1 - vy;
                 int ix = vx - (W - w) / 2, iy = (cy < 0 ? 0 : cy) - (W - h) / 2;
@@ -195,10 +182,8 @@ static void ng_paint(uint8_t *out, const uint16_t *src, int w, int h, int stride
     }
     if (!n) n = 1;
     int water[3] = { (int)(tr / n) * 70 >> 8, (int)(tg / n) * 70 >> 8, (int)(tb / n) * 70 >> 8 };
-    /* as dark as this cover needs for white type: the bright parts behind
-     * the words (the 85th percentile) brought down to about 100 of 255, so
-     * the grey under-lines read at 4.5:1 on a pale cover too (120 left
-     * them near 3.5:1) */
+    /* as dark as white type needs: the 85th percentile brought to about 100 of
+     * 255, so the grey under-lines read at 4.5:1 on a pale cover (120 gives 3.5:1) */
     int bright = 255;
     for (long acc = 0; bright > 0 && (acc += hist[bright]) < n * 15 / 100; bright--) {}
     int body = bright > 0 ? 100 * 256 / bright : 228;
@@ -234,7 +219,7 @@ static void ng_paint(uint8_t *out, const uint16_t *src, int w, int h, int stride
     }
     /* short of memory: the grid itself, stretched over the same rows when
      * it is drawn (a blur reads the same at a quarter of the size), never
-     * a black floor (a test R1 over Bluetooth, 4 Nov) */
+     * a black floor */
     if (!out)
     {
         uint16_t *rgb = (uint16_t *)ng_small;
@@ -303,17 +288,9 @@ static void ng_paint(uint8_t *out, const uint16_t *src, int w, int h, int stride
         }
     }
 }
-/* The cover blurred and darkened to fill ow x oh (RGB565, stride ow): the
- * lyrics' backdrop over the cover's square, and the centred layout's
- * whole screen. The cover is taken as it would fill that box (a square
- * larger than a tall box is cut at its sides), sampled to an 8 px grid,
- * blurred four times there, its colour lifted a little and its bright
- * parts held to about target of 255 for white type, then grown back with
- * bilinear smoothing and an ordered dither (a 16 px grid: a wide blur,
- * and cheap). Built once per cover, never
- * per frame. foot, when given, is a row of W pixels the last 48 rows melt
- * into, itself softened along the row: the lake's first row, so the
- * backdrop meets the glass without a seam. */
+/* The cover blurred and darkened to fill ow x oh (RGB565, stride ow), bright parts
+ * held to about target of 255 for white type; once per cover, never per frame.
+ * foot, when given, is the lake's first row (W pixels) the last 48 rows melt into. */
 #define NB_S 16
 /* full_h: the box is ow x full_h, of which the top oh rows are made (the
  * lyrics over Centred: the same blur as its screen, without the cover's
@@ -509,7 +486,7 @@ static void np_glow_build(const uint16_t *src, int w, int h, int stride, lv_colo
     ng_show(np_glow, &np_glow_img, np_glow_buf);
 }
 
-/* ------------------------------------------------------------ centred */
+/* centred */
 #define NC_S   368                       /* the cover's side */
 #define NC_Y   80                        /* its top, under the buttons */
 #define NC_DY  (-20)                     /* the song, the bars and the buttons move up by this */
@@ -661,13 +638,14 @@ static void nc_free(void)
     nc_bd_px = nc_cov_px = NULL;
 }
 
-/* The glass for whatever the cover shows now: the picture, or the song's
- * colour when it has none. Only when that changed: songs without art
- * retry every tick, and the cover's buffer is reused from song to song, so
- * the picture is told apart by a few of its pixels. */
+/* The glass for the cover now, only when it changed: the cover's buffer is reused
+ * from song to song, so the picture is told apart by a few of its pixels. */
 static void np_glow_refresh(bool force)
 {
     static uint32_t last;
+    /* under the tape or the board nobody sees it: ~140 ms a song on the
+     * R1, made when they step aside (tape_stock_show, bd_stock_show) */
+    if (np_covered()) { np_glow_owed = true; return; }
     nc_sync(force);
     if (!np_glass() || !np_glow) { ng_buttons(); lyr_bd_sync(force); return; }
     bool pic = !lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN) && np_img.data && np_img.header.w;

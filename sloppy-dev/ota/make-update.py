@@ -3,8 +3,8 @@
 
 The player checks an Ed25519 signature over the manifest with the public
 key compiled into it (apps/sloppy/sloppy_ota_key.h), then the SHA-256 of
-the zip and of every file. Only files under .rockbox/ are put in, never
-.rockbox/sloppy/ (the owner's saves; the Gabagool clip is already there).
+the zip and of every file. Only files under .rockbox/ are put in; of
+.rockbox/gabagool/ (the owner's saves) only the program files the release carries.
 
   make-update.py pubkey KEY.pem
       the lines for sloppy_ota_key.h (needs OpenSSL 3 for -outform DER of
@@ -40,7 +40,10 @@ the manifest, the signature, the zip."""
 import argparse, datetime, hashlib, json, os, shutil, struct, subprocess, sys, tempfile, zipfile, zlib
 
 MAGIC = b'GBUPDATE\x01\x00\x00\x00'
-SKIP = ('.rockbox/sloppy/', '.rockbox/update/')
+SKIP = ('.rockbox/sloppy/', '.rockbox/update/')   # sloppy: the folder's name up to 1.6.2
+# the program files a release puts in the owner's folder; nothing else there goes in
+OWNER_DIR = '.rockbox/gabagool/'
+PROGRAM_IN_OWNER = tuple(OWNER_DIR + n for n in ('tape/', 'fonts/', 'licences/', 'keys.bin', 'gabagool.wav', 'gabagool.vid'))
 KEEP_NAMES = ('config.cfg', 'fixed.cfg', '.playlist_control', 'nvram.bin')
 OK_CHARS = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+/ ')
 
@@ -57,6 +60,8 @@ def files_of(zpath):
             n = i.filename
             if n.endswith('/') or not n.startswith('.rockbox/') or n.startswith(SKIP):
                 continue
+            if n.startswith(OWNER_DIR) and not n.startswith(PROGRAM_IN_OWNER):
+                raise SystemExit(f'{n}: not a program file the player takes there (PROGRAM_IN_OWNER, path_ok in sloppy_ota.c)')
             base = n.rsplit('/', 1)[-1]
             if base in KEEP_NAMES or n.endswith(('.tcd', '.bmark')):
                 continue
@@ -220,8 +225,15 @@ def feed(gbupdate):
     if not set(name) <= set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-') or len(name) > 80:
         raise SystemExit(f'the player takes only plain names (letters, digits, . _ -): {name!r}')
     out = os.path.join(os.path.dirname(os.path.abspath(gbupdate)), 'gabagoolOS-update.txt')
-    with open(out, 'w', encoding='ascii', newline='\n') as f:
-        f.write(f"GBFEED1\nversion {man['version']}\nfile {name}\nsize {len(b)}\n")
+    head = f"GBFEED1\nversion {man['version']}\nfile {name}\nsize {len(b)}\n"
+    # What's new, one "notes <lang> <text>" line each (a new line written \\n), after
+    # the lines above: players before 1.6 read only the feed's first kilobyte, so the
+    # notes must never push version, file or size past it
+    notes = ''.join(f"notes {lang} {text.replace(chr(13), '').replace(chr(10), chr(92) + 'n')}\n"
+                    for lang, text in sorted(man.get('notes', {}).items()) if text)
+    assert len(head) < 512
+    with open(out, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(head + notes)
     print(out, man['version'], name, len(b), 'bytes')
 
 

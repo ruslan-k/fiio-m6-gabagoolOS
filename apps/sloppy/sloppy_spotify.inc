@@ -1,23 +1,11 @@
-/*
- *  Spotify playlists, matched to the songs on the card.
- *
- *  The player has no TLS, so it never talks to Spotify itself. A small
- *  script on a computer (tools/sloppy-spotify/spotify_playlists.py) signs
- *  in to the owner's own Spotify app, reads the playlists they choose and
- *  writes one file per playlist into /.rockbox/sloppy/spotify: the songs'
- *  title, artists, album and length, in order. No sign-in, token or audio
- *  ever reaches the card. Here each song is looked for on the card
- *  (sloppy_spotify_match.h) and the ones found become a normal playlist.
- *
- *  Saving and refreshing: the playlist it writes starts with a
- *  #SLOPPY-SPOTIFY:<id> line. Saving again replaces that file (whatever it
- *  has been renamed to), so a refresh never makes a second copy. A playlist
- *  of the same name without that line is someone's own and is left alone:
- *  the import gets "(Spotify)" on its name instead. Songs added to an
- *  imported playlist by hand go when it is refreshed; the page says so.
- */
+/* Spotify playlists matched to songs on the card. The player has no TLS:
+ * tools/sloppy-spotify/spotify_playlists.py on a computer writes one file per playlist into
+ * /.rockbox/gabagool/spotify (title, artists, album, length), and no sign-in, token or audio reaches
+ * the card. A saved playlist starts with #SLOPPY-SPOTIFY:<id>, so a refresh replaces it whatever
+ * its name; a same-named playlist without it is left alone and the import gets "(Spotify)". Songs
+ * added by hand go on refresh; the page says so. */
 
-#define SPO_DIR ROCKBOX_DIR "/sloppy/spotify"
+#define SPO_DIR ROCKBOX_DIR "/gabagool/spotify"
 #define SPO_MAX 2000                     /* songs read from one playlist */
 #define SPO_ROWS 120                     /* rows drawn per list */
 

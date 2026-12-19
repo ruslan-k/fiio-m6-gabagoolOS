@@ -1,20 +1,8 @@
-/* The explicit queue ("In your queue") on top of Rockbox's playlist. GPLv2+.
- *
- * Rockbox marks queued tracks (PLAYLIST_ATTR_QUEUED) and drops each one once
- * it has played, but it leaves where a queued track lands to last_insert_pos,
- * and several things carried queued tracks away from the playing one:
- *  - play_list() builds lists with PLAYLIST_INSERT_LAST, which leaves
- *    last_insert_pos on the list's last track, so "Add to queue"
- *    (PLAYLIST_INSERT) put the song after everything in Next Up;
- *  - shuffle and unshuffle reorder queued tracks with the rest;
- *  - skipping back puts the song that was playing in front of the queue;
- *  - tapping a Next Up song skipped over the queue, which deletes it.
- * The rule here: queued tracks are one run straight after the playing track,
- * in the order they were queued. They play before anything else, and Up Next
- * shows exactly what will play.
- *
- * Only the playlist calls below are used, so tests/queue_test.c runs this
- * against a copy of Rockbox's own index bookkeeping. */
+/* The explicit queue ("In your queue") on top of Rockbox's playlist. GPLv2+. Rockbox marks queued
+ * tracks (PLAYLIST_ATTR_QUEUED) but leaves where they land to last_insert_pos, and play_list()'s
+ * INSERT_LAST, shuffle, skipping back and tapping a Next Up song all carried them away. The rule:
+ * queued tracks are one run right after the playing track, in queue order. Only the playlist calls
+ * below are used, so tests/queue_test.c runs this against a copy of Rockbox's index bookkeeping. */
 
 
 static int q_cur(void) { int i = 0; playlist_get_resume_info(&i); return i; }
@@ -56,10 +44,9 @@ static int q_place_after(int x, int y)
     return playlist_move(NULL, x, q_rot(x) < q_rot(y) ? y : (y + 1) % n);
 }
 
-/* Drop track x where track y is, as an Up Next drag does: after y when x
- * came from before it, else in front of it. Counted in play order from the
- * playing track, which playlist_move() alone gets wrong once the order
- * wraps past the list's first track (repeat all, shuffle). */
+/* Drop track x where track y is, as an Up Next drag does: after y when x came from before it, else
+ * in front. Counted in play order from the playing track: playlist_move() alone gets it wrong once
+ * the order wraps (repeat all, shuffle). */
 static int q_move(int x, int y)
 {
     int n = playlist_amount(), c = q_cur();

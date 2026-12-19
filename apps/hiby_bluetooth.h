@@ -26,6 +26,7 @@ struct hiby_bt_status
 void hiby_bt_status(struct hiby_bt_status *status);
 int hiby_bt_devices(struct hiby_bt_device *devices, int max_devices);
 bool hiby_bt_power(bool on);
+bool hiby_bt_rest(bool on);           /* off or on while the screen is dark, the player's own "on" kept */
 bool hiby_bt_connect(const struct hiby_bt_device *device);
 bool hiby_bt_disconnect(void);
 bool hiby_bt_forget(const char *mac);
@@ -80,7 +81,7 @@ int hiby_btrx_read(int16_t *dst, int frames);
 int hiby_btrx_buffered(void);
 unsigned hiby_btrx_idle_ms(void);     /* since audio last arrived */
 
-/* ---- names (kept in .rockbox/sloppy/bluetooth.cfg, given to BlueZ) ---- */
+/* ---- names (kept in .rockbox/gabagool/bluetooth.cfg, given to BlueZ) ---- */
 #define HIBY_BT_ALIAS_LEN 64
 /* the player's name as others see it; "" when never set (BlueZ's stands) */
 void hiby_bt_player_name(char *out, int size);
@@ -142,7 +143,7 @@ bool bt_disable(void);
 bool bt_enable(void);
 bool bt_is_connected_fast(void);
 bool bt_is_routed_fast(void);
-/* set while SloppyOS runs: it picks and sends the Bluetooth volume itself */
+/* set while GabagoolOS runs: it picks and sends the Bluetooth volume itself */
 extern volatile bool hiby_bt_volume_by_ui;
 extern volatile long hiby_bt_spawn_at;   /* CLOCK_MONOTONIC ms of the last Bluetooth command started; 0 none */
 bool bt_autoconnection_route_to_bluetooth(char active_mac[18], bool bt_on);

@@ -30,8 +30,9 @@ trap cleanup EXIT INT TERM
 # describe the wrong process. Say so and stop; do not kill it.
 pgrep -x rockboxui >/dev/null && { echo "FAIL another player is running"; exit 1; }
 
-mkdir -p "$ROOT/.rockbox/sloppy"
-printf '%s\n' "$TOK" > "$ROOT/.rockbox/sloppy/remote-phones"
+mkdir -p "$ROOT/.rockbox/gabagool" "$ROOT/.gabagoolos-m6/gabagool"
+printf '%s\n' "$TOK" > "$ROOT/.rockbox/gabagool/remote-phones"
+printf '%s\n' "$TOK" > "$ROOT/.gabagoolos-m6/gabagool/remote-phones"
 ( cd "$SIM" && SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
     setsid sh -c 'echo $$ >'"$PIDF"'; exec ./rockboxui --root '"$ROOT"     >/tmp/m6-sim-soak.log 2>&1 < /dev/null & )
 

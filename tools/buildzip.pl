@@ -441,9 +441,21 @@ sub buildzip {
     }
     # GabagoolOS: Cyrillic, Chinese, Japanese, Korean and Thai letters, read from the card the first time a word needs them
     if ($modelname =~ /hibyr1/) {
-        glob_mkdir("$temp_dir/sloppy");
-        glob_mkdir("$temp_dir/sloppy/fonts");
-        glob_copy("$ROOT/apps/sloppy/fonts/packs/*.slf", "$temp_dir/sloppy/fonts/");
+        glob_mkdir("$temp_dir/gabagool");
+        glob_mkdir("$temp_dir/gabagool/fonts");
+        glob_copy("$ROOT/apps/sloppy/fonts/packs/*.slf", "$temp_dir/gabagool/fonts/");
+        # the tape Now Playing's art (TyElam's), raw pixels made by sloppy-dev/gen-tape.swift
+        glob_mkdir("$temp_dir/gabagool/tape");
+        glob_copy("$ROOT/apps/sloppy/tape/*.raw", "$temp_dir/gabagool/tape/");
+        # the radio globe's world, countries and station dots (sloppy-dev/gen-globe.swift), outside
+        # gabagool/ so a software update can renew them
+        glob_mkdir("$temp_dir/globe");
+        glob_copy("$ROOT/apps/sloppy/globe/*.bin", "$temp_dir/globe/");
+        glob_copy("$ROOT/apps/sloppy/globe/*.txt", "$temp_dir/globe/");
+        # the wallpapers kept on the card, not in the program (raw 480x800 RGB565);
+        # outside sloppy/ so a software update brings new ones
+        glob_mkdir("$temp_dir/wallpapers");
+        glob_copy("$ROOT/apps/sloppy/wallpapers/card/*.rgb565", "$temp_dir/wallpapers/");
         # the authorities HTTPS servers are checked against (the system has none);
         # outside sloppy/ so a software update can renew them
         glob_mkdir("$temp_dir/certs");

@@ -1,7 +1,6 @@
-/* cc -I firmware/target/hosted/hiby apps/sloppy/tests/flash_run_test.c -o /tmp/flash_run_test
- * The player started from the R1's flash (firmware/target/hosted/hiby/flash-run.c), run in a
- * folder: a start is never held up or lost, only a whole and true copy is ever run, and a start
- * from the flash that does not come up is not tried again for that build. */
+/* cc -I firmware/target/hosted/hiby apps/sloppy/tests/flash_run_test.c -o /tmp/flash_run_test. The
+ * player started from flash (flash-run.c), run in a folder: a start is never held up or lost, only
+ * a whole and true copy runs, and a flash start that fails isn't tried again for that build. */
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -125,7 +124,40 @@ int main(void)
     fake_free = ~0ull;
     assert(flash_run_copy(src, dir) == 0 && same(src, dst));
 
+    /* An update puts a new player on the card and restarts on it: its flash copy is made before
+     * the restart (flash_run_prepare), so its very first start runs from the flash. Here the
+     * player running is build four, from the flash; the card's new one is build five. */
+    char prog[300]; snprintf(prog, sizeof prog, "%s/card-rockbox.r1", root);
+    assert(start()); flash_start(true);
+    put(prog, "build-five", big + 123);
+    assert(flash_run_prepare(prog, dir) == 0 && same(prog, dst));
+    /* the boot menu copies the card's player to /tmp: the first start of build five is the copy */
+    put(src, "build-five", big + 123);
+    assert(start() && !strcmp(ran_path, dst) && !access(mark, F_OK));
+    flash_start(true);
+    assert(access(mark, F_OK));
+    /* asked again for the same build: there already, nothing written */
+    struct stat a, b; assert(!stat(dst, &a));
+    assert(flash_run_prepare(prog, dir) == 0 && !stat(dst, &b) && a.st_mtime == b.st_mtime && a.st_ino == b.st_ino);
+    /* a build whose flash start failed before is not copied again */
+    put(prog, "build-six", big);
+    put(src, "build-six", big);
+    assert(flash_run_prepare(prog, dir) == 0);
+    assert(start()); flash_start(false);
+    assert(!start() && flash_run_state() == FLASH_RUN_GAVE_UP);
+    assert(flash_run_prepare(prog, dir) == 7 && access(dst, F_OK));
+    /* no room: nothing is written, and the new build starts from /tmp as before */
+    put(prog, "build-seven", big);
+    fake_free = big + 4096;
+    assert(flash_run_prepare(prog, dir) == 4 && access(dst, F_OK));
+    fake_free = ~0ull;
+    put(src, "build-seven", big);
+    assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY);
+    /* no player on the card at all: nothing happens */
+    unlink(prog);
+    assert(flash_run_prepare(prog, dir) == 2);
+
     char cmd[300]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); if (system(cmd)) {}
-    printf("PASS: the player runs from the flash only as a whole, true copy of the build in /tmp; a start that fails is not tried again.\n");
+    printf("PASS: the player runs from the flash only as a whole, true copy of the build in /tmp; a start that fails is not tried again; an update's new player is copied before its restart, so its first start runs from the flash.\n");
     return 0;
 }

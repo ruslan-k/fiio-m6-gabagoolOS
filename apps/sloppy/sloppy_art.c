@@ -3,7 +3,7 @@
  *
  * Covers are decoded once, in idle moments, from the embedded picture or a
  * cover/folder image next to the music, then stored on the card as ready-
- * to-draw LVGL images (/.rockbox/sloppy/thumbs). LVGL reads them through a
+ * to-draw LVGL images (/.rockbox/gabagool/thumbs). LVGL reads them through a
  * small file-system driver and keeps recently used ones in its image cache,
  * so scrolling a grid of covers never decodes a JPEG.
  *
@@ -39,14 +39,10 @@
 #include <sys/syscall.h>
 #endif
 
-/* ------------------------------------------- covers Rockbox cannot read */
-/* Rockbox's decoders take baseline JPEG, PNG and BMP. Progressive JPEG
- * (common for art from streaming services and the web) and some PNGs
- * fail, and those albums had no cover on any player. stb_image decodes
- * them, on a low-priority thread so music and the UI keep their time,
- * and only when the kernel says there is memory for it: it decodes at
- * full size (a progressive JPEG keeps every coefficient), up to 9 bytes
- * a pixel. The card is read on the cover thread; this one only computes. */
+/* covers Rockbox cannot read */
+/* Rockbox's decoders fail on progressive JPEG and some PNGs: stb_image decodes
+ * those on a low-priority thread, only when the kernel says there is memory (up to
+ * 9 bytes a pixel at full size). The card is read on the cover thread, not here. */
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
@@ -76,11 +72,10 @@
 #endif
 
 #define STB_FILE_MAX   (8 * 1024 * 1024)   /* bigger embedded art is not a cover */
-/* What a big decode leaves free: the UI's low-memory floor and the music
- * still to come (sl_art_keep_kb, kept current by sloppy.c: 5 MB, 6 MB
- * while Bluetooth streams) and 1 MB over them. A flat 6 MB was that floor
- * itself over Bluetooth, so a photo could set off the release that drops
- * LVGL's image cache. */
+#include "sloppy_jpeg_dc.h"                /* a progressive JPEG at an eighth, from its DC scans */
+/* A big decode must leave the UI's low-memory floor plus the music still to come
+ * (sl_art_keep_kb, set by sloppy.c: 5 MB, 6 MB over Bluetooth) plus 1 MB, or it can
+ * set off the release that drops LVGL's image cache. */
 long sl_art_keep_kb = 5120;
 #define STB_HEADROOM_KB (__atomic_load_n(&sl_art_keep_kb, __ATOMIC_RELAXED) + 1024)
 
@@ -113,18 +108,16 @@ static struct stb_job {
     uint16_t *px;                    /* RGB565, out_w x out_h, fitted to the grid size */
     int out_w, out_h;
     bool ok;
+    bool dc;                         /* a progressive JPEG made from its DC scans (sloppy_jpeg_dc.h) */
     char source[MAX_PATH];
     pthread_t thread;
 } sj;
 static unsigned art_epoch;           /* a library change discards a job in flight */
 static int sj_state(void) { return __atomic_load_n(&sj.state, __ATOMIC_ACQUIRE); }
 static void sj_set(int v) { __atomic_store_n(&sj.state, v, __ATOMIC_RELEASE); }
-/* One big decode at a time: a cover here, an artist's photo, a picture in
- * Files, a wallpaper or boot logo, or a fetched one (podcasts, servers,
- * books). Each one's memory rule counts only itself, so two at once could
- * both pass it and together leave the player nothing. Held from before
- * the file is read (a fetched one: once it is in) until the full-size
- * picture is freed; who has it, or BIG_FREE. */
+/* One big decode at a time (cover, artist photo, Files picture, wallpaper, fetched
+ * art): each memory check counts only itself, so two at once could starve the player.
+ * Held from before the file is read until the full-size picture is freed. */
 enum { BIG_FREE, BIG_COVER, BIG_PHOTO, BIG_PICTURE, BIG_WALL, BIG_FETCHED };
 static int art_big;
 static bool big_claim(int who)
@@ -179,15 +172,48 @@ static void *stb_worker(void *arg)
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);   /* after audio and the UI */
 #endif
     int w = 0, h = 0, comp = 0;
-    unsigned char *rgb = stbi_load_from_memory(sj.in, sj.in_len, &w, &h, &comp, 3);
+    unsigned char *rgb = sj.dc ? jdc_decode(sj.in, sj.in_len, &w, &h)
+                               : stbi_load_from_memory(sj.in, sj.in_len, &w, &h, &comp, 3);
     free(sj.in); sj.in = NULL;
     sj.ok = false;
+    if (rgb && sj.dc && w > 0 && h > 0 && (w < h ? w : h) < SL_ART_GRID)
+    {
+        /* an eighth smaller than a thumbnail (a 1000 to 1750 px cover with little memory): up to
+         * the thumbnail's size, smoothly, so it fills its square as every other cover does */
+        int s = w < h ? w : h, uw = (int)((long)w * SL_ART_GRID / s), uh = (int)((long)h * SL_ART_GRID / s);
+        unsigned char *up = malloc((size_t)uw * uh * 3);
+        if (up)
+        {
+            for (int y = 0; y < uh; y++)
+            {
+                int fy = (int)(((long)(2 * y + 1) * h * 128) / uh) - 128;
+                if (fy < 0) fy = 0;
+                int y0 = fy >> 8, y1 = y0 + 1 < h ? y0 + 1 : y0, ay = fy & 255;
+                if (y0 >= h) y0 = y1 = h - 1;
+                for (int x = 0; x < uw; x++)
+                {
+                    int fx = (int)(((long)(2 * x + 1) * w * 128) / uw) - 128;
+                    if (fx < 0) fx = 0;
+                    int x0 = fx >> 8, x1 = x0 + 1 < w ? x0 + 1 : x0, ax = fx & 255;
+                    if (x0 >= w) x0 = x1 = w - 1;
+                    for (int c = 0; c < 3; c++)
+                    {
+                        int t = rgb[((size_t)y0 * w + x0) * 3 + c] * (256 - ax) + rgb[((size_t)y0 * w + x1) * 3 + c] * ax;
+                        int b = rgb[((size_t)y1 * w + x0) * 3 + c] * (256 - ax) + rgb[((size_t)y1 * w + x1) * 3 + c] * ax;
+                        up[((size_t)y * uw + x) * 3 + c] = (unsigned char)((t * (256 - ay) + b * ay + 32768) >> 16);
+                    }
+                }
+            }
+            free(rgb);
+            rgb = up; w = uw; h = uh;
+        }
+    }
     if (rgb && w > 0 && h > 0)
     {
         sj.px = stb_fit565(rgb, w, h, SL_ART_GRID, &sj.out_w, &sj.out_h);
         sj.ok = sj.px != NULL;
     }
-    stbi_image_free(rgb);
+    free(rgb);                       /* stbi_image_free is free() too */
     big_free();
     sj_set(2);
     return NULL;
@@ -195,12 +221,9 @@ static void *stb_worker(void *arg)
 
 /* Hand a cover to the thread: false when it cannot be tried at all (not an
  * image stb reads, too big for the memory there is, no thread). */
-/* An Ogg file's picture (Vorbis or Opus): a FLAC picture block in base64,
- * in a comment that runs across Ogg pages. The tags give where its picture
- * starts only roughly (base64's padding, and a page header can fall before
- * it), so the text is read from a little earlier, the pages' headers taken
- * out, and decoded from whichever of the next few letters gives a JPEG or
- * PNG. n is what was read, and then what the picture is. */
+/* An Ogg picture is a base64 FLAC picture block in a comment spanning Ogg pages.
+ * The tag's offset is rough: read a little earlier, strip page headers, decode from
+ * whichever nearby letter gives a JPEG or PNG. *n: bytes read in, picture size out. */
 static int stb_b64(int c)
 {
     return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 :
@@ -255,17 +278,23 @@ static bool stb_ogg_picture(unsigned char *b, long *n)
     return false;
 }
 
-static bool stb_start(int album, const char *path, long off, long size, bool ogg_b64)
+/* *later: it failed for now (memory, a busy decoder, the card), not for good:
+ * not noted as "no cover", so a later start tries again */
+static bool stb_start(int album, const char *path, long off, long size, bool ogg_b64, bool *later)
 {
+    *later = false;
     if (ogg_b64)
     {
         long back = off < STB_OGG_BACK ? off : STB_OGG_BACK;   /* a little before, for the start's slack */
         off -= back;
         size += back;
     }
-    if (sj_state() || size <= 0 || size > STB_FILE_MAX) return false;
+    if (size > STB_FILE_MAX) sl_log("art: the cover in %s is %ld KiB, over the %d MB a cover may be: not used",
+                                    path, size / 1024, STB_FILE_MAX >> 20);
+    if (size <= 0 || size > STB_FILE_MAX) return false;
+    if (sj_state()) { *later = true; return false; }
     unsigned char *in = malloc((size_t)size);
-    if (!in) return false;
+    if (!in) { *later = true; return false; }
     int fd = open(path, O_RDONLY);
     bool ok = fd >= 0 && lseek(fd, off, SEEK_SET) == off;
     /* a read blocks every Rockbox thread on the R1: 64 KiB at a time */
@@ -276,22 +305,37 @@ static bool stb_start(int album, const char *path, long off, long size, bool ogg
         else got += r;
     }
     if (fd >= 0) close(fd);
+    if (!ok) { free(in); *later = true; return false; }   /* the card, not the picture */
     if (ok && ogg_b64) ok = stb_ogg_picture(in, &size);
     int w, h, comp;
+    bool dc = false;
     if (ok) ok = stbi_info_from_memory(in, (int)size, &w, &h, &comp) && w > 0 && h > 0;
     if (ok)
     {
         long need_kb = (long)((uint64_t)w * h * 9 / 1024) + size / 1024;
         long avail = art_mem_available_kb();
-        ok = avail < 0 ? (uint64_t)w * h <= 4000000u : need_kb + STB_HEADROOM_KB <= avail;
-        if (!ok) sl_log("art: %dx%d cover for album %d needs %ld KiB, %ld KiB free: skipped",
+        bool fits = avail < 0 ? (uint64_t)w * h <= 4000000u : need_kb + STB_HEADROOM_KB <= avail;
+        /* A progressive JPEG whose eighth still fills the thumbnail, or one too big for the
+         * memory: from its DC scans in a few hundred KiB (a full decode is 9 bytes a pixel) */
+        if (jdc_progressive(in, size) && (!fits || ((w < h ? w : h) + 7) / 8 >= SL_ART_GRID))
+        {
+            long dc_kb = (long)((uint64_t)((w + 7) / 8) * ((h + 7) / 8) * 9 / 1024) + size / 1024;
+            dc = avail < 0 || dc_kb + STB_HEADROOM_KB <= avail;
+            if (dc && !fits) sl_log("art: %dx%d progressive cover for album %d: %ld KiB free, made at an eighth",
+                                    w, h, album, avail);
+            fits = fits || dc;
+        }
+        ok = fits;
+        if (!ok) sl_log("art: %dx%d cover for album %d needs %ld KiB, %ld KiB free: skipped for now",
                         w, h, album, need_kb, avail);
+        if (!ok) *later = true;
     }
     if (!ok) { free(in); return false; }
     sj.album = album;
     sj.epoch = art_epoch;
     sj.in = in;
     sj.in_len = (int)size;
+    sj.dc = dc;
     sj.px = NULL;
     strlcpy(sj.source, path, sizeof sj.source);
     sj_set(1);
@@ -299,13 +343,14 @@ static bool stb_start(int album, const char *path, long off, long size, bool ogg
     {
         sj_set(0);
         free(sj.in); sj.in = NULL;
+        *later = true;
         return false;
     }
     sl_log("art: decoding a %dx%d cover for album %d in the background", w, h, album);
     return true;
 }
 
-/* ------------------------------------------- a podcast's picture */
+/* a podcast's picture */
 /* The podcast worker (sloppy_podjob.inc) fetches a show's picture into
  * memory and makes its squares itself; the decode is this one's, under
  * the covers' rule for memory. Called on that worker's thread. */
@@ -317,7 +362,16 @@ unsigned char *sl_art_rgb_load(const unsigned char *bytes, int len, int *w, int 
     big_wait(BIG_FETCHED);                                  /* held until sl_art_rgb_free */
     long need_kb = (long)((uint64_t)*w * *h * 9 / 1024);   /* the covers' rule: a progressive JPEG's coefficients too */
     long avail = art_mem_available_kb();
-    if (avail < 0 ? (uint64_t)*w * *h > 4000000u : need_kb + STB_HEADROOM_KB > avail)
+    bool fits = avail < 0 ? (uint64_t)*w * *h <= 4000000u : need_kb + STB_HEADROOM_KB <= avail;
+    if (!fits && jdc_progressive(bytes, len) && (*w + 7) / 8 >= 120)
+    {
+        /* a show's big progressive picture (The Daily's is 3000 px): its eighth, as a cover's */
+        int pw = *w, ph = *h;
+        unsigned char *small = jdc_decode(bytes, len, w, h);
+        if (small) { sl_log("podcasts: a %dx%d picture, %ld KiB free: made at an eighth", pw, ph, avail); return small; }
+        *w = pw; *h = ph;
+    }
+    if (!fits)
     {
         big_free();
         sl_log("podcasts: a %dx%d picture needs %ld KiB, %ld KiB free: not opened", *w, *h, need_kb, avail);
@@ -329,12 +383,10 @@ unsigned char *sl_art_rgb_load(const unsigned char *bytes, int len, int *w, int 
 }
 void sl_art_rgb_free(unsigned char *rgb) { if (rgb) { stbi_image_free(rgb); big_free(); } }
 
-/* ------------------------------------------- a picture, for the Files viewer */
-/* The viewer reads the file on the UI thread, a slice a frame; the decode
- * and the fit run here, on a thread of their own at the same low priority
- * as the covers', and only when the kernel says there is memory for a
- * full-size decode. One picture at a time; a picture the viewer left
- * before it was done is freed when the thread ends. */
+/* a picture, for the Files viewer */
+/* The viewer reads the file on the UI thread a slice a frame; decode and fit run on
+ * a low-priority thread of their own, only when there is memory for a full decode.
+ * One picture at a time; one the viewer left early is freed when the thread ends. */
 static struct pic_job {
     int state;                       /* 0 idle, 1 decoding, 2 done */
     bool ok, abandoned;
@@ -418,7 +470,7 @@ int sl_pic_poll(uint16_t **px, int *w, int *h, int *iw, int *ih)
     return 1;
 }
 
-/* ---------------------------------------- a picture made a wallpaper */
+/* a picture made a wallpaper */
 /* on its own thread, so the plain POSIX calls on the card's real path,
  * not Rockbox's file layer */
 #include <fcntl.h>
@@ -448,12 +500,9 @@ static bool wall_real(char *out, size_t n, const char *rb)
     const char *root = sl_net_card_root();
     return root && snprintf(out, n, "%s%s", root, rb) < (int)n;
 }
-/* a picture on the card (its real path, at most max bytes) read whole and
- * decoded to RGB888, only when the covers' rule says there is memory for
- * it, with extra_kb more the caller will hold beside it; NULL when it
- * can't be, said in the log under what, and *refused then: 0 never (no
- * picture, too big a file or too many pixels), more the KiB it needs
- * (memory), -1 a read that failed */
+/* A card picture (real path, at most max bytes) read whole and decoded to RGB888 if
+ * the covers' memory rule allows it plus extra_kb; NULL otherwise, with *refused:
+ * 0 never (no picture, too big), >0 the KiB it needs, -1 a failed read. */
 static unsigned char *pic_load(const char *real, long max, long extra_kb, const char *what, int *w, int *h, long *refused)
 {
     struct stat st;
@@ -622,6 +671,7 @@ static int wall_start(const char *path, const char *out, int tw, int th, bool fi
 }
 int sl_wall_start(const char *path, const char *out, int tw, int th) { return wall_start(path, out, tw, th, false); }
 int sl_bootlogo_start(const char *path, const char *out, int tw, int th) { return wall_start(path, out, tw, th, true); }
+bool sl_wall_idle(void) { return wj_state() == 0; }
 int sl_wall_poll(void)
 {
     if (wj_state() != 2) return wj_state() == 1 ? 0 : -1;
@@ -630,16 +680,11 @@ int sl_wall_poll(void)
     return wj.ok ? 1 : -1;
 }
 
-/* ------------------------------------------------- an artist's photo */
-/* Found, decoded and cut on a thread of its own at the covers' priority,
- * with the card read by its real path as the wallpaper's is, then kept in
- * /.rockbox/sloppy/artists (about 90 KB), so the next visit reads that
- * instead of decoding a photo. What the kept one was made from (the
- * photo's path, size and time) is written with it: another photo, or a
- * changed one, makes it again; none deletes it. A photo that could not be
- * made leaves just that head, marked, and what it needs: it is not read
- * again until it changes or, short of memory then, there is enough. */
-#define ARTIST_DIR ROCKBOX_DIR "/sloppy/artists"
+/* an artist's photo */
+/* Decoded on its own thread, kept in /.rockbox/gabagool/artists (~90 KB) under the
+ * photo's path, size and time, remade when those change. A failed one keeps a marked
+ * head and is retried only when the photo changes or the memory it needed is free. */
+#define ARTIST_DIR ROCKBOX_DIR "/gabagool/artists"
 static const char *const artist_names[] = { "artist.jpg", "artist.jpeg", "artist.png",
                                             "folder.jpg", "folder.png", "cover.jpg", "cover.png" };
 #define ARTIST_ANY 3                     /* the first three count in any folder; the rest in the artist's own */
@@ -849,7 +894,7 @@ void sl_artist_photo_drop(uint32_t key)
 #pragma pop_macro("rename")
 #pragma pop_macro("fsync")
 
-#define THUMB_DIR ROCKBOX_DIR "/sloppy/thumbs"
+#define THUMB_DIR ROCKBOX_DIR "/gabagool/thumbs"
 #define THUMB_GENERATION THUMB_DIR "/generation"
 /* the generation whose older files are all gone: without it every boot
  * checked all albums and read the whole folder again, for nothing */
@@ -858,11 +903,8 @@ static uint32_t thumb_generation;
 static bool thumb_prev_sharded;      /* the generation before is in folders too */
 static bool thumb_prune_pending;
 
-/* A cover is kept while the image it came from is the same file, the same
- * size and the same time: a song with the art in it, or a picture in the
- * album's folder. Nothing else counts. Version 1 also held the album's
- * songs and the folder's time, so a song added to an album, or a computer
- * that left a .DS_Store in its folder, made the cover again. */
+/* A cover is kept while its source image (the song with the art, or the folder's
+ * picture) has the same path, size and time; nothing else counts. */
 #define ART_STAMP_MAGIC 0x53524132u  /* SRA2 */
 struct art_stamp {
     uint32_t magic;
@@ -890,12 +932,9 @@ static uint64_t album_tracks_stamp(int album)
     }
     return h;
 }
-/* stat() of a library path, through Rockbox's open(). The C library's
- * stat() takes the path as it is, and on the R1 the card is under
- * PIVOT_ROOT ("/Music/a.flac" is /data/mnt/sd_0/Music/a.flac), so it never
- * found a song: every cover was stamped as having no source, and every
- * library update threw all 1700 away and made them again (17 minutes).
- * Rockbox's open() adds the prefix, as the simulator's adds its own. */
+/* stat() of a library path through Rockbox's open(): libc stat() takes the path as
+ * is, but on the R1 the card sits under PIVOT_ROOT, so it never finds a song and
+ * every library update would remake every cover. Rockbox's open() adds the prefix. */
 static int card_stat(const char *path, struct stat *st)
 {
     int fd = open(path, O_RDONLY);
@@ -1013,7 +1052,7 @@ static bool prune_thumbs(void)
     return true;
 }
 
-/* ------------------------------------------------ LVGL file driver 'R' */
+/* LVGL file driver 'R' */
 static void *fs_open(lv_fs_drv_t *d, const char *path, lv_fs_mode_t mode)
 {
     (void)d;
@@ -1058,7 +1097,7 @@ void sl_art_init(void)
     drv.tell_cb = fs_tell;
     lv_fs_drv_register(&drv);
     art_thread_start();
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     mkdir(THUMB_DIR);
     int fd = open(THUMB_GENERATION, O_RDONLY);
     if (fd >= 0)
@@ -1075,12 +1114,9 @@ void sl_art_init(void)
         close(fd);
     }
     thumb_prune_pending = thumb_generation != 0 && pruned != thumb_generation;
-    /* Each generation used to be flat in the thumbnail folder. With a big
-     * library that folder grew past 4000 files, and on the R1's exFAT the
-     * first lookup of a name after a boot scans the whole folder: 36 ms a
-     * cover, 1.4 s to draw the tiles. A generation now has a folder of its
-     * own in 16 parts; a flat one moves into a new generation (its files
-     * are kept, not made again: see promote_thumb). */
+    /* Each generation gets its own folder in 16 parts: on the R1's exFAT the first
+     * lookup after boot scans the whole folder, 36 ms a cover past 4000 files. A flat
+     * one moves into a new generation (files kept: see promote_thumb). */
     char dir[48], prev[48];
     snprintf(dir, sizeof dir, THUMB_DIR "/g%08x", thumb_generation);
     snprintf(prev, sizeof prev, THUMB_DIR "/g%08x", thumb_generation - 1);
@@ -1130,7 +1166,7 @@ void sl_art_release(void)
     while (prune_depth >= 0) closedir(prune_dir[prune_depth--]);
 }
 
-/* ------------------------------------------------------------- paths */
+/* paths */
 static unsigned album_key(int album)
 {
     const struct sl_album *al = &sl_lib.albums[album];
@@ -1173,10 +1209,9 @@ static void thumb_mkdirs(int album)
     thumb_mkdirs_key(thumb_generation, album_key(album));
 }
 
-/* A library update starts a new generation, and an album whose art source
- * is unchanged moves its files into it (a rename, no decode). Each file
- * carries the stamp of its source. One with no stamp, or an older kind,
- * is made again once; the prune removes what nobody moved (gone albums). */
+/* A library update starts a new generation; an album with an unchanged art source
+ * moves its files in (a rename, no decode). Unstamped or older-kind files are made
+ * again once; the prune removes what nobody moved. */
 static bool promote_thumb(int album, int size, const char *current)
 {
     /* once pruned there is no older generation: looking costs a lookup */
@@ -1201,10 +1236,8 @@ static bool promote_thumb(int album, int size, const char *current)
     if (!valid) remove(old);
     return false;
 }
-/* The Zune grid's small covers come from the album's 219 px thumbnail: a
- * downscale, no second decode of the art, and only for albums someone has
- * looked at in that grid. The big one's stamp goes with it, so a library
- * refresh treats both alike. */
+/* The Zune grid's small covers are downscaled from the 219 px thumbnail (no second
+ * decode), only for albums seen in that grid. They carry the big one's stamp. */
 static void scale565(const uint16_t *src, int sw, int sh, uint16_t *dst, int dw, int dh);
 static bool derive_small(int album, const char *path)
 {
@@ -1259,19 +1292,13 @@ const char *sl_art_src(int album, int size)
     snprintf(s, 80, "R:%s", path);
     return s;
 }
-/* ------------------------------------------------------ making thumbs */
+/* making thumbs */
 /* the first cover Rockbox could not decode, for stb_image to try */
 static struct { bool have, ogg_b64; char path[MAX_PATH]; long off, size; } stb_cand;
 
-/* Rockbox threads on the R1 take turns on one OS thread (sigaltstack
- * threads): a switch happens only at a yield or a wait. The decoders yield
- * every row, and when the UI loop made a cover itself, every 17th yield
- * gave the background threads a turn they kept until they yielded. With
- * the tag database scanning 27k songs after USB mode, one cover held the
- * UI loop 88 s (R1 log 2026-10-23). Covers are made on a thread of their
- * own below the UI: the loop hands over one album and later collects it,
- * and the decoders' yields go back to the UI. What the thread needs of the
- * album is copied here: the library can be reloaded meanwhile. */
+/* Rockbox threads on the R1 share one OS thread and switch only at a yield or wait,
+ * so covers are made on a thread of their own below the UI, never on its loop. What
+ * the thread needs of the album is copied here: the library can reload meanwhile. */
 #define JOB_TRIES 4
 enum { AJ_IDLE, AJ_QUEUED, AJ_RUNNING, AJ_STB, AJ_DONE };
 static struct art_job {
@@ -1280,6 +1307,7 @@ static struct art_job {
     int album;
     bool ok, again;                  /* again: not tried after all, pick it later */
     bool missed;                     /* no art last time, and nothing changed: not tried */
+    bool later;                      /* not now (memory, a busy decoder, the card): next start, no .miss */
     unsigned key;
     uint32_t generation;
     uint64_t tracks;                 /* album_tracks_stamp */
@@ -1296,10 +1324,8 @@ static bool decode_art(struct art_job *j, struct bitmap *bm, int size, unsigned 
     static char artpath[MAX_PATH];
     if (j->tries <= 0) return false;
     const int format = FORMAT_NATIVE | FORMAT_RESIZE | FORMAT_KEEP_ASPECT;
-    /* An album's first track often has no APIC even when later tracks do.
-     * Try a few tracks, not all: each costs an open and a tag parse, and a
-     * 30-track album with no art stalled the UI. Folder art is searched
-     * once. */
+    /* An album's first track often lacks an APIC when later ones have it: try a few
+     * tracks, not all (each is an open and a tag parse). Folder art is searched once. */
     bool searched = false;
     for (int song = 0; song < j->tries; ++song, art_pause())
     {
@@ -1469,16 +1495,12 @@ static bool write_thumb(int size, const uint16_t *px, int w, int h)
     return ok;
 }
 
-/* An album whose art could not be decoded. Without a record, every boot
- * opened and parsed up to four of its songs and searched its folder again:
- * on a big card, hundreds of reads for nothing. The record holds a
- * fingerprint of everything that could bring art: the album's songs, the
- * files tried (size and time, so newly embedded art counts) and their
- * folders (a cover.jpg dropped in). Any change and the album is tried
- * again, so replacing music or covers never leaves art missing. */
+/* An album whose art could not be decoded is recorded with a fingerprint of all that
+ * could bring art (its songs, the files tried with size and time, their folders), so
+ * boots skip it and any change makes it try again. */
 /* Bumped whenever the decoders learn something (2: m4a covers that are
  * not JFIF), so albums noted under an older one are tried once more. */
-#define ART_MISS_MAGIC 0x534d4932u  /* SMI2 */
+#define ART_MISS_MAGIC 0x534d4934u  /* SMI4 */
 struct art_miss { uint32_t magic; uint64_t print; };
 static void miss_path(char *buf, int n, unsigned key)
 {
@@ -1562,9 +1584,9 @@ static void make_album(void)
     else if (!decoded)
     {
         if (stb_cand.have && !big_claim(BIG_COVER)) aj.again = true;   /* an artist's photo first */
-        else if (stb_cand.have && stb_start(aj.album, stb_cand.path, stb_cand.off, stb_cand.size, stb_cand.ogg_b64))
+        else if (stb_cand.have && stb_start(aj.album, stb_cand.path, stb_cand.off, stb_cand.size, stb_cand.ogg_b64, &aj.later))
         { aj.state = AJ_STB; return; }
-        else { if (stb_cand.have) big_free(); miss_note(); }
+        else { if (stb_cand.have) big_free(); if (!aj.later) miss_note(); }
     }
     else aj.ok = px && write_all_thumbs(px, w, h);
     free(px);
@@ -1585,17 +1607,17 @@ static void stb_finish(void)
             stamp_source(&aj.stamp, sj.source);
             aj.ok = write_all_thumbs(sj.px, sj.out_w, sj.out_h);
         }
-        if (!aj.ok) miss_note();
+        if (!sj.ok) miss_note();             /* stb could not read it */
+        else if (!aj.ok) aj.later = true;    /* read, but the squares were not saved: the card */
     }
     free(sj.px); sj.px = NULL;
     sj_set(0);
     aj.state = AJ_DONE;
 }
 
-/* The album page's Big cover: one album's art bigger than any thumbnail,
- * decoded on this thread when the page asks, held until the page takes it
- * (or leaves). Only Rockbox's decoders: a cover only stb_image reads stays
- * the thumbnail, scaled up. */
+/* The album page's Big cover: decoded on this thread when the page asks, held until
+ * the page takes it or leaves. Rockbox decoders only: an stb-only cover stays the
+ * scaled-up thumbnail. */
 enum { BJ_IDLE, BJ_QUEUED, BJ_RUNNING, BJ_DONE, BJ_FAILED };
 static struct semaphore art_sem;
 static struct art_job bj;
@@ -1677,7 +1699,7 @@ static void art_thread_start(void)
                                   IF_PRIO(, PRIORITY_BACKGROUND) IF_COP(, CPU));
 }
 
-/* ------------------------------------------------ background worker */
+/* background worker */
 static int next_album;
 static int verify_album;
 static bool verify_done;
@@ -1703,10 +1725,9 @@ static void watch_deleted(lv_event_t *e)
         if (watches[i].box == o) { watches[i] = watches[--n_watches]; i--; }
 }
 
-/* A cover at exactly size x size, scaled once into RAM from the nearest
- * thumbnail. Showing a thumbnail with lv_image_set_scale instead makes
- * LVGL transform every pixel again on each redraw, which the live tiles
- * do all the time. The pixels are freed with the image. */
+/* A cover at exactly size x size, scaled once into RAM from the nearest thumbnail:
+ * lv_image_set_scale would re-transform every pixel on each live-tile redraw.
+ * The pixels are freed with the image. */
 static void scaled_deleted(lv_event_t *e)
 {
     lv_image_dsc_t *dsc = lv_event_get_user_data(e);
@@ -1753,16 +1774,9 @@ bool sl_art_apply_scaled(lv_obj_t *boxo, int album, int size)
 }
 
 /* ---- scaled covers made beside the UI (the home's live tiles) ----
- * A live tile takes a new cover at each peek and a mosaic at each swap.
- * Read from the card and scaled on the UI loop, that held it 60-240 ms
- * every two seconds on an idle home (test R1 logs, Nov 12-13): the read is
- * a system call, and Rockbox's own threads take turns with the UI on one
- * OS thread, so one of them would hold the loop as long. Here the loop finds
- * the file (sl_art_src may make a missing size), and a pthread of its own
- * reads it with the plain POSIX calls on the card's real path, as the
- * wallpaper maker does, and scales it; the loop puts the finished picture
- * in its box (sc_poll) or drops it when the box has gone. USB mode waits
- * for any read under way (sl_art_release). */
+ * A card read on the UI loop holds it 60-240 ms, so a pthread reads the thumbnail by
+ * its real path with POSIX calls and scales it; sc_poll puts it in its box or drops
+ * it. USB mode waits for any read under way (sl_art_release). */
 #pragma push_macro("open")
 #pragma push_macro("read")
 #pragma push_macro("close")
@@ -1906,10 +1920,8 @@ static void sc_settle(void)
     for (int waited = 0; __atomic_load_n(&sc_working, __ATOMIC_ACQUIRE) > 0 && waited < 3000; waited += 2) usleep(2000);
 }
 
-/* The colour a cover reads as, from its smallest thumbnail: the hue the
- * most colourful pixels share (a histogram weighted by how coloured each
- * is, so a red sleeve on a white border reads red), and how coloured that
- * is overall, so a grey sleeve gets a grey wash. */
+/* A cover's colour from its smallest thumbnail: the hue the most colourful pixels
+ * share (histogram weighted by chroma), and how coloured it is overall. */
 bool sl_art_hue(int album, int *hue, int *sat)
 {
     const char *path = sl_art_src(album, SL_ART_ROW);
@@ -1964,11 +1976,9 @@ void sl_art_apply(lv_obj_t *boxo, int album, int size)
     lv_obj_add_event_cb(boxo, watch_deleted, LV_EVENT_DELETE, NULL);
 }
 
-/* A step's share of the UI loop. Card lookups cost 4 ms or more each on
- * the R1, so a count of albums is no limit: 24 of them, after a verify
- * pass, held the loop 404 ms. One share for the whole step (pick, check,
- * prune), and past it only the unit under way: 16 ms and one cover moved
- * (six lookups) stays near 30 ms on a 2 ms card. */
+/* A step's share of the UI loop. Card lookups cost 4 ms or more on the R1, so a count
+ * of albums is no limit: one time share for the whole step, and past it only the
+ * unit under way (16 ms and one cover moved stays near 30 ms on a 2 ms card). */
 static struct timespec art_t0;
 static bool art_over(void)
 {
@@ -1977,16 +1987,12 @@ static bool art_over(void)
     return (t.tv_sec - art_t0.tv_sec) * 1000L + (t.tv_nsec - art_t0.tv_nsec) / 1000000L >= 16;
 }
 
-/* Albums on screen first: anything being watched goes before the rest.
- * 1: a size is missing, make it (whether the album has art at all is the
- * cover thread's to check: miss_known). -1: the step's time ran out
- * between sizes (after a library update each one is moved). */
+/* Albums on screen first. 1: a size is missing (whether it has art at all is the
+ * cover thread's check: miss_known). -1: the step's time ran out between sizes. */
 unsigned sl_art_made;
-/* A lookup slower than the step's share (a test R1: 100-485 ms each, the
- * card busy and memory short) ran the time out after the first size, every
- * step, and the same album was begun again and again, never got past. The
- * sizes found are kept: the next step goes on from the one it stopped at.
- * whole: every size whatever the time (Cover Flow's first neighbour). */
+/* A lookup slower than the step's share would restart the same album every step:
+ * the sizes found are kept and the next step resumes there. whole: every size
+ * whatever the time (Cover Flow's first neighbour). */
 static bool art_whole;
 static int needs_album = -1;
 static unsigned needs_size;
@@ -2021,17 +2027,9 @@ void sl_art_prefer(int album)
     n_prefer++;
 }
 
-/* The walk's card lookups, on a thread of their own. Each album's check is
- * up to three lookups on the card; on a test R1 they held the UI loop
- * 100-485 ms a step "in covers", and a whole walk that finds nothing to
- * make is thousands of them. Rockbox's threads take turns on one OS thread,
- * so the cover thread would only move the wait: this is a pthread, with
- * plain POSIX on the card's real path, no LVGL and no library. The UI
- * hands it a batch (the watched albums, then the walk's next), each as the
- * key its thumbnails are named by, and later collects the first one with a
- * size missing; that album alone goes through needs_art() as before (a
- * cover moved from the last generation, the small one made from the big).
- * A library reloaded meanwhile (another epoch or generation) gets nothing. */
+/* The walk's card lookups run on a pthread (plain POSIX on the real path, no LVGL or
+ * library): on the UI loop they held it 100-485 ms a step. It collects the first album
+ * of a batch with a size missing for needs_art(); a reloaded library gets nothing. */
 #define FIND_BATCH 64
 static struct find_job {
     int state;                       /* 0 idle, 1 looking, 2 done */
@@ -2198,10 +2196,8 @@ static int find_pick(void)
 
 static int pick_album(void)
 {
-    /* the step's time, as the walk below: on a full card under memory
-     * pressure these lookups held the loop 1.3 s (the R1 log, 2026-10-13).
-     * The first of Cover Flow's is looked at whatever the time, and whole:
-     * never shown as a placeholder. */
+    /* the step's time, as the walk below; the first of Cover Flow's is looked at
+     * whatever the time, and whole: never shown as a placeholder */
     for (bool first = true; n_prefer; first = false)
     {
         if (!first && art_over()) return -2;
@@ -2249,7 +2245,7 @@ static void job_fill(int a)
     strlcpy(aj.title, al->title ? al->title : "", sizeof aj.title);
     for (int i = 0; i < aj.tries; i++)
         sl_track_path(al->tracks[i], aj.track[i], sizeof aj.track[i]);
-    aj.ok = aj.again = aj.missed = false;
+    aj.ok = aj.again = aj.missed = aj.later = false;
 }
 
 /* A made album onto the screen. False while one is still being made. */
@@ -2263,7 +2259,7 @@ static bool art_collect(void)
     int a = aj.album;
     if (aj.epoch != art_epoch || a < 0 || a >= attempted_count) return true;
     if (aj.again) { attempted[a] = 0; return true; }
-    if (aj.missed) { attempted[a] = 2; return true; }
+    if (aj.missed || aj.later) { attempted[a] = 2; return true; }   /* later: this start leaves it */
     attempted[a] = 1;
     art_made(a, aj.ok);
     return true;
@@ -2330,9 +2326,8 @@ static bool art_pick(int *album, const char **phase)
 static int verify_size;
 static bool art_step(int *album, const char **phase)
 {
-    /* A made album onto the screen, and its line in the log. At 123a36bb27
-     * that line's fsync, on a card busy with the covers just written, held
-     * the loop 2-3 s, logged as the pick (R1, 2026-10-23): named apart. */
+    /* A made album onto the screen, and its log line: that line's fsync on a busy
+     * card can hold the loop 2-3 s, so it is timed apart from the pick. */
     *phase = "collect";
     SL_AT("art collect");
     if (aj.state == AJ_DONE) *album = aj.album;

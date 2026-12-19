@@ -721,7 +721,7 @@ static void refr_area_part(lv_layer_t * layer)
     lv_obj_t * top_act_scr = NULL;
     lv_obj_t * top_prev_scr = NULL;
 
-    /*SloppyOS: an opaque object on the top layer (the control centre, the lock
+    /*GabagoolOS: an opaque object on the top layer (the control centre, the lock
      *screen) hides the screens under it. Draw from it instead of repainting the
      *whole page below on every frame of a pull. The system layer the same (the
      *power off slider, over everything).*/

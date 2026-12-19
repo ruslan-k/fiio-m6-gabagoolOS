@@ -887,7 +887,7 @@ static int audiobuf_handle;
 static size_t filebuflen;
 #if defined(HIBY_R1) && !defined(SIMULATOR)
 #define AUDIO_R1_FILL_MAX (4*1024*1024)
-/* where the songs go, for SloppyOS's count of pages still to come */
+/* where the songs go, for GabagoolOS's count of pages still to come */
 unsigned char *audio_fill_start;
 size_t audio_fill_len;
 #endif
@@ -1600,6 +1600,38 @@ static void audio_wait_fade_complete(void)
     }
 }
 
+#ifdef HAVE_SLOPPY_UI
+/* GabagoolOS: a stop that a new list's play follows at once
+   (audio_stop_for_play) does not wait for the old song's fade: the third of
+   a second it takes held the caller before the new song was even asked for.
+   The old song fades on by itself, as a pause's fade does, while the caller
+   goes on to open its page; the play that follows answers its caller and
+   then sees the fade out here, before anything of the new song reaches the
+   output. Anything but that play ends it too (audio_thread). */
+static bool stop_trail_ask;     /* audio_stop_for_play: this stop may leave its fade running */
+static bool stop_trails;        /* stopped, with the old song still fading out */
+static volatile bool trail_in_play; /* the play after it has answered and is seeing the fade out */
+
+bool audio_stop_trails(void)
+{
+    return stop_trails;
+}
+
+void audio_trail_end(void)
+{
+    if (!stop_trails)
+        return;
+
+    stop_trails = false;
+    audio_wait_fade_complete();
+    pcmbuf_play_stop();
+}
+#else
+#define stop_trail_ask false
+#define stop_trails    false
+#define audio_trail_end() do { } while (0)
+#endif /* HAVE_SLOPPY_UI */
+
 /* End the ff/rw mode */
 static void audio_ff_rewind_end(void)
 {
@@ -2018,12 +2050,115 @@ void set_albumart_mode(int setting)
     albumart_mode = setting;
 }
 
+/* GabagoolOS: a song about to sound gets its picture after its sound.
+ * Making a cover (a second or more for a big one on an R1) came before the
+ * song's audio was even opened, so a song tapped in a list stayed silent
+ * all that time (GitHub #1: 2.8 s, 1.8 of it here), and the next song's
+ * cover was then made while the first notes were being decoded. While
+ * nothing sounds, a picture only takes its room on the buffer, in its
+ * usual place ahead of the audio (buf_bitmap_reserve), and is made into
+ * it once the audio is open and the codec started (audio_albumart_later),
+ * by the same steps and from the same sources. Until then
+ * playback_current_aa_hid() does not give the handle out. With music
+ * sounding, as when the next song is buffered behind the one playing,
+ * nothing changes. */
+#define AA_LATER_MAX 4
+static struct aa_later
+{
+    int hid;                /* its room; 0: unused */
+    int slot;
+    long since;
+    int gave_way;           /* times its making was given up for a key */
+} aa_later[AA_LATER_MAX];
+static bool aa_reserving;   /* audio_load_albumart: take room only */
+static int aa_into;         /* audio_load_albumart: make the picture into this handle */
+static bool aa_into_made;
+static bool aa_gave_way;    /* audio_albumart_later: the picture was given up for a key */
+
+/* Someone waits on this thread: a stop, a pause, a skip, a seek, a new
+   list. A picture being made gives up (img_set_hurry) and is made again
+   after; a key held behind a cover froze the screen for a second or two. */
+static bool aa_hurry(void)
+{
+    /* not Q_AUDIO_FLUSH between them: a changed list is posted, and nobody waits on it */
+    static const long control[][2] =
+    {
+        { Q_AUDIO_PLAY, Q_AUDIO_FF_REWIND },
+        { Q_AUDIO_DIR_SKIP, Q_AUDIO_DIR_SKIP },
+    };
+
+    if (!queue_peek_ex(&audio_queue, NULL, ARRAYLEN(control) - 1, control))
+        return false;
+
+    aa_gave_way = true;
+    return true;
+}
+
+static bool audio_sounding(void)
+{
+    return mixer_channel_status(PCM_MIXER_CHAN_PLAYBACK) == CHANNEL_PLAYING &&
+           !pcmbuf_is_lowdata();
+}
+
+static bool aa_is_later(int hid)
+{
+    if (hid > 0)
+    {
+        for (int k = 0; k < AA_LATER_MAX; k++)
+        {
+            if (aa_later[k].hid == hid)
+                return true;
+        }
+    }
+
+    return false;
+}
+
+/* bufopen() for a picture, or one of its two halves */
+static int aa_bufopen(const char *path, struct bufopen_bitmap_data *user_data, int i)
+{
+    if (aa_into)
+    {
+        /* given up for a key: no other source is tried in its place */
+        if (aa_gave_way || !buf_bitmap_load(aa_into, path, user_data))
+            return ERR_FILE_ERROR;
+
+        aa_into_made = true;
+        return aa_into;
+    }
+
+    struct aa_later *l = NULL;
+    for (int k = 0; aa_reserving && k < AA_LATER_MAX; k++)
+    {
+        if (aa_later[k].hid && !buf_is_handle(aa_later[k].hid))
+            aa_later[k].hid = 0;        /* its song went before it sounded */
+
+        if (!aa_later[k].hid && !l)
+            l = &aa_later[k];
+    }
+
+    if (!l)
+        return bufopen(path, 0, TYPE_BITMAP, user_data);
+
+    int hid = buf_bitmap_reserve(user_data->dim);
+    if (hid > 0)
+    {
+        l->hid = hid;
+        l->slot = i;
+        l->since = current_tick;
+        l->gave_way = 0;
+    }
+
+    return hid;
+}
+
 static int load_album_art_from_path(char *path, struct bufopen_bitmap_data *user_data, bool is_current_track, int i)
 {
     user_data->embedded_albumart = NULL;
 
     bool same_path = strcmp(last_folder_aa_path, path) == 0;
-    if (same_path && last_folder_aa_hid[i] != 0)
+    if (same_path && last_folder_aa_hid[i] != 0 &&
+        (!aa_into || last_folder_aa_hid[i] != aa_into))
         return last_folder_aa_hid[i];
 
     // To simplify caching logic a bit we keep track only for first AA path
@@ -2034,7 +2169,7 @@ static int load_album_art_from_path(char *path, struct bufopen_bitmap_data *user
         clear_last_folder_album_art();
         strcpy(last_folder_aa_path, path);
     }
-    int hid = bufopen(path, 0, TYPE_BITMAP, user_data);
+    int hid = aa_bufopen(path, user_data, i);
     if (hid != ERR_BUFFER_FULL && (same_path || is_cacheable))
         last_folder_aa_hid[i] = hid;
     return hid;
@@ -2054,8 +2189,9 @@ static int audio_load_albumart(struct track_info *infop,
 
         /* albumart_slots may change during a yield of bufopen,
          * but that's no problem */
-        if (*aa_hid >= 0 || *aa_hid == ERR_UNSUPPORTED_TYPE ||
-            !albumart_slots[i].used)
+        if (aa_into ? *aa_hid != aa_into :
+            (*aa_hid >= 0 || *aa_hid == ERR_UNSUPPORTED_TYPE ||
+             !albumart_slots[i].used))
             continue;
 
         memset(&user_data, 0, sizeof(user_data));
@@ -2102,7 +2238,7 @@ static int audio_load_albumart(struct track_info *infop,
             hid = track_id3->albumart.size > MAX_AA_SIZE
                       // Skip loading album art to avoid large delay
                       ? ERR_BITMAP_TOO_LARGE
-                      : bufopen(track_id3->path, 0, TYPE_BITMAP, &user_data);
+                      : aa_bufopen(track_id3->path, &user_data, i);
         }
 
         if (global_settings.album_art != AA_OFF && !prefer_image_file &&
@@ -2152,6 +2288,118 @@ static int audio_load_albumart(struct track_info *infop,
     }
 
     return true;
+}
+
+#ifdef HAVE_SLOPPY_UI
+void sl_audio_cover(unsigned ms, bool made);   /* apps/sloppy/sloppy_report.inc: said in the log */
+#endif
+
+/* The pictures put off above, one a call, the oldest first, as soon as
+ * nothing else is asked of this thread: by then the song's audio is open
+ * and its codec started. The decoder yields a few thousand times a cover
+ * and the handle list is free, so the codec and the buffering thread take
+ * their turns all through it and the first notes do not wait. */
+static void audio_albumart_later(void)
+{
+    struct aa_later *l = NULL;
+
+    for (int k = 0; k < AA_LATER_MAX; k++)
+    {
+        if (!aa_later[k].hid)
+            continue;
+
+        if (!buf_is_handle(aa_later[k].hid))
+            aa_later[k].hid = 0;        /* its song went before it sounded */
+        else if (!l || TIME_BEFORE(aa_later[k].since, l->since))
+            l = &aa_later[k];
+    }
+
+    if (!l || !queue_empty(&audio_queue))
+        return;
+
+    /* its song's first sound first: the picture takes a tick at a time now,
+       and the codec's first half second is what the listener waits for */
+    if (!audio_sounding() && TIME_BEFORE(current_tick, l->since + 5*HZ))
+        return;
+
+    const int hid = l->hid, slot = l->slot;
+    long began = current_tick;
+    /* what a pass that gives way must leave as it found it */
+    char folder_path[sizeof(last_folder_aa_path)];
+    int folder_hid[MAX_MULTIPLE_AA];
+    strcpy(folder_path, last_folder_aa_path);
+    memcpy(folder_hid, last_folder_aa_hid, sizeof(folder_hid));
+    aa_gave_way = false;
+    bool made = false;
+    int instead = ERR_UNSUPPORTED_TYPE;
+    struct track_buf_info *tbip;
+
+    /* The song it belongs to (the first, when a folder's picture is shared) */
+    for (int t = track_list.first_hid; t > 0; t = tbip->link[1])
+    {
+        if (!(tbip = track_buf_info_get(t)))
+            break;
+
+        if (tbip->info.aa_hid[slot] != hid)
+            continue;
+
+        struct track_info info = tbip->info;
+        struct mp3entry *track_id3 = valid_mp3entry(bufgetid3(info.id3_hid));
+
+        if (track_id3)
+        {
+            /* The decoder yields with the handle list free: the tags, read
+               again when a source fails, stay where they are */
+            buf_pin_handle(info.id3_hid, true);
+            aa_into = hid;
+            aa_into_made = false;
+            img_set_hurry(l->gave_way < 3 ? aa_hurry : NULL);   /* three times at most: then it is made whatever waits */
+            audio_load_albumart(&info, track_id3, false);
+            img_set_hurry(NULL);
+            aa_into = 0;
+            made = aa_into_made;
+            buf_pin_handle(info.id3_hid, false);
+
+            if (!made && info.aa_hid[slot] != hid)
+                instead = info.aa_hid[slot];   /* what the sources gave in its place, if anything */
+        }
+
+        break;
+    }
+
+    if (!made && aa_gave_way)
+    {
+        /* given up for a key: its room and its songs stay, and it is made
+           again from the start when nothing waits */
+        strcpy(last_folder_aa_path, folder_path);
+        memcpy(last_folder_aa_hid, folder_hid, sizeof(folder_hid));
+        l->gave_way++;
+        return;
+    }
+
+    if (!made)
+    {
+        /* No picture made into it: its songs are left as a failed
+           bufopen() leaves them, and the room is given back */
+        for (int t = track_list.first_hid; t > 0; t = tbip->link[1])
+        {
+            if (!(tbip = track_buf_info_get(t)))
+                break;
+
+            if (tbip->info.aa_hid[slot] == hid)
+                tbip->info.aa_hid[slot] = instead;
+        }
+
+        if (last_folder_aa_hid[slot] == hid)
+            clear_last_folder_album_art();     /* closes it */
+        else
+            bufclose(hid);
+    }
+
+    l->hid = 0;
+#ifdef HAVE_SLOPPY_UI
+    sl_audio_cover((unsigned)(current_tick - began) * (1000 / HZ), made);
+#endif
 }
 #endif /* HAVE_ALBUMART */
 
@@ -2216,6 +2464,7 @@ static bool audio_buffer_codec(struct track_info *track_infop,
    full at the time. To put any metadata after audio would make those handles
    unmovable.
 */
+extern bool sl_song_froze(const char *path) __attribute__((weak));  /* apps/sloppy/sloppy.c */
 static int audio_load_track(void)
 {
     struct track_info info;
@@ -2279,8 +2528,9 @@ static int audio_load_track(void)
         if (!path)
             break;
 
-        /* Test for broken playlists by probing for the files */
-        if (file_exists(path))
+        /* Test for broken playlists by probing for the files; and a song
+           that froze the player before is passed over like one */
+        if (file_exists(path) && !(sl_song_froze && sl_song_froze(path)))
         {
             fd = open(path, O_RDONLY);
             if (fd >= 0)
@@ -2440,7 +2690,11 @@ static int audio_finish_load_track(struct track_info *infop)
 
 #ifdef HAVE_ALBUMART
     /* Try to load album art for the track */
+    /* every cover: made after this, in a pass a key can cut short
+       (audio_albumart_later), not here with the thread deaf to its queue */
+    aa_reserving = true;
     int retval = audio_load_albumart(infop, track_id3, infop->self_hid == cur_info.self_hid);
+    aa_reserving = false;
     if (retval == ERR_BITMAP_TOO_LARGE)
     {
         /* No space for album art on buffer because the file is larger than the buffer.
@@ -3143,6 +3397,7 @@ static void audio_start_playback(const struct audio_resume_info *resume_info,
     if (usb_audio_get_active())
     {
         queue_reply(&audio_queue, 0);
+        audio_trail_end();
         return;
     }
 #endif
@@ -3225,14 +3480,36 @@ static void audio_start_playback(const struct audio_resume_info *resume_info,
 #ifndef PLATFORM_HAS_VOLUME_CHANGE
         sound_set_volume(global_status.volume);
 #endif
-        pcmbuf_update_frequency();
+        if (!stop_trails)
+        {
+            pcmbuf_update_frequency();
 
-        /* Be sure channel is audible */
-        pcmbuf_fade(false, true);
+            /* Be sure channel is audible */
+            pcmbuf_fade(false, true);
+        }
 
         /* Update our state */
         play_status = PLAY_PLAYING;
     }
+
+#ifdef HAVE_SLOPPY_UI
+    if (stop_trails)
+    {
+        /* The old song is still fading out (audio_stop_for_play): the caller
+           is answered now and goes on, and the rest of the fade passes here.
+           The output is the new song's only after it. */
+        playlist_peek_offset = -1;
+        buf_set_base_handle(-1);
+        trail_in_play = true;
+        queue_reply(&audio_queue, 1);
+
+        audio_trail_end();
+        trail_in_play = false;
+
+        pcmbuf_update_frequency();
+        pcmbuf_fade(false, true);
+    }
+#endif
 
     /* Codec's position should be available as soon as it knows it */
     position_key = pcmbuf_get_position_key();
@@ -3300,18 +3577,36 @@ static void audio_stop_playback(void)
     logf("%s()", __func__);
 
     if (play_status == PLAY_STOPPED)
+    {
+        audio_trail_end();
         return;
+    }
 
     bool do_fade = global_settings.fade_on_stop && filling != STATE_ENDED;
+#ifdef HAVE_SLOPPY_UI
+    /* nothing sounds yet (a song still starting): there is nothing to fade,
+       and its third of a second held every second pick made in a hurry */
+    if (play_status == PLAY_PLAYING &&
+        mixer_channel_status(PCM_MIXER_CHAN_PLAYBACK) != CHANNEL_PLAYING)
+        do_fade = false;
+#endif
+    /* a new list's play is on its way: the fade goes on without us */
+    bool trail = stop_trail_ask && do_fade && play_status == PLAY_PLAYING;
 
     pcmbuf_fade(do_fade, false);
 
     /* Wait for fade-out */
-    audio_wait_fade_complete();
+    if (!trail)
+        audio_wait_fade_complete();
 
     /* Stop the codec and unload it */
     halt_decoding_track(true);
-    pcmbuf_play_stop();
+    if (!trail)
+        pcmbuf_play_stop();
+#ifdef HAVE_SLOPPY_UI
+    else
+        position_key = 0;   /* what still plays of the old song no longer moves a song's time */
+#endif
     codec_unload();
 
     /* Save resume information  - "filling" might have been set to
@@ -3341,6 +3636,10 @@ static void audio_stop_playback(void)
     filling = STATE_IDLE;
     cancel_cpu_boost();
     add_playbacklog(NULL); /* flush playback log */
+#ifdef HAVE_SLOPPY_UI
+    if (trail)
+        stop_trails = true;
+#endif
 #if  defined(HAVE_STORAGE_FLUSH) && defined(HAVE_HOTSWAP)
     storage_flush();
 #endif
@@ -3729,6 +4028,16 @@ static void audio_on_audio_flush(void)
 
 #ifdef HAVE_SLOPPY_UI
 void sl_audio_step(long id, unsigned ms);
+/* the message this thread is handling now (0: none, waiting) and since
+ * when: said in the log when a song's time stands still or the player
+ * stops answering (apps/sloppy/sloppy_report.inc) */
+volatile long sl_audio_in, sl_audio_in_at;
+/* the song the decoder is on, for the watchdog when it holds the player (apps/sloppy/sloppy.c) */
+const char *sl_codec_song(void)
+{
+    struct mp3entry *id3 = id3_get(CODEC_ID3);
+    return id3 && id3->path[0] == '/' ? id3->path : NULL;
+}
 #endif
 
 /* Called by audio thread when playback is started */
@@ -3740,6 +4049,8 @@ void audio_playback_handler(struct queue_event *ev)
         /* each message and how long its handling held this thread: said in
          * the log when a song started late (apps/sloppy/sloppy_report.inc) */
         long sl_step_id = ev->id, sl_step_at = current_tick;
+        sl_audio_in_at = current_tick;
+        sl_audio_in = ev->id;
 #endif
         switch (ev->id)
         {
@@ -3869,6 +4180,12 @@ void audio_playback_handler(struct queue_event *ev)
 
 #ifdef HAVE_SLOPPY_UI
         sl_audio_step(sl_step_id, (unsigned)(current_tick - sl_step_at) * (1000 / HZ));
+        sl_audio_in_at = current_tick;
+        sl_audio_in = 0;
+#endif
+
+#ifdef HAVE_ALBUMART
+        audio_albumart_later();
 #endif
 
         switch (filling)
@@ -4164,6 +4481,17 @@ void audio_play(unsigned long elapsed, unsigned long offset)
 }
 
 /* Stop playback if playing */
+#ifdef HAVE_SLOPPY_UI
+/* Stop for a new list whose play follows at once: the old song's fade is
+   not waited for (stop_trails) */
+void audio_stop_for_play(void)
+{
+    stop_trail_ask = true;
+    audio_stop();
+    stop_trail_ask = false;
+}
+#endif
+
 void audio_stop(void)
 {
     LOGFQUEUE("audio >| audio Q_AUDIO_STOP");
@@ -4193,6 +4521,13 @@ void audio_hard_stop(void)
 /* Resume playback if paused */
 void audio_resume(void)
 {
+#ifdef HAVE_SLOPPY_UI
+    /* A play still seeing the old song's fade out (audio_stop_for_play) has
+       answered its caller and plays, unpaused: playlist_start()'s resume
+       right after it has nothing to do, and waited the fade out again. */
+    if (trail_in_play)
+        return;
+#endif
     LOGFQUEUE("audio >| audio Q_AUDIO_PAUSE resume");
     audio_queue_send(Q_AUDIO_PAUSE, false);
 }
@@ -4300,6 +4635,23 @@ void audio_flush_and_reload_tracks(void)
 /** --- Miscellaneous public interfaces --- **/
 
 #ifdef HAVE_ALBUMART
+/* A cover put off is still to be made: the interface waits a little
+ * longer between frames meanwhile, as it does for a song's first sound.
+ * Only for 10 s from when it was put off: one whose song was stopped
+ * since is found gone the next time this thread looks, which can be a
+ * while. */
+bool playback_cover_owed(void)
+{
+    for (int k = 0; k < AA_LATER_MAX; k++)
+    {
+        if (aa_later[k].hid &&
+            TIME_BEFORE(current_tick, aa_later[k].since + 10*HZ))
+            return true;
+    }
+
+    return false;
+}
+
 /* Return which album art handle is current for the user in the given slot */
 int playback_current_aa_hid(int slot)
 {
@@ -4314,7 +4666,7 @@ int playback_current_aa_hid(int slot)
             have_info = track_list_user_current(0, &user_cur);
         }
 
-        if (have_info)
+        if (have_info && !aa_is_later(user_cur.aa_hid[slot]))
             return user_cur.aa_hid[slot];
     }
 

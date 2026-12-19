@@ -1,23 +1,17 @@
-/* E-books: the Books shelf (Music > Books) and the reader. The book is
- * read on sloppy_epub.c's worker, a chapter at a time; here its
- * paragraphs are cut into pages, a few lines a frame so no frame waits,
- * and only the page on the screen is made of labels. A page turns by a
- * tap at either edge, a swipe, or the side keys; a Hebrew or Arabic book
- * turns from the right. Three papers (light, sepia, dark), four text
- * sizes, the contents to jump by, and where each book was left, kept on
- * the card. Included by sloppy.c after the podcasts (their P: drive shows
- * the covers). */
+/* E-books: the shelf and the reader. Paragraphs from sloppy_epub.c's worker are cut into
+ * pages a few lines a frame, and only the page on screen is made of labels. Included
+ * by sloppy.c after the podcasts (their P: drive shows the covers). */
 #include "src/misc/lv_text_private.h"
 #include "src/misc/lv_bidi_private.h"
 
-/* ---------------------------------------------------------------- papers */
+/* papers */
 enum { RD_LIGHT, RD_SEPIA, RD_DARK };
 static const char *const rd_theme_names[3] = { "Light", "Sepia", "Dark" };
 static uint32_t rd_paper(int t) { return t == RD_LIGHT ? 0xfbfaf7 : t == RD_SEPIA ? 0xf3e8d0 : sl_theme() == 2 ? 0x000000 : 0x131518; }
 static uint32_t rd_ink(int t) { return t == RD_LIGHT ? 0x1f2328 : t == RD_SEPIA ? 0x43331f : 0xdedad2; }
 static uint32_t rd_sub(int t) { return t == RD_LIGHT ? 0x5b626b : t == RD_SEPIA ? 0x6b5639 : 0x9c9890; }
 
-/* ---------------------------------------------------------------- state */
+/* state */
 #define RD_MX (SL_INSET + SL_SP_S)            /* paper edge to words */
 #define RD_TW (W - 2 * RD_MX)
 /* the progress line and where in the book, under it at any text size */
@@ -88,7 +82,7 @@ static const char *rd_para(int i, int *kind, int *flags)
 }
 static int rd_cmp(struct rd_pos a, struct rd_pos b) { return a.para != b.para ? (a.para < b.para ? -1 : 1) : a.off < b.off ? -1 : a.off > b.off; }
 
-/* ---------------------------------------------------------------- a page */
+/* a page */
 /* One fragment of a paragraph's lines: a label of exactly the lines laid
  * out, so the label never wraps them otherwise */
 static void rd_frag(lv_obj_t *host, const char *s, const lv_font_t *f, int kind, int flags, int x, int y, int w)
@@ -209,7 +203,7 @@ static struct rd_pos rd_fill(struct rd_pos at, lv_obj_t *host)
     return (struct rd_pos){ pi, pi < np ? off : 0 };
 }
 
-/* ---------------------------------------------------------------- where in the book */
+/* where in the book */
 static uint16_t rd_permille(void)
 {
     if (!rd.book || !rd.book->total || !rd.chap) return 0;
@@ -268,7 +262,7 @@ static void rd_foot_update(void)
     lv_obj_set_width(rd.where, LV_MAX(40, RD_TW - cw - SL_INSET));
 }
 
-/* ---------------------------------------------------------------- showing a page */
+/* showing a page */
 static void rd_leaf_done(lv_anim_t *a)
 {
     lv_obj_t *o = a->var;
@@ -324,7 +318,7 @@ static void rd_state(int icon, const char *what, const char *how)
     if (rd.foot) lv_obj_add_flag(rd.foot, LV_OBJ_FLAG_HIDDEN);
 }
 
-/* ---------------------------------------------------------------- the paper */
+/* the paper */
 static void rd_ink_tree(lv_obj_t *o, uint32_t ink)
 {
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++)
@@ -359,7 +353,7 @@ static void rd_unpaint(void)
     if (npages && pages[npages - 1] == rd.page) statusbar_retheme();
 }
 
-/* ---------------------------------------------------------------- laying a part out */
+/* laying a part out */
 static bool rd_mini_on(void) { return (audio_status() & AUDIO_STATUS_PLAY) != 0; }
 static void rd_geometry(void)
 {
@@ -469,7 +463,7 @@ static void rd_chapter_came(struct sl_epub_chap *c)
     {
         lv_obj_t *s;
         rd_unpaint();
-        rd_state(IC_LIBRARY, "This book is in a script gabagoolOS can't draw yet.",
+        rd_state(IC_LIBRARY, "This book is in a script GabagoolOS can't draw yet.",
                  "Its letters aren't in the player's fonts. Books in Latin, Cyrillic, Hebrew, Arabic, Thai, Chinese, Japanese and Korean letters read here.");
         s = rd.state;
         rd.asking = true;
@@ -506,7 +500,7 @@ static void rd_goto(int sp, struct rd_pos want, bool last, uint32_t frag)
     rd.ticket = sl_epub_chapter_start(rd.book, sp);
 }
 
-/* ---------------------------------------------------------------- turning */
+/* turning */
 static void rd_turn(int dir)
 {
     if (!rd.chap || rd.at < 0) return;
@@ -550,7 +544,7 @@ static bool rd_key(int b, bool rel, bool repeat)
     return true;
 }
 
-/* ---------------------------------------------------------------- the worker's answers */
+/* the worker's answers */
 static void rd_fail(int err)
 {
     static const char *const why[] = {
@@ -651,7 +645,7 @@ static void rd_page_deleted(lv_event_t *e) { if (lv_event_get_target(e) == rd.pa
 /* before USB mode and power off */
 static void rd_flush(void) { if (rd.page) rd_remember(); sl_epub_save(true); }
 
-/* ---------------------------------------------------------------- the sheet */
+/* the sheet */
 static void rd_contents_page(void);
 static void rd_sheet_paint(void)
 {
@@ -765,7 +759,7 @@ static void rd_sheet(void)
 }
 static void rd_sheet_cb(lv_event_t *e) { (void)e; if (rd.book) rd_sheet(); }
 
-/* ---------------------------------------------------------------- the contents */
+/* the contents */
 #define RD_TOC_PER_PAGE 60
 static lv_obj_t *rd_toc_obj;
 static void rd_toc_deleted(lv_event_t *e) { if (lv_event_get_target(e) == rd_toc_obj) rd_toc_obj = NULL; }
@@ -826,7 +820,7 @@ static void rd_contents_at(int start, bool replace)
 static void rd_contents_page(void) { rd_contents_at(-1, false); }
 static void rd_contents_cb2(lv_event_t *e) { (void)e; if (rd.book) rd_contents_page(); }
 
-/* ---------------------------------------------------------------- opening a book */
+/* opening a book */
 static void rd_open(const char *path)
 {
     /* one book open at a time, as every page that keeps its state does: the open one comes back */
@@ -908,7 +902,7 @@ static void rd_open(const char *path)
     page_push(p);
 }
 
-/* ---------------------------------------------------------------- the shelf */
+/* the shelf */
 #define BS_PER_PAGE 24
 static lv_obj_t *bs_page_obj, *bs_body;
 static struct sl_epub_book *bs_books;

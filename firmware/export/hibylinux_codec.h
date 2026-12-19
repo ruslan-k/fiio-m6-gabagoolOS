@@ -30,6 +30,9 @@ AUDIOHW_SETTING(FILTER_ROLL_OFF, "", 0, 1, 0, 4, 0)
 
 void audiohw_mute(int mute);
 void hiby_set_output(int ps);
+#ifdef HIBY_R1
+void hiby_remote_apply(bool on);   /* the wired in-line remote listening, or not */
+#endif
 int hiby_get_outputs(void);
 /* filter responses the DAC driver accepts, 0 when it has no filter control */
 int hiby_dac_filter_count(void);

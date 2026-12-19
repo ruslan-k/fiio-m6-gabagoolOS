@@ -1,4 +1,4 @@
-# Spotify playlists for SloppyOS
+# Spotify playlists for GabagoolOS
 
 The R1 can't reach Spotify (it has no TLS), so a computer copies your
 playlists' song lists onto the card and the player matches them to the songs
@@ -8,7 +8,7 @@ it has. Only metadata moves; no audio comes from Spotify.
 
 Spotify gives apps like this one only Development Mode: up to five users you
 add yourself, and the app's owner needs Spotify Premium. No client secret is
-used (PKCE), so nothing secret ships with SloppyOS.
+used (PKCE), so nothing secret ships with GabagoolOS.
 
 1. At <https://developer.spotify.com/dashboard>, create an app (Web API).
 2. Redirect URI: `http://127.0.0.1:8888/callback` (Spotify allows plain http
@@ -30,7 +30,7 @@ playlist. Exporting again and tapping Update playlist refreshes it in place.
 * Optional, for Radio: `login --client-id <id> --top-artists` once, then
   `export --card /Volumes/MP3 --top-artists`. It copies the names of your
   Spotify top artists (Spotify's own ranking, about six months) to
-  `.rockbox/sloppy/spotify/top-artists.txt`; Radio leans towards albums by
+  `.rockbox/gabagool/spotify/top-artists.txt`; Radio leans towards albums by
   them that are on the card. Only the names are kept, nothing is sent
   anywhere, and "Remove these lists" deletes them. Spotify's developer
   policy is strict about using its data (no analysing, no user profiles);

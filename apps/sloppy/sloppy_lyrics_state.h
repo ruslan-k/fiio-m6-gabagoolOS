@@ -1,12 +1,7 @@
 /* GabagoolOS synced lyrics: .lrc parsing, no LVGL or Rockbox. GPLv2+.
- *
- * An .lrc file holds lines such as "[01:02.50]Some words". A line may carry
- * several timestamps ("[00:10][01:40]Chorus"), "[offset:+250]" shifts every
- * time, and tags like "[ar:Artist]" are metadata. Enhanced LRC word times
- * ("<01:02.60>") are removed. A file without any timestamp is plain lyrics
- * and is shown unsynced. Text is converted to UTF-8 first: UTF-16 with a
- * BOM, and legacy single-byte files as Windows-1255 when they look Hebrew
- * or as Latin-1 otherwise. */
+ * Lines may carry several stamps ("[00:10][01:40]Chorus"); [offset:] shifts all;
+ * "<01:02.60>" word times are dropped; no stamps at all is plain lyrics.
+ * Text becomes UTF-8 first: UTF-16 with a BOM, else Windows-1255 if it looks Hebrew, else Latin-1. */
 #ifndef SLOPPY_LYRICS_STATE_H
 #define SLOPPY_LYRICS_STATE_H
 #include <stdbool.h>

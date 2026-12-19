@@ -212,7 +212,7 @@ int main(void)
     assert(usb_card_handover_error() == 0 && !usb_card_retry() && crash_card_away);
     usb_enable(true); assert(strcmp(lun, "\n") && lun[0] && mounted == false);
     /* the Type-C port asked for the sink side before the gadget binds: as
-     * the source, the R1 charged the Mac and was never a disk to it (4 Nov) */
+     * the source, the R1 charges the Mac and is never a disk to it */
     assert(strstr(typec_type, "[sink]") && typec_writes == 1 && count_in(trace_ram, "port_type <- sink: done") == 1);
     assert(disk_mount_all() == 1 && mounted && !strcmp(lun, "\n") && rbhome_open == 1 && !crash_card_away);
     /* one that stays open: no medium, a few seconds of tries, then the USB
@@ -234,8 +234,8 @@ int main(void)
     assert(disk_mount_all() == 0 || mounted);
     umounts = 0; assert(!usb_card_retry() && umounts == 0 && mounted && rbhome_open == 1);
     assert(!crash_card_away);
-    /* unplugged with the gadget stuck: emptying the LUN never returns
-     * (a test R1 froze there, Nov 10); the remount goes on after 3 s */
+    /* unplugged with the gadget stuck: emptying the LUN never returns;
+     * the remount goes on after 3 s */
     busy_for = 0;
     assert(disk_unmount_all() == 1 && !mounted);
     usb_enable(true);
@@ -246,8 +246,8 @@ int main(void)
     snprintf(lun, sizeof lun, "\n");
     printf("PASS: the card goes over once a file lets go, and the USB screen keeps trying (a crash meanwhile is logged off it)\n");
 
-    /* 2026-10-23: the card would not come off with only folders open on it
-     * (/.rockbox, then its root), as working directory or descriptor */
+    /* the card must come off with only folders open on it (/.rockbox, then
+     * its root), as working directory or descriptor */
     char base[] = "/tmp/usbcard.XXXXXX", sub[PATH_MAX + 16], file[PATH_MAX + 16], cwd[PATH_MAX], at[PATH_MAX];
     assert(mkdtemp(base) && realpath(base, at));
     snprintf(card_dir, sizeof card_dir, "%s/card", at);
@@ -300,9 +300,8 @@ int main(void)
     card_dir[0] = '\0';
     printf("PASS: folders left open on the card and a working directory there no longer keep it from the computer\n");
 
-    /* 2026-10-23: the USB screen was up and the Mac saw no device, with no
-     * word why. Every step is traced: in RAM at once, on the card only
-     * while the card is the player's. */
+    /* every step is traced, so a USB screen with no device on the computer says
+     * why: in RAM at once, on the card only while the card is the player's */
     assert(count_in(trace_ram, "probe: no computer in") && count_in(trace_ram, "probe: a computer after"));
     assert(count_in(trace_ram, "handover: umount done") && count_in(trace_ram, "LUN: set to /dev/mmcblk0p1"));
     assert(count_in(trace_ram, "unplugged: USB mode over") && count_in(trace_ram, "LUN: left empty"));
@@ -341,8 +340,7 @@ int main(void)
     assert(count_in(trace_card, "host: UDC configured") == 1);
     printf("PASS: the USB trace notes every step, reaches the card only while it is the player's, and a refused bind is retried\n");
     /* power off: the card unmounted before the power goes, or read-only
-     * when a file still holds it (switched off mounted, its exFAT was left
-     * dirty: a Mac found the bitmap to repair, a test R1, 3 Nov) */
+     * when a file still holds it (switched off mounted, its exFAT is left dirty) */
     card_off = card_leaving = false; mounted = true; busy_for = 0; umounts = 0;
     usb_card_park();
     assert(!mounted && umounts == 1 && card_leaving);
@@ -356,8 +354,7 @@ int main(void)
     card_off = card_leaving = false; mounted = true; busy_for = 100; umounts = 0; remount_fails = 1;
     usb_card_park(); assert(umounts == 3 && detaches == 1 && !mounted);
     busy_for = 0;
-    /* a file of ours still open on the card at power off: closed, and the card comes off
-     * (a test card was held so at power off and came back needing a repair, 4 Nov) */
+    /* a file of ours still open on the card at power off: closed, and the card comes off */
     card_off = card_leaving = false; mounted = true; umounts = 0;
     strcpy(card_dir, file); *strrchr(card_dir, '/') = '\0';            /* the card folder again, where it was */
     assert(mkdirat(AT_FDCWD, at, 0700) == 0 && mkdirat(AT_FDCWD, card_dir, 0700) == 0);
@@ -376,7 +373,7 @@ int main(void)
     typec_sink("none"); typec_sink("none"); assert(typec_writes == 1 && typec_port == -1);
     assert(count_in(trace_ram, "no /sys/class/typec port") + count_in(trace_card, "no /sys/class/typec port") == 1);
     printf("PASS: USB mode asks the Type-C port for the sink side, so a computer is the source and sees the disk\n");
-    /* the mass-storage function gone (a test R1 after hard resets, 4 Nov): made again, step by step */
+    /* the mass-storage function gone (after hard resets): made again, step by step */
     lun_missing = link_missing = true; gadget_mkdirs = gadget_links = 0;
     mass_storage_rebuild("test");
     assert(!lun_missing && gadget_mkdirs > 0 && gadget_links == 1);

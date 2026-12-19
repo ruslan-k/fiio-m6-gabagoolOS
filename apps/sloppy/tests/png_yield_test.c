@@ -1,13 +1,6 @@
-/* Build with the sim include flags plus firmware/common/inflate.c, adler32.c
- * and crc32.c: it includes recorder/png_load.c itself.
- *
- * A cover is decoded on the music's threads (bufopen of the album art for
- * each track as it buffers). Rockbox's threads take turns, so a decode
- * that never yields holds the UI and the music the whole time: a test R1
- * logged "the music's threads held on for 117-137 ms" again and again
- * after a 4,249-song shuffle started, one new album per track. This times
- * the longest stretch between yields for a large PNG cover scaled to the
- * player's art slot. */
+/* Build with the sim include flags plus firmware/common/inflate.c, adler32.c and crc32.c.
+ * Covers decode on the music's threads (bufopen per track) and Rockbox threads take turns, so a
+ * decode that never yields stalls UI and music: this times the longest stretch between yields. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

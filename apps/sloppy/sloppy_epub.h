@@ -1,21 +1,16 @@
-/* GabagoolOS e-books: EPUB 2 and 3 read straight from the zip, a chapter
- * at a time. The zip's directory, container.xml, the OPF (title, author,
- * language, spine, cover) and the table of contents (EPUB 3 nav, else
- * EPUB 2 NCX) are read on a worker thread, and each chapter's XHTML is
- * inflated (lodepng, through sl_inflate) and reduced to paragraphs there
- * too: headings, emphasis when a whole paragraph is, quotes, list items,
- * line breaks, a quiet line for each picture, nothing of scripts and
- * styles. The interface lays the paragraphs out in pages itself
- * (sloppy_reader.inc). The shelf (the books on the card, their covers)
- * and where each book was left are kept under SL_EPUB_STATE.
- * Plain POSIX, like sloppy_net.c: paths here are as Rockbox names them. */
+/* GabagoolOS e-books: EPUB 2 and 3 read straight from the zip, a chapter at a time.
+ * The OPF, the contents (EPUB 3 nav, else EPUB 2 NCX) and each chapter's XHTML
+ * (inflated by lodepng through sl_inflate, reduced to paragraphs) are read on a
+ * worker thread; sloppy_reader.inc lays out the pages. The shelf and where each
+ * book was left are kept under SL_EPUB_STATE. Plain POSIX, like sloppy_net.c:
+ * paths here are as Rockbox names them. */
 #ifndef SLOPPY_EPUB_H
 #define SLOPPY_EPUB_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define SL_EPUB_STATE "/.rockbox/sloppy/books"
+#define SL_EPUB_STATE "/.rockbox/gabagool/books"
 #define SL_EPUB_DIR "/Books"
 #define SL_EPUB_XHTML_CAP (512 * 1024)       /* one chapter's XHTML at most: the rest of a longer one is cut, with a note */
 #define SL_EPUB_PARAS_MAX 16000              /* paragraphs in a chapter */

@@ -292,7 +292,7 @@ long parse_tag(const char* name, char* value, struct mp3entry* id3,
     {
         eTRACK = 0, eTRACKNUMBER, eDISCNUMBER, eDISC,
         eYEAR, eDATE, eTITLE, eARTIST, eALBUM, eGENRE,
-        eCOMPOSER, eCOMMENT, eALBUMARTIST, eALBUM_ARTIST,
+        eCOMPOSER, eCOMMENT, eALBUMARTIST, eALBUM_ARTIST, eALBUM_ARTIST_U,
         eENSEMBLE, eGROUPING, eCONTENTGROUP, eCONTENT_GROUP,
         eMUSICBRAINZ1, eMUSICBRAINZ2, eORIGINALDATE, eORIGINALYEAR,
         e_COUNT_TAG_COUNT
@@ -305,6 +305,7 @@ long parse_tag(const char* name, char* value, struct mp3entry* id3,
       [eARTIST] = "artist", [eALBUM] = "album", [eGENRE] = "genre",
       [eCOMPOSER] = "composer", [eCOMMENT] = "comment",
       [eALBUMARTIST] = "albumartist", [eALBUM_ARTIST] ="album artist",
+      [eALBUM_ARTIST_U] = "album_artist",   /* GabagoolOS: as some taggers write it in Vorbis comments */
       [eENSEMBLE] = "ensemble", [eGROUPING] = "grouping",
       [eCONTENTGROUP] = "contentgroup", [eCONTENT_GROUP] = "content group",
       [eMUSICBRAINZ1] = "musicbrainz_trackid",
@@ -320,7 +321,7 @@ long parse_tag(const char* name, char* value, struct mp3entry* id3,
     {
         if (strlen(value)) {
             char *p = NULL;
-            int tracknum = strtol(value, &p, 0);
+            int tracknum = strtol(value, &p, 10);
             if (!(tracknum == 0 && (errno || *p)))
                 id3->tracknum = tracknum;
         }
@@ -370,7 +371,7 @@ long parse_tag(const char* name, char* value, struct mp3entry* id3,
     {
         p = &(id3->comment);
     }
-    else if (item == eALBUMARTIST || item == eALBUM_ARTIST || item == eENSEMBLE)
+    else if (item == eALBUMARTIST || item == eALBUM_ARTIST || item == eALBUM_ARTIST_U || item == eENSEMBLE)
     {
         p = &(id3->albumartist);
     }

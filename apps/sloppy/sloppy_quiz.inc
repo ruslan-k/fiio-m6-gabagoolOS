@@ -122,11 +122,9 @@ static bool quiz_same_path_at(int index, const char *path)
     return index >= 0 && index < playlist_amount() &&
            playlist_get_track_info(NULL, index, &info) >= 0 && !strcmp(info.filename, path);
 }
-/* A fingerprint of the entries around the clip (the song it interrupted and
- * what follows), used to tell whether the user changed the queue during the
- * clip. Only a few entries: each file name read is card I/O on the device,
- * and hashing a 10,000-song queue twice per question froze the UI. The
- * restore also checks the amount and the clip's own path. */
+/* A fingerprint of a few entries around the clip, to tell whether the queue changed
+ * during it. Only a few: each name read is card I/O, and hashing a 10,000-song queue
+ * twice per question froze the UI. The restore also checks the amount and the path. */
 static uint32_t quiz_queue_hash(int skip)
 {
     uint32_t hash = 2166136261u;
@@ -144,11 +142,9 @@ static uint32_t quiz_queue_hash(int skip)
     return hash;
 }
 static bool quiz_clip_active(void) { return quiz.clip.active; }
-/* Rockbox loads (and decodes) a track's cover before its audio for every
- * art slot held. During a clip nobody shows that cover - the quiz has its
- * own thumbnail - so the slot is let go for the clip and taken back before
- * the user's own music is restored. On the R1 a clip took 1.7 to 3.7 s to
- * sound, one never did (the device log, 2026-10-13). */
+/* Rockbox loads and decodes a track's cover before its audio for every art slot
+ * held, which delays a clip by seconds. Nobody shows that cover during a clip,
+ * so the slot is let go and taken back before the user's music is restored. */
 static bool quiz_aa_released;
 static void quiz_aa_release(void)
 {
@@ -180,8 +176,7 @@ static void quiz_restore_clip(void)
                          (quiz.clip.hushed || (status & (AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE)));
     /* Stop before touching the queue: with crossfade enabled Rockbox would
      * otherwise blend the clip into the restored song for seconds. */
-    /* each step timed: leaving Your taste held the screen for a second
-     * here on the R1 (22 Nov), and which step is not known yet */
+    /* each step timed: leaving Your taste can hold the screen a second here */
     uint32_t t0 = sl_ms();
     if (still_on_clip && !quiz.clip.hushed)
         audio_stop();
@@ -210,10 +205,9 @@ static void quiz_restore_clip(void)
     sl_log("quiz: restored track %d at %lu ms (clock %lu); stop %u ms, remove %u ms, start %u ms", quiz.clip.index,
            quiz.clip.elapsed, (unsigned long)sl_ms(), (unsigned)(t1 - t0), (unsigned)(t2 - t1), (unsigned)(sl_ms() - t2));
 }
-/* Silence the clip now (an answer, or its 3 s are up) and bring the user's
- * song back a moment later, once the answer's sound has played: restarting
- * a song can switch the output sample rate, which resets the mixer and cuts
- * off any sound effect half way (a crackle). */
+/* Silence the clip now and bring the user's song back once the answer's sound
+ * has played: restarting a song can switch the output sample rate, which resets
+ * the mixer and cuts a sound effect off half way (a crackle). */
 static void quiz_hush_clip(void)
 {
     if (!quiz.clip.active || quiz.clip.hushed) return;
@@ -228,11 +222,9 @@ static void quiz_hush_clip(void)
     quiz.clip.restore_at = now + (sound_left > 0 ? (uint32_t)sound_left + 60 : 0);
     if (!quiz.clip.hushed) quiz_restore_clip();     /* the user already moved on */
 }
-/* Has the clip started to sound? Its song has to be current and its time
- * moving, and sound has to be reaching the output: the time can move while
- * the decoder fills the buffer and the mixer still plays nothing, which ran
- * the clock on silence. A passage quiet enough to show no level counts once
- * its time has moved well on. */
+/* Has the clip started to sound? Its song current, its time moving and sound
+ * reaching the output: the time can move while the mixer still plays nothing.
+ * A passage too quiet to show a level counts once its time has moved well on. */
 static bool quiz_clip_heard(void)
 {
     struct mp3entry *id3 = audio_current_track();
@@ -341,10 +333,9 @@ static bool clip_insert(int track, int position)
     quiz.clip.deadline = 0;             /* 3 s from when it is heard */
     long length = sl_lib.tracks[track].len;
     unsigned long start = length > 6000 ? (unsigned long)(length / 2) : 0;
-    /* Start reading the file near the middle, not at its first byte:
-     * buffering from 0 read half a 30 MB FLAC off the card before the clip
-     * could sound. MP3, FLAC and Ogg Vorbis resync to the next frame from
-     * a byte offset; other formats keep a plain seek by time. */
+    /* Start reading near the middle: buffering from byte 0 reads half a big FLAC
+     * off the card before the clip sounds. MP3, FLAC and Ogg Vorbis resync to the
+     * next frame from a byte offset; other formats keep a plain seek by time. */
     unsigned long offset = 0;
     if (start && length > 0 && (sl_suffix(path, ".mp3") || sl_suffix(path, ".flac") || sl_suffix(path, ".ogg")))
     {
@@ -381,11 +372,9 @@ static bool clip_swap(int track)
     playlist_delete(NULL, quiz.clip.sample_index);
     quiz.clip.audible = quiz.clip.hushed = quiz.clip.heard_seen = false;
     quiz.clip.asked_at = sl_ms();
-    /* where the last clip was, by number: the delete leaves the playing
-     * index on the gap, so "after the playing song" landed one further on,
-     * past the end when your list was one song, and the slot left between
-     * was read as the playlist file "/" ("Error accessing playlist file",
-     * 2 s each, a test R1 2026-11-08) */
+    /* where the last clip was, by number: the delete leaves the playing index on
+     * the gap, so "after the playing song" lands one further on (past the end of
+     * a one-song list, where the slot is read as the playlist file "/") */
     if (clip_insert(track, quiz.clip.sample_index)) return true;
     quiz.clip.active = false;           /* the clip is gone: the queue is as it was */
     quiz_aa_reclaim();
@@ -563,17 +552,14 @@ static bool quiz_prepare_kind(int kind)
     if (kind != QUIZ_SONG) quiz_remember_music(kind, quiz.track);
     return true;
 }
-/* ---- The show. Styled after Apple's iQuiz for the click-wheel iPod: a
- * deep-space screen with cyan, magenta and lime neon; five rounds of eight
- * questions; three strikes in a round ends the game; answers pay cash, more
- * for speed and streaks; every cleared round spins the Wheel of Chance for a
- * wagered bonus round (Lightning true/false or This or That). Bests are
- * kept in quiz.txt. */
+/* ---- The show, styled after Apple's iQuiz for the click-wheel iPod: five rounds
+ * of eight questions, three strikes end the game, and every cleared round spins
+ * the Wheel of Chance for a wagered bonus round. Bests are kept in quiz.txt. */
 #define QUIZ_ROUNDS    5
 #define QUIZ_PER_ROUND 8
 #define QUIZ_STRIKES   3
 #define QUIZ_BONUS     6
-#define QUIZ_STATS     ROCKBOX_DIR "/sloppy/quiz.txt"
+#define QUIZ_STATS     ROCKBOX_DIR "/gabagool/quiz.txt"
 #define QUIZ_STAGE_H   192
 /* body top pad, HUD, lights and stage with their gaps, and a bottom margin */
 #define QUIZ_CHOICE_ROOM (H - SB_H - 66 - 4 - 44 - 24 - QUIZ_STAGE_H - 3 * 8 - 14)
@@ -636,7 +622,7 @@ static void quiz_stats_save(void)
     char b[96];
     int len = snprintf(b, sizeof b, "SLQ1 %d %d %d %d %d %d\n", quiz_stats.best_cash, quiz_stats.best_streak,
                        quiz_stats.best_react, quiz_stats.games, quiz_stats.wins, quiz_stats.best_stage);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(QUIZ_STATS ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, len) == len;
@@ -1167,10 +1153,9 @@ static void quiz_fit_label(lv_obj_t *l, const char *s, int width, int max_h, con
 /* The record and the question start under the mode and the timer, which
  * grow with the Text size. */
 static int quiz_q_top(void) { return LV_MAX(QUIZ_Q_TOP, 9 + lv_font_get_line_height(&ss_semibold_21) + 2); }
-/* The question is always shown whole: in the biggest type beside the
- * record, or one size down; past that the stage grows into the answers'
- * room as far as their smallest rows allow, in smaller type only when it
- * must. Returns how far the stage grew. */
+/* The question is always shown whole: beside the record in the biggest type or one
+ * size down, else the stage grows into the answers' room as far as their smallest
+ * rows allow, in smaller type only when it must. Returns how far the stage grew. */
 static int quiz_set_question(const char *s, int choices)
 {
     const lv_font_t *fonts[] = { &ss_semibold_26, &ss_semibold_21, &ss_regular_18, &ss_regular_16,

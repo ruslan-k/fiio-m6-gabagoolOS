@@ -1,13 +1,6 @@
-/*
- *  Pull to refresh, on the home screen (cards or tiles). Pull the page
- *  down past its top: a ring draws itself in the gap as it opens, closing
- *  with a tick once the pull is far enough, and the words under it say
- *  what letting go will do. Let go there and the gap holds open while the
- *  ring spins; then the home screen is built again (new covers, the tiles
- *  coming in afresh) and the music library is scanned for new songs in the
- *  background, as Settings > Update library does with its screen hidden.
- *  Off unless Settings > Customization > Home layout turns it on.
- */
+/* Pull to refresh on the home screen: past the top a ring draws in the gap; let go and the
+ * home is rebuilt and the library scanned for new songs in the background, as Settings >
+ * Update library does. Off unless Customization > Home layout turns it on. */
 
 #define PTR_ARM   64                     /* overscroll, px, that will refresh */
 #define PTR_GAP   76                     /* the gap held open while it spins */
@@ -160,10 +153,8 @@ static void ptr_deleted(lv_event_t *e)
     memset(&ptr, 0, sizeof ptr);
 }
 
-/* The home screen on top and already at its top, with nothing else for a
- * pull down to do there (no pull to refresh, no tiles being edited): the pull
- * brings the control centre down ("scrolling up on the homescreen when youre
- * already at the top should just bring down the control center"). */
+/* The home screen on top and already at its top, with nothing else for a pull down to do
+ * there (no pull to refresh, no tiles being edited): the pull brings the control centre down. */
 static bool home_top_pull(void)
 {
     return npages == 1 && ptr.page && pages[0] == ptr.page && !ptr.refreshing && sl_power.mode <= SL_POWER_DIM &&

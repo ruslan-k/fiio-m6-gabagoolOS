@@ -1,14 +1,6 @@
-/* Rockbox's own A-B repeat (apps/abrepeat.c), built with the R1's config as
- * Now Playing's seek bar uses it: the markers take the 200 ms ear-to-hand
- * allowance off, a position just past B while playing goes back to A once
- * (never while paused, never well past B), the song's end goes back to A
- * when only A is set, markers set out of order clear the other, and a reset
- * clears both. And playback.c's hooks into it, cut out of playback.c as
- * they are: with the decoder seconds ahead of what is played, the codec
- * turns back to A itself when it has decoded B, so what is played goes from
- * B straight into A with no seek and no gap, wherever B is (the last second
- * of the song, its very end, past it); with only A the song's end plays out
- * and the song comes round again from A. Run by run-abrepeat-test.sh. */
+/* Rockbox's A-B repeat (apps/abrepeat.c) with the R1's config as Now Playing's seek bar uses
+ * it, and playback.c's hooks cut out as they are: the codec turns back to A once it has decoded
+ * B, so playback runs from B into A with no seek or gap. Run by run-abrepeat-test.sh. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "config.h"
@@ -41,12 +33,9 @@ void audio_queue_post(long id, intptr_t data) { (void)data; if (id == Q_AUDIO_CO
 #define LOGFQUEUE(...)
 #include PB_HOOKS
 
-/* the codec decoding a frame at a time into a PCM buffer lead ms deep while
- * that plays, for ms of play, from the codec at c in a song len ms long.
- * Before each frame it takes a turn playback.c asked for (as codec_thread.c's
- * get_command does), and at the song's end the song comes round again
- * (REPEAT_AB) where ab_start_at_A_marker says. Counts each jump in what is
- * played: back to A from B (or from the end, when B is past it), or not */
+/* The codec decoding into a PCM buffer lead ms deep while it plays, for ms of play from c in a
+ * song len ms long, taking playback.c's turns before each frame as get_command does and
+ * repeating at the end (REPEAT_AB). Counts each jump back to A in what is played. */
 #define T_FRAME 26
 static long t_turn = -1;
 void codec_ab_turn(unsigned long time) { t_turn = time; }

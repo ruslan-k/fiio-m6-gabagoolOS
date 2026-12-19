@@ -457,10 +457,10 @@ static bool card_retrying;               /* this connect's handover failed: usb_
 #ifndef USB_TRACE_RAM                    /* the test has its own */
 #define USB_TRACE_RAM       "/tmp/usb-trace.txt"
 #define USB_TRACE_OFF       "/tmp/usb-trace.off"     /* how much of it is on the card already */
-#define USB_TRACE_CARD      PIVOT_ROOT "/.rockbox/sloppy/usb-trace.txt"
-#define USB_TRACE_CARD_PREV PIVOT_ROOT "/.rockbox/sloppy/usb-trace.prev.txt"
+#define USB_TRACE_CARD      PIVOT_ROOT "/.rockbox/gabagool/usb-trace.txt"
+#define USB_TRACE_CARD_PREV PIVOT_ROOT "/.rockbox/gabagool/usb-trace.prev.txt"
 #define USB_TRACE_FLASH     "/usr/data/gabagool-usb-trace.txt"
-#define USB_TRACE_CARD_FLASH PIVOT_ROOT "/.rockbox/sloppy/usb-trace-flash.txt"
+#define USB_TRACE_CARD_FLASH PIVOT_ROOT "/.rockbox/gabagool/usb-trace-flash.txt"
 #endif
 #define USB_TRACE_MAX       (128 * 1024)              /* the card's copy, before it starts over */
 #define USB_TRACE_FLASH_MAX (16 * 1024)
@@ -687,7 +687,7 @@ const char *usb_after_sleep(void)
     return was;
 }
 
-/* Sleep when dark (test builds): with no cable in, the gadget let go of
+/* Sleep when dark: with no cable in, the gadget let go of
  * the controller for the sleep (the kernel leaves the OTG clock running
  * through suspend), and bound again on waking. True when it did either. */
 bool usb_sleep_unbind(bool sleeping)
@@ -900,12 +900,12 @@ static int card_close_files(void)
     return n;
 }
 
-/* A line in .rockbox/sloppy/usb-busy.txt, written while the card is still
+/* A line in .rockbox/gabagool/usb-busy.txt, written while the card is still
  * the player's: the player restarts after USB mode, before the interface
  * could log anything. */
 static void card_note(const char *say, const char *what)
 {
-    FILE *note = fopen(PIVOT_ROOT "/.rockbox/sloppy/usb-busy.txt", "a");
+    FILE *note = fopen(PIVOT_ROOT "/.rockbox/gabagool/usb-busy.txt", "a");
     if (!note)
         return;
     struct timespec up;

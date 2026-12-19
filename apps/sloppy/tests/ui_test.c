@@ -190,10 +190,14 @@ void audio_resume(void) { test_status &= ~AUDIO_STATUS_PAUSE; }
 void audio_pause(void) { test_status |= AUDIO_STATUS_PAUSE; }
 static int audio_stops;
 void audio_stop(void) { test_status = 0; audio_stops++; }
+static int audio_stops_for_play;         /* stops that left the old song's fade to the play after them */
+void audio_stop_for_play(void) { audio_stop(); audio_stops_for_play++; }
 static int audio_nexts, audio_prevs;
 void audio_next(void) { audio_nexts++; }
 void audio_prev(void) { audio_prevs++; }
 void audio_pre_ff_rewind(void) {}
+static bool test_phones = true;   /* a plug in the jack */
+bool headphones_inserted(void) { return test_phones; }
 static int audio_seeks;
 void audio_ff_rewind(long p) { test_track.elapsed = p; audio_seeks++; }
 void audio_flush_and_reload_tracks(void) {}
@@ -216,7 +220,7 @@ int playlist_insert_track(struct playlist_info *p, const char *f, int pos, bool 
                 pos == PLAYLIST_INSERT && lip >= 0 && lip < queued ? lip + 1 :
                 (pos == PLAYLIST_INSERT_FIRST || pos == PLAYLIST_INSERT) && started >= 0 ? started + 1 : queued;
     /* Rockbox doesn't check: past the end leaves an empty slot in the list,
-     * read as the playlist file "/" (Your taste's clip swap, 2026-11-08) */
+         * read as the playlist file "/" */
     if (index > queued) { fprintf(stderr, "FAIL: insert at %d past the end of a %d-song list (pos %d, started %d)\n", index, queued, pos, started); { void *bt[16]; backtrace_symbols_fd(bt, backtrace(bt, 16), 2); } exit(1); }
     test_pl.last_insert_pos = index;
     memmove(&queue_tracks[index+1], &queue_tracks[index], (queued-index)*sizeof(int));
@@ -236,10 +240,12 @@ void playlist_sync(struct playlist_info *p) { (void)p; }
 int playlist_shuffle(int seed, int start) { (void)seed; return start; }
 static unsigned long last_start_elapsed, last_start_offset;
 void playlist_start(int i, unsigned long e, unsigned long o) {last_start_elapsed=e;last_start_offset=o; started = i;test_status = AUDIO_STATUS_PLAY;}
-int playlist_resume(void) { return -1; }
+static int resume_ret = -1;               /* 0: a saved list to pick up */
+int playlist_resume(void) { return resume_ret; }
 static int status_saves;
 void status_save(bool force) { (void)force; status_saves++; }
-void playlist_resume_track(int i, unsigned int c, unsigned long e, unsigned long o) {(void)i;(void)c;(void)e;(void)o;}
+int playlist_update_resume_info(const struct mp3entry *id3) { if (id3) global_status.resume_elapsed = id3->elapsed; return 0; }
+void playlist_resume_track(int i, unsigned int c, unsigned long e, unsigned long o) {(void)i;(void)c;(void)e;(void)o; if (!resume_ret) test_status = AUDIO_STATUS_PLAY;}
 int playlist_randomise(struct playlist_info *p, unsigned int seed, bool start) {(void)p;(void)seed;(void)start;return 0;}
 int playlist_sort(struct playlist_info *p, bool start) {(void)p;(void)start;return 0;}
 int playlist_amount(void) { return queued; }
@@ -344,6 +350,9 @@ void mixer_channel_play_pause(enum pcm_mixer_channel c, bool play) { (void)c; te
 static pcmbuf_filter_fn test_filter;
 void pcmbuf_set_filter(pcmbuf_filter_fn fn) { test_filter = fn; }
 bool pcmbuf_is_lowdata(void) { return false; }   /* Record lag's underrun lines */
+static bool test_starved;                         /* run dry, the channel stopped (pcmbuf_is_starved) */
+bool pcmbuf_is_starved(void) { return test_starved; }
+volatile unsigned int pcmbuf_dry_count;
 static int test_fades;   /* Your taste: a snippet faded out as its card went */
 void pcmbuf_fade(bool fade, bool in) { if (fade && !in) test_fades++; }
 static long test_sleep_fade = -2; static bool test_sleep_fade_voice; static int test_sleep_fades;
@@ -431,6 +440,8 @@ volatile int tagcache_updates_done, tagcache_entries_deleted;
 bool tagcache_update(void) { test_updates++; return false; }
 static int test_stops;
 void tagcache_stop_scan(void) { test_stops++; }
+static int test_held = -1, test_holds;
+void tagcache_hold_scan(bool hold) { test_held = hold; test_holds++; }
 bool sl_lib_db_key(int32_t key[6]) { memcpy(key, test_db_key, sizeof test_db_key); return true; }
 void sl_lib_cache_drop(void) { test_cache_drops++; }
 bool tagcache_folder_listed(const char *path) {
@@ -500,6 +511,7 @@ int sl_wall_start(const char *path, const char *out, int tw, int th) {
     assert(write(fd, p, (size_t)tw * th * 2) == (ssize_t)((size_t)tw * th * 2)); sim_close(fd); free(p);   /* close is POSIX here */
     test_wall_polls = 0; return SL_PIC_STARTED;
 }
+bool sl_wall_idle(void) { return test_wall_polls < 0; }
 int sl_wall_poll(void) { if (test_wall_polls < 0) return -1; if (++test_wall_polls < 3) return 0; test_wall_polls = -1; return 1; }
 /* a boot logo fitted (no decoder here): 300 x 150, orange on the left, cream
  * on the right, with its head, as sloppy_art.c writes it; polled as above */
@@ -535,12 +547,9 @@ void sl_art_release(void) {}
 static int test_pod_rgb_loads;
 unsigned char *sl_art_rgb_load(const unsigned char *b, int len, int *w, int *h) { int c; test_pod_rgb_loads++; return stbi_load_from_memory(b, len, w, h, &c, 3); }
 void sl_art_rgb_free(unsigned char *rgb) { stbi_image_free(rgb); }
-/* an artist's photo: found as the R1's thread finds it (artist.* in any
- * folder given, folder.* and cover.* too in the artist's own; this Mac's
- * disk ignores case as the R1's matching does), decoded with stb_image,
- * cut from its middle (nearest pixel) and made after test_artist_wait
- * asks. SLOPPY_ARTIST_PHOTO=<file>: that picture wherever one is found,
- * for a look with a real portrait. */
+/* an artist's photo, found as the R1's thread finds it (this Mac's disk ignores
+ * case as the R1's matching does), decoded with stb_image and made after
+ * test_artist_wait asks. SLOPPY_ARTIST_PHOTO=<file>: that picture for every one. */
 static int test_artist_asks = -1, test_artist_wait = 3, test_artist_starts, test_artist_made;
 static uint32_t test_artist_key;
 static char test_artist_src[600];
@@ -588,11 +597,8 @@ void sl_artist_photo_drop(uint32_t key) { if (key == test_artist_key) test_artis
 long sl_art_keep_kb;   /* sloppy_art.c's: what its big decodes leave free, as the memory watch keeps it */
 static bool test_art;   /* covers: each album a colour of its own */
 static uint16_t test_art_px(int album) { return (uint16_t)(0x0841u * (unsigned)(album % 30 + 1)); }
-/* SLOPPY_REAL_ART (or test_real_art): covers that look like covers, so Now
- * Playing, the album page and the lyrics are judged on real artwork, not a
- * flat square or the record placeholder. Six kinds, by album: a sunset, bold
- * stripes, a dark sleeve with one thin ring, a pale plain one, a busy
- * pattern, and soft blobs; each in the album's own hue. */
+/* SLOPPY_REAL_ART (or test_real_art): covers that look like covers, so screens
+ * are judged on real artwork, not a flat square. Six kinds, in each album's hue. */
 static bool test_real_art;
 static int test_cover_hue(int album) { return album >= 0 && album < sl_lib.n_albums ? sl_lib.albums[album].hue % 360 : (album * 53) % 360; }
 static void test_hsv(int h, int s, int v, int *r, int *g, int *b)
@@ -745,6 +751,9 @@ static void rtc_add(long s) { struct tm *t=get_time(); long v=t->tm_hour*3600L+t
     t->tm_hour=(int)(v/3600%24); t->tm_min=(int)(v/60%60); t->tm_sec=(int)(v%60); }
 static int test_aa_hid = 1;
 int playback_current_aa_hid(int slot) { (void)slot;return test_aa_hid; }
+volatile long sl_audio_in, sl_audio_in_at;   /* apps/playback.c's: the message the audio thread is in */
+static bool test_cover_owed;
+bool playback_cover_owed(void) { return test_cover_owed; }
 ssize_t bufgetdata(int h, size_t n, void **out) {(void)h;(void)n;*out=&test_bitmap;return sizeof(test_bitmap);}
 static void test_slow_timer(lv_timer_t *t) { (void)t; test_tick += 40; }   /* 40 ms of work */
 static void test_quick_timer(lv_timer_t *t) { (void)t; test_tick += 2; }
@@ -970,18 +979,21 @@ static void shot_now(const char *name) {
 }
 static void shot(const char *name) {frame(500);shot_now(name);}
 /* Some label under o reads s. */
+/* a label's words with the no-break space set_text puts between its last two read as plain spaces */
+static const char *label_plain(lv_obj_t *o) {
+    static char b[2048]; const char *t = lv_label_get_text(o); size_t n = 0;
+    for (; *t && n < sizeof b - 1; t++) { if ((unsigned char)t[0] == 0xc2 && (unsigned char)t[1] == 0xa0) { b[n++] = ' '; t++; } else b[n++] = *t; }
+    b[n] = 0; return b;
+}
 static bool has_text(lv_obj_t *o, const char *s) {
-    if (lv_obj_check_type(o, &lv_label_class) && strstr(lv_label_get_text(o), s)) return true;
+    if (lv_obj_check_type(o, &lv_label_class) && (strstr(lv_label_get_text(o), s) || strstr(label_plain(o), s))) return true;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) if (has_text(lv_obj_get_child(o, i), s)) return true;
     return false;
 }
 
-/* SLOPPY_PERF: per-frame cost of real touch-driven scenarios. Drawing time
- * on the Mac is scaled to the R1 with PF_K (device/Mac ratio measured from
- * the same code: glass capture 50 ms vs ~1.0 ms, Cover Flow render 24 ms vs
- * ~0.35 ms). The flush is costed per pixel from the R1's own Cover Flow log
- * (rotate 3.5 + lcd_bitmap 3.6 + copy 1.7 ms for a 297600 px area), and the
- * frame is rounded up to whole 60 Hz vsyncs, as the R1's flip waits. */
+/* SLOPPY_PERF: Mac drawing time scaled to the R1 by PF_K (glass capture 50 vs
+ * ~1.0 ms, Cover Flow 24 vs ~0.35 ms); the flush costed per pixel from the R1's
+ * log (8.8 ms per 297600 px), rounded up to whole 60 Hz vsyncs as the flip waits. */
 #define PF_K 60.0
 #define PF_MAX 4096
 static struct { const char *name; int n; uint32_t us[PF_MAX], flush_us[PF_MAX]; long px[PF_MAX]; } pf;
@@ -1143,7 +1155,7 @@ const char *sl_art_src(int a, int size) {
     static char src[SC_N][56];
     if (!sc_on || size != SL_ART_GRID || a < 0 || a >= SC_N || !sc_art[a].rgb) return NULL;
     if (!src[a][0]) {
-        char p[48]; snprintf(p, sizeof p, "/.rockbox/sloppy/sc-cover-%d.bin", a);   /* "sloppy/": a path the fake card keeps */
+        char p[48]; snprintf(p, sizeof p, "/.rockbox/gabagool/sc-cover-%d.bin", a);   /* "gabagool/": a path the fake card keeps */
         uint16_t *px = malloc((size_t)size * size * 2); if (!px) return NULL;
         sc_cover(a, size, px);
         lv_image_header_t h = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = size, .h = size, .stride = size * 2 };
@@ -1190,8 +1202,7 @@ bool sl_art_hue(int a, int *hue, int *sat) {
         *hue=(test_cover_hue(a)+sh[a%6])%360;*sat=ss[a%6];return true;}
     if(test_art_hue<0)return false;*hue=test_art_hue;*sat=80;return true;}
 /* sloppy_lib.c's lookup, as on the player: a hash of the paths, made again
- * when the library changes (a scan of every song made perf numbers that
- * look songs up by path, Picked for you and Your taste, read ~60x too slow) */
+ * when the library changes (a linear scan makes path-lookup perf ~60x slow) */
 int sl_lib_find_path(const char *p) {
     static int *ix; static int cap, n0; static const struct sl_track *t0;
     if(!p||!sl_lib.n_tracks) return -1;
@@ -1258,14 +1269,68 @@ static intptr_t t_event_pos;
 intptr_t button_get_data(void) { return t_event_pos; }
 /* the first label under 'o' showing 's' */
 static lv_obj_t *find_label(lv_obj_t *o, const char *s) {
-    if (lv_obj_check_type(o,&lv_label_class) && !strcmp(lv_label_get_text(o),s)) return o;
+    if (lv_obj_check_type(o,&lv_label_class) && (!strcmp(lv_label_get_text(o),s) || !strcmp(label_plain(o),s))) return o;
     for (uint32_t i=0;i<lv_obj_get_child_count(o);i++){lv_obj_t *f=find_label(lv_obj_get_child(o,i),s);if(f)return f;}
     return NULL;
 }
 static void touch_at(int x, int y, bool down) { if (down || t_down) t_trail(x, y, down); t_x = x; t_y = y; t_down = down; frame(40); }
 static void key_tap(lv_obj_t *k) { lv_area_t a;lv_obj_get_coords(k,&a);int x=(a.x1+a.x2)/2,y=(a.y1+a.y2)/2;touch_at(x,y,true);touch_at(x,y,false); }
+/* Up next as built: the queue's rows, then Next up's, in play order, each
+ * showing its song and told its place; the playing song in the one row
+ * above without them; no row left over */
+static const char *uq_title_of(lv_obj_t *r) {
+    for (uint32_t i=0;i<lv_obj_get_child_count(r);i++){lv_obj_t *c=lv_obj_get_child(r,i);if(lv_obj_check_type(c,&lv_label_class))return lv_label_get_text(c);}
+    return "";
+}
+static int uq_cb_of(lv_obj_t *o, lv_event_cb_t cb) {
+    for (uint32_t i=0;i<lv_obj_get_event_count(o);i++){lv_event_dsc_t *d=lv_obj_get_event_dsc(o,i);if(lv_event_dsc_get_cb(d)==cb)return (int)(intptr_t)lv_event_dsc_get_user_data(d);}
+    return -1;
+}
+static lv_obj_t *uq_x_of(lv_obj_t *r) {
+    for (uint32_t c=0;c<lv_obj_get_child_count(r);c++)if(uq_cb_of(lv_obj_get_child(r,c),uq_remove_cb)>=0)return lv_obj_get_child(r,c);
+    return NULL;
+}
+static void uq_rows_check(void) {
+    int amount=playlist_amount(),cur=cur_index(),run=q_run(),last=-1,songs=0;
+    assert(uq_open && uq_snapshot_valid() && uq_queue_count==run);
+    for (int g=0;g<2;g++) {
+        int n=g?uq_next_count:uq_queue_count,*ix=g?uq_next_indexes:uq_queue_indexes;lv_obj_t **rows=g?uq_next_rows:uq_queue_rows;
+        for (int i=0;i<n;i++) {
+            int k=g?run+1+i:1+i,idx=(cur+k)%amount;lv_obj_t *r=rows[i];
+            assert(ix[i]==idx && (int)(intptr_t)lv_obj_get_user_data(r)==idx && lv_obj_get_parent(r)==uq_list);
+            int at=(int)lv_obj_get_index(r);assert(at>last);last=at;
+            assert(!strcmp(uq_title_of(r),sl_lib.tracks[queue_tracks[idx]].title));
+            assert(uq_cb_of(r,uq_jump_cb)==k && uq_x_of(r) && uq_cb_of(uq_x_of(r),uq_remove_cb)==idx);
+            assert(lv_obj_get_style_translate_y(r,0)==0 && !lv_obj_has_flag(r,LV_OBJ_FLAG_HIDDEN));
+        }
+    }
+    lv_obj_t *nowrow=NULL;
+    for (uint32_t i=0;i<lv_obj_get_child_count(uq_list);i++){lv_obj_t *c=lv_obj_get_child(uq_list,i);
+        if(lv_obj_get_style_height(c,0)!=UQ_ROW_H-4)continue;
+        songs++;if(uq_cb_of(c,uq_jump_cb)<0){assert(!nowrow);nowrow=c;}}
+    assert(nowrow && (int)(intptr_t)lv_obj_get_user_data(nowrow)==cur && !strcmp(uq_title_of(nowrow),sl_lib.tracks[queue_tracks[cur]].title));
+    assert(!uq_queue_count || lv_obj_get_index(nowrow)<lv_obj_get_index(uq_queue_rows[0]));
+    assert(!uq_next_count || lv_obj_get_index(nowrow)<lv_obj_get_index(uq_next_rows[0]));
+    assert(songs==1+uq_queue_count+uq_next_count);
+}
+/* the sheet with its rows kept looks just as the same sheet made from nothing */
+static void uq_same_as_made(const char *tag) {
+    for(int i=0;i<80;i++)frame(50);   /* toasts gone, covers in */
+    static uint16_t kept[W*H];memcpy(kept,pixels,sizeof pixels);
+    uq_open=false;uq_build();uq_open=true;assert(uq_made>0);
+    for(int i=0;i<80;i++)frame(50);
+    if(memcmp(kept+48*W,pixels+48*W,sizeof(uint16_t)*W*(H-48))){
+        char n[96];snprintf(n,sizeof n,"upnext-kept-%s.ppm",tag);shot_now(n);
+        fprintf(stderr,"FAIL: Up next with kept rows (%s) differs from it made new\n",tag);exit(1);
+    }
+}
 /* Cover Flow is landscape: a point (x, y) there is (y, 799 - x) on the panel */
-static void ltouch(int x, int y, bool down) { touch_at(y, H - 1 - x, down); }
+/* a touch on a sideways screen, in its own coordinates: on the panel, as LVGL turns it back for 90 or 270 */
+static void ltouch(int x, int y, bool down)
+{
+    if (lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270) touch_at(W - 1 - y, x, down);
+    else touch_at(y, H - 1 - x, down);
+}
 static void ldrag(int x0, int x1, int y) { ltouch(x0, y, true); for (int i = 1; i <= 6; i++) ltouch(x0 + (x1 - x0) * i / 6, y, true); ltouch(x1, y, false); }
 static void ltap(int x, int y) { ltouch(x, y, true); ltouch(x, y, false); }
 /* the keyboard of the page on top, and its keys by letter or by job */
@@ -1522,7 +1587,7 @@ static void spoon_play_test(void)
 }
 
 /* Chess: the screen point at the middle of a square, the board as it is turned now */
-/* ---- the control centre, pulled further (Android quick settings) ---- */
+/* the control centre, pulled further (Android quick settings) */
 static int ccx_tile(int f) { for (int k=0;k<qp_total;k++) if (qp_fn[k]==f) return k; assert(0); return -1; }
 static void ccx_center(lv_obj_t *o,int *x,int *y) { lv_area_t a;lv_obj_get_coords(o,&a);*x=(a.x1+a.x2)/2;*y=(a.y1+a.y2)/2; }
 static void ccx_settle(void) { for(int i=0;i<8;i++)frame(60); }
@@ -1675,6 +1740,11 @@ static void cc_expand_tests(void)
         lv_area_t a;lv_obj_get_coords(qp_tiles[QP_PAGE],&a);assert(a.x1==first.x1 && a.y1==first.y1);   /* page two's first where page one's was */
         assert(lv_obj_get_style_bg_opa(lv_obj_get_child(qx_dots,1),0)>lv_obj_get_style_bg_opa(lv_obj_get_child(qx_dots,0),0));
         shot("cc-expanded-page-2.ppm");
+        {   /* Low Battery Mode's tile name in the same face as Screenshot's at every text size, in English */
+            int st0=sl_text_step;lv_obj_t *a1=lv_label_create(lv_screen_active()),*a2=lv_label_create(lv_screen_active());
+            for(int st=0;st<SL_TEXT_STEPS;st++){sl_text_step=st;lv_label_set_text(a1,"");lv_label_set_text(a2,"");qp_tile_fit(a1,"Screenshot");qp_tile_fit(a2,qp_tile_label(18,NULL,0));
+                assert(lv_obj_get_style_text_font(a1,0)==lv_obj_get_style_text_font(a2,0));}
+            sl_text_step=st0;lv_obj_delete(a1);lv_obj_delete(a2); }
         /* past the last page it gives a little, then settles back */
         touch_at(300,300,true);for(int x=280;x>=100;x-=20)touch_at(x,300,true);
         assert(lv_obj_get_scroll_x(qp_tp)>QX_PAGE_W && lv_obj_get_scroll_x(qp_tp)<QX_PAGE_W+100);
@@ -1746,7 +1816,7 @@ static void cc_expand_tests(void)
     /* the pretend radio lost its network when it went off: join it again */
     sl_net_wifi_power(true);sl_net_wifi_connect("Home network",NULL);
     /* a tile in the grown rows, long pressed: its Settings page */
-    {   static const struct { int f; const char *title; } lp[]={{12,"Wi-Fi"},{9,"Bluetooth"},{13,"Time and power"},{15,"Notification Center"},{14,"Theme"}};
+    {   static const struct { int f; const char *title; } lp[]={{12,"Wi-Fi"},{9,"Bluetooth"},{13,"Time and power"},{15,"Notification Center"},{14,"Colours"}};
         for(unsigned i=0;i<sizeof lp/sizeof lp[0];i++){
             if(!qp_open)ccx_open();
             if(!qx_px)ccx_grow();
@@ -1810,8 +1880,8 @@ static void cc_expand_tests(void)
     shot("cc-expanded-three.ppm");
     ccx_drag(240,500,300);assert(qx_px==0 && lv_obj_has_flag(qp_tiles[5],LV_OBJ_FLAG_HIDDEN));
     qp_close();ccx_closed();
-    /* chosen and ordered (Settings writes it whole, with a '.'): sixteen are the panel as it was before
-     * there were more kinds, one page, no dots, the old distance; twelve grow by a row; eight don't grow */
+    /* chosen and ordered (Settings writes it whole, with a '.'): sixteen are one
+         * page, no dots; twelve grow by a row; eight don't grow */
     strlcpy((char *)global_settings.sloppy_qp_tiles,"0123456789abcdef.",sizeof global_settings.sloppy_qp_tiles);quick_panel_rebuild();frame(100);
     assert(qp_total==16 && qp_n==8 && qx_pages==1 && !qx_dots && qx_grow==2*QX_ROW);
     ccx_open();ccx_grow();
@@ -1877,8 +1947,11 @@ static void cc_expand_perf(int reps)
         t_x=240;t_y=4;t_down=true;pf_frame(16);
         for(int y=4;y<=784;y+=30){t_y=y;pf_frame(16);}
         for(int i=0;i<8;i++)pf_frame(16);t_down=false;pf_frame(16);for(int i=0;i<25;i++)pf_frame(16);
+        assert(qp_open && qx_px==0);   /* one long pull opens it folded; the second swipe grows it */
+        if(r==0)pf_end();
+        t_x=240;t_y=200;t_down=true;frame(16);for(int y=200;y<=460;y+=13){t_y=y;frame(16);}t_down=false;for(int i=0;i<25;i++)frame(16);
         assert(qp_open && qx_px==qx_grow);
-        if(r==0){pf_end();pf_begin("cc page turn");}
+        if(r==0)pf_begin("cc page turn");
         t_x=420;t_y=300;t_down=true;pf_frame(16);
         for(int x=420;x>=120;x-=25){t_x=x;pf_frame(16);}
         t_down=false;pf_frame(16);for(int i=0;i<25;i++)pf_frame(16);
@@ -1892,12 +1965,12 @@ static void cc_expand_perf(int reps)
     }
     pf_end();
 }
-/* ---- end of the control centre, pulled further ---- */
+/* end of the control centre, pulled further */
 static void chess_center(int sq, int *x, int *y)
 { int c=chess_cell_of(sq); *x=CHESS_BX+(c&7)*CHESS_SQ+CHESS_SQ/2; *y=CHESS_BOARD_Y+(c>>3)*CHESS_SQ+CHESS_SQ/2; }
 /* the computer thinks on its own thread, against the real clock */
 static void chess_wait_reply(void) { for(int i=0;i<800 && (chess_thinking||chess_job.busy);i++){usleep(5000);frame(30);} frame(400); }
-/* ---- taste-swipe: the Your taste deck (helpers) ---- */
+/* taste-swipe: the Your taste deck (helpers) */
 static lv_obj_tree_walk_res_t tsw_count_cb(lv_obj_t *o, void *n) { (void)o; (*(int *)n)++; return LV_OBJ_TREE_WALK_NEXT; }
 static int tsw_objs(void) { int n = 0; lv_obj_tree_walk(lv_screen_active(), tsw_count_cb, &n); return n; }
 /* a finger on the top card: down at its middle, through (dx, dy) in steps px a 16 ms frame, held, lifted */
@@ -1911,7 +1984,7 @@ static void tsw_drag(int dx, int dy, int steps, int hold_ms, bool lift) {
 }
 static void tsw_up(void) { t_down = false; frame(16); }
 static void tsw_settle(void) { for (int i = 0; i < 60; i++) frame(16); }
-/* ---- end taste-swipe helpers ---- */
+/* end taste-swipe helpers */
 
 /* ==== quiz-fix: helpers. The quiz shows every question whole. ==== */
 /* l laid out as tall as its whole text, and inside box's content area. */
@@ -1964,7 +2037,7 @@ static int quizfix_bonus(const char *what) {
     return bad;
 }
 /* ==== end quiz-fix helpers ==== */
-/* ---- scrobbling (scrobble): a fake ListenBrainz ---- */
+/* scrobbling (scrobble): a fake ListenBrainz */
 static int lbf_requests, lbf_answer = 200;
 static char lbf_url[128], lbf_body[16384];
 static int lbf(const char *url, const char *auth, const char *body, char *out, size_t cap)
@@ -1989,12 +2062,15 @@ static void lbf_play(const char *path, const char *title, unsigned long ms)
     for (unsigned long t = 0; t <= ms; t += 250) { hist_poll(); test_track.elapsed += 250; }
 }
 static bool lbf_log_has(const char *needle);   /* in sloppy.log, on the fake card */
+static long lbf_log_size(void);
 static void lbf_log_print(void);
-/* ---- end scrobbling ---- */
+/* end scrobbling */
 static void fake_put(const char *p, const void *d, size_t n);
+static void fake_hide(int f, bool hide);   /* a file there or not, its bytes kept */
 static void fake_card_reset(void);
 static bool fake_has(const char *p, const char *needle);
 static bool fake_any(const char *in_path);
+static void test_globe_files(void);   /* the globe's map for the audit too */
 #include "ui_audit.inc"
 #include "batch_e.inc"
 #include "batch_f.inc"
@@ -2060,27 +2136,61 @@ static void taste_shots(const char *dir, const char *tag) {
     }
     au_library_done();
 }
-/* ---- end taste-shots ---- */
+/* end taste-shots */
 #include "batch_taste.inc"
 #include "batch_showcase.inc"
 #include "batch_ab.inc"
 /* the letter packs (sloppy_xfont.inc) on the fake card, as the R1's zip puts them there */
+/* the wallpapers the zip puts on the card (.rockbox/wallpapers) */
+static void test_card_walls(void) {
+    char dir[600]; strlcpy(dir, __FILE__, sizeof dir); char *sl = strrchr(dir, '/'); if (sl) *sl = '\0';
+    for (unsigned i = 0; i < ARRAYLEN(wall_card_file); i++) {
+        char src[700], dst[100]; snprintf(src, sizeof src, "%s/../wallpapers/card/%s.rgb565", dir, wall_card_file[i]);
+        snprintf(dst, sizeof dst, WALL_CARD_DIR "%s.rgb565", wall_card_file[i]);
+        if (fake_find(dst) >= 0) continue;
+        FILE *f = fopen(src, "rb"); assert(f);
+        void *b = malloc(768000); assert(fread(b, 1, 768000, f) == 768000); fclose(f);
+        fake_put(dst, b, 768000); free(b);
+    }
+}
+static void test_globe_files(void) {   /* the radio globe's map, as the card has it */
+    char dir[600]; strlcpy(dir, __FILE__, sizeof dir); char *sl = strrchr(dir, '/'); if (sl) *sl = '\0';
+    static const char *const f[] = { "world.bin", "countries.txt", "dots.bin" };
+    for (unsigned i = 0; i < 3; i++) {
+        char src[700], dst[100]; snprintf(src, sizeof src, "%s/../globe/%s", dir, f[i]); snprintf(dst, sizeof dst, GL_DIR "%s", f[i]);
+        if (fake_find(dst) >= 0) continue;
+        FILE *fp = fopen(src, "rb"); assert(fp); fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
+        void *b = malloc((size_t)n); assert(b && fread(b, 1, (size_t)n, fp) == (size_t)n); fclose(fp);
+        fake_put(dst, b, (size_t)n); free(b);
+    }
+}
 static void test_packs(void) {
     if (getenv("SLOPPY_NO_PACKS")) return;   /* the card as it was before the packs: for "before" shots */
+    test_card_walls();
     char dir[600]; strlcpy(dir, __FILE__, sizeof dir); char *sl = strrchr(dir, '/'); if (sl) *sl = '\0';
     for (unsigned i = 0; i < XF_PACKS; i++) {   /* every pack the player reads */
         char src[700], dst[100]; snprintf(src, sizeof src, "%s/../fonts/packs/%s.slf", dir, xf_packs[i].name);
         FILE *f = fopen(src, "rb"); assert(f);
         fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
         void *b = malloc(n); assert(fread(b, 1, n, f) == (size_t)n); fclose(f);
-        snprintf(dst, sizeof dst, ROCKBOX_DIR "/sloppy/fonts/%s.slf", xf_packs[i].name); fake_put(dst, b, n); free(b);
+        snprintf(dst, sizeof dst, ROCKBOX_DIR "/gabagool/fonts/%s.slf", xf_packs[i].name); fake_put(dst, b, n); free(b);
+    }
+    {   /* the tape's art */
+        static const char *const tape[] = { "shell", "gloss", "mask", "shadow", "hub", "lp-play", "lp-pause", "ls-shuffle", "ls-repeat", "ls-repeat1", "ls-lyrics", "ls-more" };
+        for (unsigned i = 0; i < ARRAYLEN(tape); i++) {
+            char src[700], dst[100]; snprintf(src, sizeof src, "%s/../tape/%s.raw", dir, tape[i]);
+            FILE *f = fopen(src, "rb"); assert(f);
+            fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+            void *b = malloc(n); assert(fread(b, 1, n, f) == (size_t)n); fclose(f);
+            snprintf(dst, sizeof dst, ROCKBOX_DIR "/gabagool/tape/%s.raw", tape[i]); fake_put(dst, b, n); free(b);
+        }
     }
     for (unsigned i = 0; i < ARRAYLEN(xe_packs); i++) {   /* and the colour emoji */
         char src[700], dst[100]; snprintf(src, sizeof src, "%s/../fonts/packs/%s.slf", dir, xe_packs[i].name);
         FILE *f = fopen(src, "rb"); assert(f);
         fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
         void *b = malloc(n); assert(fread(b, 1, n, f) == (size_t)n); fclose(f);
-        snprintf(dst, sizeof dst, ROCKBOX_DIR "/sloppy/fonts/%s.slf", xe_packs[i].name); fake_put(dst, b, n); free(b);
+        snprintf(dst, sizeof dst, ROCKBOX_DIR "/gabagool/fonts/%s.slf", xe_packs[i].name); fake_put(dst, b, n); free(b);
     }
 }
 /* SLOPPY_B9_PERF=1: frames of the batch 9 games, at the R1's estimated cost */
@@ -2171,10 +2281,9 @@ static void b9_tests(void) {
             for(int i=0;i<10;i++)frame(17);assert(arc.frames==f0);
             arc_save_cb(NULL);frame(300);assert(arc_has_state(arc_roms[k].path,".state"));
             for(int i=0;i<4;i++)frame(17);assert(!arc.sheet && !arc.paused);
-            {   /* Held sideways, as a tester holds it: the side keys along the top with the power key at the left end,
-                 * and nothing on the screen but the game. Along the top they are Left, B, A, Right (Volume up, Volume
-                 * down, Play, Next); right of the picture is A, left of it Up and Down; Start and Select in the menu.
-                 * Turned on from the menu as on the R1, where closing the menu left the game paused for good */
+            {   /* Held sideways: the side keys along the top, power key at the left end,
+                                  * only the game on screen. Along the top: Left, B, A, Right; right of
+                                  * the picture A, left of it Up and Down; Start and Select in the menu. */
                 static uint16_t up[ARC_PIC_W*GB_H*ARC_SCALE];
                 #define ARC_ROW(txt) ({lv_obj_t *r_=NULL;for(uint32_t i_=0;i_<lv_obj_get_child_count(acts);i_++){lv_obj_t *c_=lv_obj_get_child(acts,i_);if(has_text(c_,txt))r_=c_;}r_;})
                 assert(!arc_opt.side && arc_opt.fx==ARC_FX_NONE && !arc.paused && !arc.sheet);
@@ -2203,7 +2312,7 @@ static void b9_tests(void) {
                 assert(arcade_key(BUTTON_LEFT,false) && arc.keys==GB_B);arcade_key(BUTTON_LEFT,true);
                 assert(arcade_key(BUTTON_RIGHT,false) && arc.keys==GB_RIGHT);
                 /* Right has a line of its own: with A (jump right) or B (run right) */
-                /* (Rockbox sends the keys held together as one code: once dropped, so running and jumping never did) */
+                /* (Rockbox sends keys held together as one code) */
                 assert(arcade_key(BUTTON_RIGHT|BUTTON_DOWN,false) && arc.keys==(GB_RIGHT|GB_A));arcade_key(BUTTON_DOWN,true);assert(arc.keys==GB_RIGHT);
                 assert(arcade_key(BUTTON_RIGHT|BUTTON_LEFT,false) && arc.keys==(GB_RIGHT|GB_B));arcade_key(BUTTON_LEFT,true);arcade_key(BUTTON_RIGHT,true);
                 assert(!arc.keys);
@@ -2663,7 +2772,7 @@ static void bt13_tests(void)
     printf("PASS: pairing: the passkey is shown on its own page, Pair pairs.\n");
     sl_bt_demo_index = -1; sl_bt_demo_devices[2].paired = false; frame(4100); frame(100);
 
-    /* a PIN to type (#168); a wrong one fails and says so on the row */
+    /* a PIN to type; a wrong one fails and says so on the row */
     sl_bt_demo_ask_kind = HIBY_BT_ASK_PIN;
     bt_tap_label(sl_bt_body, "Nearby headphones"); frame(100); frame(100); frame(400);
     assert(sl_bt_ask_ta && find_label(sl_bt_ask_page_obj, "Pair"));
@@ -2754,9 +2863,9 @@ static void bt13_tests(void)
     bt_tap_label(sl_bt_body, "Studio headphones"); frame(100); frame(100);
     assert(sl_bt_state.routed);
     printf("PASS: a slow or stuck Bluetooth never blocks the UI; the watchdog lets go at 180 s and says why.\n");
-    {   /* after a forced reboot (a tester, 5 Nov: "the Bluetooth toggle does nothing"): left on, the stack never
-         * answers. The panel's tile opens the page; once the power-on is let go the page stops asking (each
-         * ask hung for 45 s and kept the switch grey for good) and says so, and the switch tries again */
+    {   /* after a forced reboot the stack, left on, never answers: the panel's tile
+                  * opens the page, the page stops asking once the power-on is let go and
+                  * says so, and the switch tries again */
         while (npages > 1) { page_pop(); frame(500); }
         sl_bt_known = false; sl_bt_silent = false; sl_bt_demo_hang = true;
         sl_bt_startup(); frame(100);
@@ -3243,7 +3352,7 @@ static void sw_shots(const char *dir)
     }
     au_apply(0, 0, 0);
 }
-/* ------------------------------------------------------- artist photos */
+/* artist photos */
 /* the artist's photo under o: the one picture there with an alpha plane (the covers have none) */
 static lv_obj_t *find_image(lv_obj_t *o) {
     if (lv_obj_check_type(o, &lv_image_class)) {
@@ -3336,9 +3445,8 @@ static void artist_photo_checks(void) {
     assert(test_artist_starts == starts + 1 && test_artist_made == made && !find_image(body));
     assert(lv_obj_get_child_count(body) == n0 && n0 == 4 && lv_obj_get_child(body, 0) == amount && lv_obj_get_y(amount) == y0);
     page_pop(); frame(500);
-    /* Hebrew: "3 albums · 12 songs · 58 min" from the right edge, each count by its own word and דק׳'s mark
-     * at its end (a "·" read as left-to-right had put 12 by the albums and 58 by the songs, the line on the
-     * left); a server album's "2001 · 6 songs · 21 min" the same */
+    /* Hebrew: "3 albums · 12 songs · 58 min" from the right edge, each count by its
+         * own word and דק׳'s mark at its end; a server album's "2001 · 6 songs · 21 min" the same */
     {   int l0 = global_settings.sloppy_language; global_settings.sloppy_language = 4;
         appearance_reload(NULL); frame(600); while (npages > 1) { page_pop(); frame(300); }
         artist_page(0); frame(500);
@@ -3460,10 +3568,9 @@ static void artist_photo_looks(const char *dir) {
     appearance_reload(NULL); frame(600);
     artist_photo_file("/Music/Mira Sol/", NULL);
 }
-/* SLOPPY_PAIR_SHOTS=<dir>: Play and Shuffle on the artist (with a photo), album, genre, tag artist,
- * playlist, Not played yet and podcast pages, and the Sound page's outputs, in Hebrew and Arabic, dark and
- * light, Standard and Largest; then Now Playing's repeat-one badge and an A-B loop on Classic and Glass,
- * dark and light, in English and Hebrew */
+/* SLOPPY_PAIR_SHOTS=<dir>: Play and Shuffle on every page that has the pair, and the Sound page's
+ * outputs, in Hebrew and Arabic, dark and light, Standard and Largest; then Now Playing's
+ * repeat-one badge and an A-B loop on Classic and Glass, in English and Hebrew */
 static void pair_shots(const char *dir)
 {
     static const int langs[] = { 4, 5 };
@@ -3537,7 +3644,7 @@ static bool given_back(const void *p, size_t n)
     for (const unsigned char *b = (const unsigned char *)a; b < (const unsigned char *)e; b++) if (*b) return false;
     return e > a;
 }
-/* stars (1.3 review): on the sheet the stars not given draw at the 30 % it
+/* stars: on the sheet the stars not given draw at the 30 % it
  * asks for, the very colour the screen audit reads, not at full strength;
  * Top rated counts its songs in the language's own words, Hebrew on the right */
 static void rt_look_tests(int t)
@@ -3583,13 +3690,13 @@ static bool trouble_after(const char *prev)
 {
     if (log_fd>=0) { sim_close(log_fd); log_fd=-1; }
     log_started=log_rotated=false;sl_trouble_start=false;
-    fake_put(ROCKBOX_DIR "/sloppy/sloppy.log",prev,strlen(prev));
+    fake_put(ROCKBOX_DIR "/gabagool/sloppy.log",prev,strlen(prev));
     sl_log("start again");
     return sl_trouble_start;
 }
 static void trouble_tests(void)
 {
-    #define LG(n) ROCKBOX_DIR "/sloppy/" n
+    #define LG(n) ROCKBOX_DIR "/gabagool/" n
     #define HEAD(s) "[      0.00] last start: ended without a clean shutdown, " s " s in (a freeze and a reset, a crash or the battery); its last lines:\n"
     /* quick, and the start before it quick too: trouble; the new head says how long it ran */
     assert(trouble_after(HEAD("12") "    | [  12.00] x\n[   1.00] start\n[  20.00] cover flow\n"));
@@ -3712,7 +3819,8 @@ static void trouble_tests(void)
         for(int l=1;l<=SL_LANG_LAST;l++){global_settings.sloppy_language=l;
             for(unsigned k=0;k<ARRAYLEN(words);k++)assert(strcmp(sl_tr(words[k]),words[k])!=0);
             for(unsigned k=0;k<ARRAYLEN(words);k+=6){char t[NOTE_TITLE],b[NOTE_BODY];const char *m=sl_tr(words[k]);note_split(m,t,b);
-                assert(strlen(t)+(b[0]?strlen(b)+2:0)==strlen(m));}}
+                size_t sep=b[0]?strlen(m)-strlen(t)-strlen(b):0;   /* ". ", or 。 in Japanese and Chinese */
+                assert(!strncmp(m,t,strlen(t)) && (!b[0] || (!strcmp(m+strlen(m)-strlen(b),b) && (sep==2||sep==3))) && (b[0] || strlen(t)==strlen(m)));}}
         global_settings.sloppy_language=l0; }
     sl_trouble_start=false;global_settings.sloppy_notifications=notes0;test_status=st0;queued=q0;started=s0;
     for(int i=0;i<3;i++)queue_tracks[i]=qt0[i];
@@ -3721,6 +3829,7 @@ static void trouble_tests(void)
     printf("PASS: after two starts that ended within a minute, nothing plays by itself and a private note offers to skip the song\n");
 }
 int main(void) {
+    global_settings.sloppy_crash_asked=1;   /* the start-up question about reports: its own test asks it */
     if (system("mkdir -p '" SIM_ROOT "' '" SIM_TMP "'")) return 1;
     if (getenv("SLOPPY_LOG_DUMP")) atexit(log_dump_atexit);
     sl_share_web_port=sl_share_ls_port=0;   /* any free ports: the Mac may run the real ones */
@@ -3774,7 +3883,7 @@ int main(void) {
     touch=lv_indev_create();lv_indev_set_type(touch,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(touch,touch_read);
     styles_init();
     /* the R1 makes the styles at the splash, before the settings are read:
-     * a light theme from boot used to keep dark pages under light text */
+         * a light theme from boot must not leave dark pages under light text */
     { lv_style_value_t v;global_settings.sloppy_theme=1;styles_retheme();
       lv_style_get_prop(&st_page,LV_STYLE_BG_COLOR,&v);assert(lv_color_to_u32(v.color)==(0xff000000|C_BG));
       lv_style_get_prop(&st_sub,LV_STYLE_TEXT_COLOR,&v);assert(lv_color_to_u32(v.color)==(0xff000000|C_SUB));
@@ -3805,7 +3914,7 @@ int main(void) {
           lv_obj_invalidate(splash);clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t0);frame(0);clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t1);
           long redraw_us=(t1.tv_sec-t0.tv_sec)*1000000L+(t1.tv_nsec-t0.tv_nsec)/1000;
           printf("splash: poster built and drawn in %ld us (redraw %ld us); the old wordmark drew in %ld us\n",poster_us,redraw_us,word_us); }
-        splash_fade_out();frame(0);frame(150);shot_now("splash-out.ppm");frame(400);
+        splash_fade_out();frame(0);frame(150);shot_now("splash-out.ppm");for(int i=0;i<115;i++)frame(20);   /* its send-off ends by 2.3 s */
         assert(!splash && lv_obj_get_child_count(lv_layer_top())==top);
     }
     fixture();
@@ -3813,6 +3922,25 @@ int main(void) {
     assert(sl_lib.n_dirs>=1&&!strcmp(TP(42),"/Music/song-42.flac")&&sl_track_path_is(42,"/Music/song-42.flac")&&!sl_track_path_is(42,"/Music/song-4.flac"));
     assert(sl_track_hist_hash(42)==sl_hist_hash("/Music/song-42.flac")&&sl_lib_find_path("/Music/song-42.flac")==42&&sl_track_same_file(42,42)&&!sl_track_same_file(42,43));
     home_page();mini_build();np_build();statusbar_build();statusbar_update();frame(0);frame(160);shot_now("home-intro.ppm");frame(300);shot("home.ppm");
+    {   /* Low Battery Mode: on by itself at 20 % off the cable, off again past 80 % on it; on by hand stays */
+        int lv=test_level,bd=global_settings.battery_display;global_settings.sloppy_lowbat=0;global_settings.sloppy_lowbat_auto=20;
+        lowbat_tick(50,false);assert(!global_settings.sloppy_lowbat);
+        lowbat_tick(20,false);assert(global_settings.sloppy_lowbat==2&&sl_lowbat());assert(nh.n&&!strcmp(nh.list[0].key,"lowbat")&&nh.list[0].action==NA_LOWBAT);
+        {struct sl_sleep_why w={.dark_ms=SL_SLEEP_LOWBAT_MS};assert(!sl_sleep_blocker(&w));w.dark_ms=SL_SLEEP_LOWBAT_MS-1;assert(sl_sleep_blocker(&w));}
+        
+        assert(sl_power_sleep_ms()==30000u);
+        lowbat_tick(79,true);assert(global_settings.sloppy_lowbat==2);
+        lowbat_tick(80,true);assert(!global_settings.sloppy_lowbat);
+        global_settings.sloppy_lowbat=1;lowbat_tick(90,true);assert(global_settings.sloppy_lowbat==1);
+        global_settings.sloppy_lowbat=0;global_settings.sloppy_lowbat_auto=30;lowbat_tick(31,false);assert(!global_settings.sloppy_lowbat);lowbat_tick(30,false);assert(global_settings.sloppy_lowbat==2);
+        note_open(NA_LOWBAT);assert(!global_settings.sloppy_lowbat);global_settings.sloppy_lowbat_auto=20;lowbat_tick(90,true);
+        global_settings.sloppy_lowbat=1;
+        global_settings.battery_display=1;test_level=18;
+        statusbar_update();assert(lv_color_eq(lv_obj_get_style_text_color(sb_batt,0),lv_color_hex(SB_LOWBAT_INK)));shot("lowbat-status.ppm");
+        {uint32_t ink=sb_ink;sb_set_ink(0x182735);statusbar_update();assert(lv_color_eq(lv_obj_get_style_text_color(sb_batt,0),lv_color_hex(SB_LOWBAT_INK_DEEP)));   /* over a light bar: the deep amber */
+         sb_set_ink(ink);statusbar_update();assert(lv_color_eq(lv_obj_get_style_text_color(sb_batt,0),lv_color_hex(SB_LOWBAT_INK)));}
+        global_settings.sloppy_lowbat=0;global_settings.battery_display=bd;test_level=lv;statusbar_update();frame(100);
+        lowbat_tick(lv>0?lv:50,false); }
     if (getenv("SLOPPY_HOMELOOKS")) {   /* SLOPPY_HOMELOOKS=1: the Cards home on each wallpaper, both themes, then exit */
         static const int walls[]={0,1,2,3,4,5,6,7,8};
         for(int th=0;th<2;th++)for(unsigned w=0;w<sizeof walls/sizeof walls[0];w++){
@@ -4177,12 +4305,12 @@ int main(void) {
         shot_now("statusbar-charging.ppm");
         test_charging=false;statusbar_update();assert(lv_obj_has_flag(sb_bolt,LV_OBJ_FLAG_HIDDEN));
     }
-    {   /* Music: the search bar, then six tiles with their counts and ten low cards (Books, Podcasts, then a music server's Server before Radio); Songs opens with a big Shuffle */
+    {   /* Music: the search bar, then six tiles with their counts and eleven low cards (Books, Podcasts, then a music server's Server before Radio, Files last); Songs opens with a big Shuffle */
         music_page();frame(500);
         lv_obj_t *body=lv_obj_get_child(pages[npages-1],1);
-        if(lv_obj_get_child_count(body)!=17)body=lv_obj_get_child(pages[npages-1],0);
-        assert(lv_obj_get_child_count(body)==17);
-        assert(find_label(body,"Server"));
+        if(lv_obj_get_child_count(body)!=18)body=lv_obj_get_child(pages[npages-1],0);
+        assert(lv_obj_get_child_count(body)==18);
+        assert(find_label(body,"Server")&&find_label(body,"Files"));   /* Files last */
         {   /* a deliberate fold: the first low row ends a gutter above the mini player, the next starts under it */
             lv_area_t a,b;lv_obj_get_coords(lv_obj_get_child(body,7),&a);lv_obj_get_coords(lv_obj_get_child(body,9),&b);
             assert(a.y2+1==H-SL_FLOAT-82-SL_GUTTER && b.y1>=H-SL_FLOAT-82);
@@ -4198,7 +4326,7 @@ int main(void) {
              * while the page scrolls on; a tile's handle can't take it among the cards */
             lv_obj_t *rw=lv_obj_get_parent(find_label(pages[npages-1],"Radio"));
             int sl=0;while(sl<mua[1].n&&mua[1].rows[sl]!=rw)sl++;
-            assert(mua[0].n==6&&mua[1].n==MU_N-6&&sl==MU_N-7);
+            assert(mua[0].n==6&&mua[1].n==MU_N-6&&sl==MU_N-8);   /* Radio, then Files last */
             lv_obj_scroll_to_view_recursive(rw,LV_ANIM_OFF);frame(300);
             lv_area_t a,b;lv_obj_get_coords(lv_obj_get_child(rw,2),&a);lv_obj_get_coords(mua[1].body,&b);   /* name, eye, handle */
             t_x=(a.x1+a.x2)/2;t_y=(a.y1+a.y2)/2;t_down=true;frame(30);
@@ -4227,7 +4355,7 @@ int main(void) {
         assert(mu_defs[mu_order[ra+1]].act==ACT_ALBUMARTISTS && mu_defs[mu_order[ra+2]].act==ACT_GENRES);
         mu_read=false;mu_load();assert(mu_defs[mu_order[ra]].act==ACT_WEBRADIO && mu_hidden[5]);
         page_pop();frame(300);music_page();frame(500);shot("music-arranged.ppm");
-        body=lv_obj_get_child(pages[npages-1],1);assert(lv_obj_get_child_count(body)==16 && !find_label(pages[npages-1],"Loved"));   /* seventeen, less Loved */
+        body=lv_obj_get_child(pages[npages-1],1);assert(lv_obj_get_child_count(body)==17 && !find_label(pages[npages-1],"Loved"));   /* eighteen, less Loved */
         page_pop();frame(400);
         remove(MU_FILE);mu_read=false;mu_load();
         {   /* the Tiles home as arranged: places, sizes, live faces and shades come back after Cards, another theme and a restart */
@@ -4343,13 +4471,14 @@ int main(void) {
             assert(find_label(pages[npages-1],"Play") || has_text(pages[npages-1],"Play"));
             lv_obj_t *pb=NULL;for(lv_obj_t *l=find_label(pages[npages-1],LV_SYMBOL_PLAY "  Play");l;l=NULL){pb=l;while(pb&&!lv_obj_has_flag(pb,LV_OBJ_FLAG_CLICKABLE))pb=lv_obj_get_parent(pb);}
             assert(pb);int st=test_status;lv_obj_send_event(pb,LV_EVENT_CLICKED,NULL);frame(200);
+            if(lf.ord){int at=lf.at;assert(heard_waiting());frame(400);assert(lf.at==at);heard.at=0;   /* the rest waits for the first song's sound */
+                test_cover_owed=true;frame(400);assert(lf.at==at);test_cover_owed=false;}   /* and for its cover, made once the song is open */
             for(int i=0;i<400&&lf.ord;i++)frame(50);   /* a long one fills in after the music starts */
             assert(queued==songs);
             test_status=st;if(np_open)np_hide(0);frame(300);page_pop();frame(400);
         }
         artist_photo_checks();   /* artist.jpg on the artist page */
-        {   /* Shuffle all on a long list: not the library's first title every time (a user: "every time
-             * I hit shuffle it plays" the same song; the long list kept the song at 0 first) */
+        {   /* Shuffle all on a long list: not the library's first title every time */
             int n=sl_lib.n_tracks;assert(n>LF_FIRST*2);
             int st=test_status,first=sl_lib.songs_by_title[0],same=0,seen[5];
             for(int r=0;r<5;r++){
@@ -4357,7 +4486,7 @@ int main(void) {
                 seen[r]=lf.ord[0];if(seen[r]==first)same++;
                 /* every song still there once */
                 char *hit=calloc((size_t)n,1);for(int i=0;i<n;i++){assert(lf.ord[i]>=0&&lf.ord[i]<n&&!hit[lf.ord[i]]);hit[lf.ord[i]]=1;}free(hit);
-                for(int i=0;i<400&&lf.ord;i++)frame(50);
+                heard.at=0;for(int i=0;i<400&&lf.ord;i++)frame(50);
                 current_tick+=977;
             }
             assert(same<=1);
@@ -4419,7 +4548,7 @@ int main(void) {
             sleep_tile_tap();assert(sleep_choice==3&&!strcmp(qp_tile_label(4,lb,sizeof lb),"60 min"));
             sleep_tile_tap();assert(!sleep_choice&&global_settings.sloppy_sleep_timer==3);
             test_status=AUDIO_STATUS_PLAY;sleep_tile_tap();sleep_end_poll(250);assert(is_playing()&&sleep_choice==3);
-            /* the last 30 s ease down to silence (#38): asked once, for the time left, then let go at the end */
+            /* the last 30 s ease down to silence: asked once, for the time left, then let go at the end */
             {int n=test_sleep_fades;sleep_end_ms=sl_ms()+45000;sleep_end_poll(1000);assert(test_sleep_fades==n);
              sleep_end_ms=sl_ms()+29500;sleep_end_poll(1000);assert(test_sleep_fades==n+1&&test_sleep_fade==30*HZ-HZ/2&&!test_sleep_fade_voice&&sleep_fading);
              sleep_end_poll(1000);assert(test_sleep_fades==n+1);   /* once */
@@ -4516,7 +4645,7 @@ int main(void) {
         frame(200);touch_at(200,H-50,false);for(int k=0;k<12;k++)frame(50);
         assert(audio_prevs==prev+1 && audio_nexts==next+2 && !np_open && lv_obj_get_style_translate_x(mini_txt,0)==0 &&
                lv_obj_get_style_translate_x(mini_peek,0)==MINI_STEP && !strcmp(lv_label_get_text(mini_title),"Blue Hours"));
-        {   /* the cover (P1): none while its thumbnail is not made, never a stand-in; when it is, it fades in as the words make room */
+        {   /* the cover: none while its thumbnail is not made, never a stand-in; when it is, it fades in as the words make room */
             char keep[MAX_PATH];strlcpy(keep,test_track.path,sizeof keep);sl_track_path(0,test_track.path,sizeof test_track.path);
             bool ra=test_real_art;test_real_art=false;mini_art_path[0]=0;mini_art_show(-1,false);mini_update();frame(0);
             assert(lv_obj_has_flag(mini_art,LV_OBJ_FLAG_HIDDEN) && lv_obj_get_style_x(mini_lane,0)==SL_INSET && mini_txt_w==MINI_TXT_W);
@@ -4626,9 +4755,8 @@ int main(void) {
         sl_bt_demo_index=-1;frame(4100);frame(100);assert(!sl_bt_state.connected);
     }
     page_pop();frame(400);assert(!sl_bt_page_obj);
-    {   /* Bluetooth's output delay (a second test R1: 1.7 s): what is drawn follows
-         * what is heard. The progress bar and the time, the lyrics, and
-         * the spectrum's window all trail Rockbox's position by it. */
+    {   /* Bluetooth's output delay: what is drawn follows what is heard. The bar,
+                  * the time, the lyrics and the spectrum's window trail Rockbox's position by it. */
         unsigned long el0=test_track.elapsed,len0=test_track.length;
         test_track.length=240000;test_track.elapsed=10000;
         sl_test_out_latency_ms=0;assert(visible_elapsed(&test_track)==10000);
@@ -4669,11 +4797,11 @@ int main(void) {
     sl_files_page("/Lots",0);frame(500);assert(objects(pages[npages-1])<500);page_pop();frame(500);
     sl_files_page("/Lots",72);frame(500);assert(objects(pages[npages-1])<500);page_pop();frame(500);
     {   /* batch 7: Files on the sandboxed card (/Card, in memory) */
-        /* natural order: digit runs as numbers (#164) */
+        /* natural order: digit runs as numbers */
         static const char *const want[] = { "Disc 1", "disc 2", "Disc 9", "Disc 10", "Track 01", "Track 1b", "Track 2", "Track 10", "track 10a", "Track 100" };
         for (unsigned i = 0; i + 1 < sizeof want / sizeof want[0]; i++) assert(sl_natcmp(want[i], want[i + 1]) < 0 && sl_natcmp(want[i + 1], want[i]) > 0);
         assert(sl_natcmp("a", "a") == 0 && sl_natcmp("Track 1", "Track 01") < 0 && sl_natcmp("x9", "x10") < 0);
-        /* every extension Rockbox's metadata table plays is shown (#100): read from the source */
+        /* every extension Rockbox's metadata table plays is shown: read from the source */
         FILE *mf = fopen("sloppyos/lib/rbcodec/metadata/metadata.c", "r");
         assert(mf);
         char ln[512]; int exts = 0;
@@ -4686,12 +4814,12 @@ int main(void) {
         fclose(mf);
         assert(exts > 60 && sl_audio_name("x.MOD") && sl_audio_name("y.wv") && sl_audio_name("z.dsf") && !sl_audio_name("notes.txt") && !sl_audio_name("mp3"));
         printf("PASS: Files shows every format Rockbox decodes (%d extensions, read from metadata.c).\n", exts);
-        /* a value the screens can pick is one config.cfg can keep: a table that leaves it out loads the default (Your picture
-         * as a wallpaper was plain again after every start) */
+        /* a value the screens can pick is one config.cfg can keep: a table that leaves it out
+                 * loads the default after every start */
         {   FILE *sf=fopen("sloppyos/apps/settings_list.c","r");assert(sf);
             static char src[400000];size_t sn=fread(src,1,sizeof src-1,sf);src[sn]=0;fclose(sf);
             static const struct { const char *cfg; int top; } want[] = {
-                { "sloppy home wallpaper", WALL_CUSTOM }, { "sloppy lock wallpaper", WALL_CUSTOM }, { "sloppy theme", 3 },
+                { "sloppy home wallpaper", WALL_LAST }, { "sloppy lock wallpaper", WALL_LAST }, { "sloppy theme", 3 },
                 { "sloppy home style", 2 }, { "sloppy now playing style", 3 }, { "sloppy language", SL_LANG_LAST },
                 { "sloppy text size", SL_TEXT_STEPS - 1 }, { "sloppy screen sleep", 2 }, { "sloppy shuffle albums", 1 },
                 { "sloppy line out", 1 }, { "sloppy untouched", 1 } };
@@ -4727,7 +4855,7 @@ int main(void) {
         { bool last = false; for (int s2 = 0; s2 < FM_SLOTS; s2++) if (hv->idx[s2] == 1999 && hv->rows[s2]) last = true; assert(last); }
         assert(objects(pages[npages - 1]) < 160);
         page_pop(); frame(400);
-        /* a cue sheet as its tracks: a track plays the file from its index (#163) */
+        /* a cue sheet as its tracks: a track plays the file from its index */
         sl_files_page(AU_LIVE, 0); frame(400);
         struct fm_view *lv2 = fm_find(AU_LIVE);
         assert(lv2 && lv2->n == 3 && lv2->e[1].kind == FK_CUE);
@@ -4760,7 +4888,7 @@ int main(void) {
         fm_open_entry(v, hk); for (int i = 0; i < 6; i++) frame(30);
         assert(find_label(pages[npages - 1], "This picture is too big to open here"));
         page_pop(); frame(300); sim_remove(AU_KITE "/huge.png"); fm_reload(v);
-        {   /* RD #5: the side keys step through a folder's pictures in place, and turn a text's pages */
+        {   /* the side keys step through a folder's pictures in place, and turn a text's pages */
             unsigned char b5[1800]; memset(b5, 0x5a, sizeof b5);
             fake_put(AU_KITE "/back.jpg", b5, sizeof b5); fake_put(AU_KITE "/zoo.jpg", b5, sizeof b5); fm_reload(v);
             int ck = -1; for (int k = 0; k < v->n; k++) if (!strcmp(fm_name(v, k), "cover.jpg")) ck = k;
@@ -4809,7 +4937,7 @@ int main(void) {
         fm_name_page(v, -1); frame(300);
         assert(!strcmp(lv_textarea_get_text(fm_nm_ta), "New folder 2"));
         page_pop(); frame(300);
-        /* picking files (#37): two songs and a folder to the queue */
+        /* picking files: two songs and a folder to the queue */
         int ks[3] = { 2, 3, 0 };   /* 01 Morning Wire and 2 Paper Kite (two folders now) */
         test_status = AUDIO_STATUS_PLAY; started = 0; queued = 1; queue_tracks[0] = 1;
         sel_start(SEL_FILES, v, v->page, 2); frame(100);
@@ -4871,9 +4999,8 @@ int main(void) {
         { lv_event_t ev; memset(&ev, 0, sizeof ev); ev.user_data = (void *)FM_KEEP_BOTH; fm_conflict_cb(&ev); } frame(600);
         assert(fake_equals(AU_KITE "/New folder/notes.txt", "older notes") && fake_find(AU_KITE "/New folder/notes 2.txt") >= 0 && fake_find(AU_KITE "/notes.txt") < 0);
         assert(pages[npages - 1] == v->page && lbf_log_has("files: moved"));
-        /* A list read again while scrolled (after a move or copy out of a long
-         * folder): emptying it scrolls it to its top, and that event must not
-         * make rows in the host just deleted (it froze an R1 for good). */
+        /* A list read again while scrolled: emptying it scrolls it to its top, and that
+                 * event must not make rows in the host just deleted (a permanent freeze). */
         lv_obj_scroll_to_y(v->body, 300, LV_ANIM_OFF); frame(50);
         fm_reload(v); frame(100);
         assert(v->host && lv_obj_is_valid(v->host));
@@ -4909,7 +5036,7 @@ int main(void) {
         assert(!fake_any(".part"));
         assert(lbf_log_has("files: copy done"));
         assert(fake_opendirs == 0);    /* every folder opened was closed */
-        {   /* delete (#91): off by default; on, a held entry and the picking bar offer it, and it always asks */
+        {   /* delete: off by default; on, a held entry and the picking bar offer it, and it always asks */
             assert(!global_settings.sloppy_files_delete);
             fake_put(AU_KITE "/old notes.txt", "x", 1); fm_reload(v);
             int tk = -1; for (int k = 0; k < v->n; k++) if (!strcmp(fm_name(v, k), "old notes.txt")) tk = k;
@@ -4988,6 +5115,42 @@ int main(void) {
             fm_do(v, FA_DELETE, &bk, 1); frame(300);
             fd_go_cb(NULL); for (int i = 0; i < 40 && fdl.running; i++) frame(16);
             assert(!sim_dir_exists(AU_KITE "/Big") && !fake_any("/Big/"));
+            /* an album off the card from its sheet: the same question, its songs named,
+             * Delete takes every file and the album's page goes with the question */
+            {
+                struct sl_lib keep = sl_lib;
+                static struct sl_track dt[3]; static struct sl_album da[1];
+                static int dtr[3] = { 0, 1, 2 }, dby[1] = { 0 }, dsongs[3] = { 0, 1, 2 };
+                static const char *const dn[3] = { "First", "Second", "Third" };
+                for (int i = 0; i < 3; i++)
+                {
+                    char pth[80]; snprintf(pth, sizeof pth, "/Music/Gone Album/%d %s.flac", i + 1, dn[i]);
+                    tpath(&dt[i], strdup(pth)); dt[i].title = dn[i]; dt[i].album = 0; dt[i].num = i + 1; fake_put(pth, "x", 1);
+                }
+                da[0].title = "Gone Album"; da[0].artist = "Someone"; da[0].tracks = dtr; da[0].n_tracks = 3;
+                sl_lib.tracks = dt; sl_lib.n_tracks = 3; sl_lib.albums = da; sl_lib.n_albums = 1;
+                sl_lib.albums_by_title = dby; sl_lib.albums_by_artist = dby; sl_lib.songs_by_title = dsongs;
+                int base = npages;
+                album_page(0); frame(400);
+                album_acts_open(0, false); frame(300);
+                lv_obj_t *dl = find_label(acts, "Delete album"); assert(dl);
+                lv_obj_send_event(lv_obj_get_parent(dl), LV_EVENT_CLICKED, NULL); frame(500);
+                assert(npages == base + 2 && find_label(pages[npages - 1], "Delete \"Gone Album\"?") && find_label(pages[npages - 1], "Second")
+                       && find_label(pages[npages - 1], "This removes them from the card and can't be undone."));
+                shot("album-delete.ppm");
+                lv_obj_send_event(lv_obj_get_parent(find_label(pages[npages - 1], "Delete")), LV_EVENT_CLICKED, NULL);
+                for (int i = 0; i < 20 && fdl.running; i++) frame(50);
+                frame(400);
+                assert(fake_find("/Music/Gone Album/1 First.flac") < 0 && fake_find("/Music/Gone Album/2 Second.flac") < 0
+                       && fake_find("/Music/Gone Album/3 Third.flac") < 0);
+                assert(npages == base && lbf_log_has("files: delete done"));
+                sl_lib = keep;
+                /* not offered while Files may not delete */
+                global_settings.sloppy_files_delete = 0;
+                album_acts_open(0, false); frame(300); assert(!find_label(acts, "Delete album")); acts_close(); frame(300);
+                global_settings.sloppy_files_delete = 1;
+                printf("PASS: an album's songs deleted from its sheet: asked first, every file gone, its page closed; offered only when Files may delete\n");
+            }
             /* off again: no Delete anywhere */
             global_settings.sloppy_files_delete = 0;
             fm_acts(v, 0); frame(300); assert(!find_label(acts, "Delete")); acts_close(); frame(300);
@@ -4997,7 +5160,7 @@ int main(void) {
         test_status = 0; queued = 0; started = -1;
         printf("PASS: Files: natural order, every format, cue sheets, viewers, rename, new folder, picking, playlists by path, move and copy that never replace, delete that asks.\n");
     }
-    {   /* batch 7: 600 playlists: no cap anywhere, in search, picked and deleted together (#110) */
+    {   /* batch 7: 600 playlists: no cap anywhere, in search, picked and deleted together */
         char saved_dir[sizeof global_settings.playlist_catalog_dir];
         strlcpy(saved_dir, (char *)global_settings.playlist_catalog_dir, sizeof saved_dir);
         fake_card_reset(); mkdir(FAKE_CARD "/Playlists");
@@ -5054,8 +5217,8 @@ int main(void) {
         assert(n == 0 && miss == PLS_MAX);
         free(l); remove(FAKE_CARD "/Windows.m3u");
     }
-    {   /* PS14: playlist work timed (host CPU; the card's writes are the R1's cost): a new one of 500
-         * songs, 500 more added, opened, renamed, deleted; each as the pages do it */
+    {   /* playlist work timed (host CPU; the card's writes are the R1's cost): a new one of 500
+                  * songs, 500 more added, opened, renamed, deleted; each as the pages do it */
         char saved_dir[sizeof global_settings.playlist_catalog_dir];
         strlcpy(saved_dir, (char *)global_settings.playlist_catalog_dir, sizeof saved_dir);
         fake_card_reset(); mkdir(FAKE_CARD "/Playlists");
@@ -5129,8 +5292,8 @@ int main(void) {
         mn_set_bpm(1000);assert(mn_bpm==250);mn_set_bpm(1);assert(mn_bpm==30);mn_set_bpm(120);mn_beats=4;
         page_pop();frame(500);assert(!mn_timer && !mn_page_obj);
     }
-    {   /* Flip a Coin's faces are painted in slices while home sits idle (all
-         * at once on open took 1.4 s on the R1), and come out the same */
+    {   /* Flip a Coin's faces are painted in slices while home sits idle (all at
+                  * once on open stalls the R1 for over a second), and come out the same */
         static lv_color32_t whole[2][COIN_TEX*COIN_TEX];
         assert(npages==1 && !coin_art_ready);
         coin_paint(0);memcpy(whole,coin_tex,sizeof whole);
@@ -5146,9 +5309,8 @@ int main(void) {
         coin_warm(warm);                                          /* done: the timer deletes itself */
         printf("coin faces: %d idle slices, worst %u ms\n",slices,worst);
     }
-    {   /* Back slides two pictures with the memory an R1 has (12-18 MB free in its
-         * Nov logs): a 24 MB bar left it the live slide, 60-80 ms a frame. Near
-         * the floor it still slides live, borrowing nothing. */
+    {   /* Back slides two pictures with the memory an R1 has (12-18 MB free): a 24 MB
+                  * bar would leave it the live slide. Near the floor it still slides live. */
         assert(npages==1 && !ps.page);
         sl_mem_test_kb=16384;
         sl_library_page();for(int i=0;i<30;i++)frame(16);
@@ -5290,7 +5452,7 @@ int main(void) {
     /* Chess: the new game sheet, tap and drag moves with their hints, the
      * computer on its own thread, undo, review, promotion, every draw rule,
      * the game over card, and the save. */
-    mkdir(".rockbox");mkdir(".rockbox/sloppy");remove(".rockbox/sloppy/chess.dat");
+    mkdir(".rockbox");mkdir(".rockbox/gabagool");remove(".rockbox/gabagool/chess.dat");
     chess_loaded=false;chess_page();frame(500);
     assert(chess_page_obj && chess_art_ready && chess_sheet_shown && chess_on_top());   /* nothing to continue: the sheet */
     {   /* the pieces' sprites: a row's pixels far from a part are not worked out, and every sprite the game
@@ -5603,7 +5765,7 @@ int main(void) {
     assert(snake_level_banner_until>sl_ms() && strstr(lv_label_get_text(snake_overlay_label),"Level 2"));
     shot("snake-levels.ppm");
     page_pop();frame(500);assert(snake_timer==NULL);
-    mkdir(".rockbox");mkdir(".rockbox/sloppy");
+    mkdir(".rockbox");mkdir(".rockbox/gabagool");
     radio_page();frame(500);shot("radio.ppm");
     double coins_before=radio_state.listeners;
     lv_obj_send_event(radio_dial,LV_EVENT_CLICKED,NULL);assert(radio_state.listeners>coins_before);
@@ -5761,7 +5923,7 @@ int main(void) {
     power_sounds(60,true);assert(sfx_last==-1);
     power_sounds(60,false);assert(sfx_last==SFX_SYS_UNPLUG);
     SFX_RESET();power_sounds(60,true);assert(sfx_last==SFX_SYS_CHARGE);
-    /* plugged in with the screen dark: lit on the lock screen for the bubble (#130); unplugged: left dark */
+    /* plugged in with the screen dark: lit on the lock screen for the bubble; unplugged: left dark */
     { bool run=sl_power_running;sl_power_running=true;
       power_sounds(60,false);for(int i=0;i<40&&cb.root;i++)frame(100);assert(!cb.root);
       sl_power.mode=SL_POWER_DARK;sl_power_apply();assert(!test_lcd_on);
@@ -5802,10 +5964,9 @@ int main(void) {
       assert(volume_pct()>=22 && volume_pct()<=28);
       frame(1600);frame(300);assert(lv_obj_has_flag(hud,LV_OBJ_FLAG_HIDDEN));   /* glided out */
       sl_power_running=saved_sl; }
-    /* The level keeps the bar's round ends at every volume and in every
-     * theme, even while it eases after a key press (only the level's strip
-     * is redrawn then): outside the bar's outline nothing changes against
-     * an empty bar, and inside it the fill shows down to the curve. */
+    /* The level keeps the bar's round ends at every volume and theme, even while
+     * it eases after a key press (only the level's strip redrawn): outside the
+     * outline nothing changes, inside it the fill shows down to the curve. */
     { int saved_sl=sl_power_running,saved_th=global_settings.sloppy_theme,saved_v=global_status.volume;sl_power_running=false;
       static uint16_t empty[VOL_HUD_W*VOL_HUD_H];int bad=0,miss=0;
       for(int th=0;th<4;th++){
@@ -5885,26 +6046,23 @@ int main(void) {
         test_status=st;sl_power.mode=SL_POWER_LOCKED;sl_power_apply();
     }
     sl_power_finish_wake();assert(!sl_power_wake_pending && test_lcd_on);
-    {   /* USB mode during the library read (2026-10-23: its open tag database
-         * kept the card from the Mac): the read lets go before Rockbox takes
-         * the card, starts over after, and the update after USB mode waits
-         * for it */
+    {   /* USB mode during the library read: an open tag database keeps the card from
+                  * the Mac, so the read lets go before Rockbox takes the card, starts over
+                  * after, and the update after USB mode waits for it */
         int saved=lib_state,frees=test_lib_frees,begins=test_lib_begins,dbu=db_update_state;
         lib_state=SL_LIB_LOADING;test_lib_begin_state=SL_LIB_LOADING;
         handle_button(SYS_USB_CONNECTED);
         assert(test_lib_frees==frees+1&&test_usb_lib_frees==frees+1);
-        /* 2026-10-23, later: a folder left open (/.rockbox, then the card's
-         * root) kept the card from the Mac for a whole session: none of ours
-         * is open when Rockbox takes the card, nor after */
+        /* a folder left open keeps the card from the Mac for the whole session: none
+                 * of ours is open when Rockbox takes the card, nor after */
         assert(test_usb_dirs_open==0&&fake_dirs_open==0);
         assert(test_lib_begins==begins+1&&lib_state==SL_LIB_LOADING);
         assert(access(DB_USB_NOTE,F_OK)==0&&db_update_state==dbu);
         unlink(DB_USB_NOTE);test_lib_begin_state=SL_LIB_READY;lib_state=saved;
     }
-    {   /* 13 Nov: a new build copied over USB. Rockbox's "reboot now?" never
-         * showed over GabagoolOS and the player sat on the USB screen until
-         * the power key; now it restarts into the new build itself, once the
-         * USB screen has gone and the log is back on the card */
+    {   /* a new build copied over USB: Rockbox's "reboot now?" never shows over
+                  * GabagoolOS, so it restarts into the new build itself, once the USB
+                  * screen has gone and the log is back on the card */
         bool running=sl_power_running;int reboots=test_reboots;
         sl_power_running=true;test_usb_new_build=true;
         handle_button(SYS_USB_CONNECTED);unlink(DB_USB_NOTE);
@@ -5915,10 +6073,8 @@ int main(void) {
         assert(!sloppy_boot_changed());                                     /* the classic UI's: Rockbox asks */
         test_usb_new_build=false;sl_power_running=running;
     }
-    {   /* 5 Nov: the USB screen stayed lit for as long as the Mac was
-         * attached. It goes dark after our sleep time, even when the user's
-         * own timeouts are "always on", and ours (0, the UI's idle policy)
-         * are back after */
+    {   /* the USB screen goes dark after our sleep time, even when the user's own
+                  * timeouts are "always on", and ours (0, the UI's idle policy) are back after */
         int sl0=global_settings.sloppy_sleep,bt0=global_settings.backlight_timeout,bp0=global_settings.backlight_timeout_plugged;
         global_settings.backlight_timeout=0;global_settings.backlight_timeout_plugged=0;
         for (int s=0;s<3;s++) {
@@ -5926,7 +6082,7 @@ int main(void) {
             handle_button(SYS_USB_CONNECTED);unlink(DB_USB_NOTE);
             assert(test_usb_bl_tmo==(int)(sl_power_sleep_ms()/1000)&&test_usb_bl_tmo>=30);
             assert(test_usb_bl_tmo_plugged==test_usb_bl_tmo);
-            assert(test_usb_bl_off==15);   /* that timeout dims; off 15 s on (it stayed dim for 13 min, Nov 10) */
+            assert(test_usb_bl_off==15);   /* that timeout dims; off 15 s on */
             assert(test_bl_tmo==0&&test_bl_tmo_plugged==0&&test_bl_off==0);
         }
         global_settings.sloppy_sleep=sl0;global_settings.backlight_timeout=bt0;global_settings.backlight_timeout_plugged=bp0;
@@ -5937,10 +6093,9 @@ int main(void) {
     assert(!lv_obj_has_flag(sl_power_overlay,LV_OBJ_FLAG_HIDDEN));
     sl_power.mode=SL_POWER_ACTIVE;sl_power_apply();
     frame(500);
-    {   /* 2026-10-23: USB mode reached the Mac from the home screen only. From
-         * every kind of page the interface answers Rockbox (the USB screen)
-         * holding no more of the card than home does, and the USB trace and
-         * sloppy.log name the page it came on */
+    {   /* from every kind of page the interface answers Rockbox (the USB screen)
+                  * holding no more of the card than home does, and the USB trace and
+                  * sloppy.log name the page it came on */
         static void (*const opens[])(void) = { music_page, albums_page, songs_page, sound_page, system_page,
                                                arcade_page, snake_page, chess_page, foryou_page, radio_page, sl_wifi_page };
         sl_power.mode=SL_POWER_ACTIVE;sl_power_apply();
@@ -6020,6 +6175,7 @@ int main(void) {
     assert(!snake_paused);
     {   /* the screen keeps up with the board, only the tiles that changed handed over */
         for(int i=0;i<25;i++)frame(16);
+        for(int i=0;i<200&&snk_card_out;i++)frame(16);   /* the Paused card slides away over 160 ms of the clock: gone first */
         lv_refr_now(NULL);   /* the board may have moved after this frame's refresh */
         lv_area_t a;lv_obj_get_coords(snake_board,&a);long bad=0;int bx0=W,by0=H,bx1=0,by1=0;
         for(int y=0;y<SNAKE_BOARD;y++)for(int x=0;x<SNAKE_BOARD;x++)
@@ -6045,9 +6201,8 @@ int main(void) {
      touch_at(aa.x1+192,aa.y1+140,false);
      assert(snake_started && snake_state.next_dy==-1);
      assert(lv_obj_get_scroll_y(lv_obj_get_child(snake_page_obj,1))==0);}
-    {   /* a quick flick, down and up between two frames, still steers, and
-         * two flicks inside one frame are both kept, in order; a tap is no
-         * turn (swipes missed on a test R1, Nov 12) */
+    {   /* a quick flick, down and up between two frames, still steers, and two
+                  * flicks inside one frame are both kept, in order; a tap is no turn */
         struct sl_snake_state *st=&snake_state;
         snake_reset(false);
         lv_area_t aa;lv_obj_get_coords(snake_board,&aa);int cx=aa.x1+192,cy=aa.y1+210;
@@ -6106,7 +6261,7 @@ int main(void) {
         snk_step_at=snk_now()-period/2;snake_steer(0,1);assert(st->next_dy==-1 && !st->has_queued_turn);
         /* just after a step, a turn re-steers that step: the corner is where the head was */
         /* no food on the board: a random one beside the head made that step
-         * a meal, which is never re-steered (the flake of old) */
+                 * a meal, which is never re-steered */
         snake_reset(false);st->food_x=st->food_y=-1;snake_steer(1,0);assert(snake_started && st->dx==1);
         snk_step_at=snk_now();
         int bx=snk_before.x[0],by=snk_before.y[0];
@@ -6140,7 +6295,7 @@ int main(void) {
     radio_state.listeners=1000000;SFX_RESET();
     lv_obj_send_event(radio_rows[0],LV_EVENT_CLICKED,NULL);assert(sfx_last==SFX_FM_BUY);
     page_pop();frame(300);
-    chess_loaded=false;remove(".rockbox/sloppy/chess.dat");chess_page();frame(100);
+    chess_loaded=false;remove(".rockbox/gabagool/chess.dat");chess_page();frame(100);
     chess_start(0,1,1);frame(200);SFX_RESET();
     chess_tap_square(CH_SQ(4,1));assert(sfx_last==SFX_CHESS_SELECT);
     chess_tap_square(CH_SQ(4,3));assert(sfx_last==SFX_CHESS_MOVE);frame(800);
@@ -6154,7 +6309,7 @@ int main(void) {
     SFX_RESET();chess_tap_square(CH_SQ(3,7));chess_tap_square(CH_SQ(7,3));
     assert(sl_chess_game_status(&chess)==CH_CHECKMATE && sfx_last==SFX_WIN);
     page_pop();frame(300);
-    memset(&chess,0,sizeof chess);chess_loaded=false;remove(".rockbox/sloppy/chess.dat");
+    memset(&chess,0,sizeof chess);chess_loaded=false;remove(".rockbox/gabagool/chess.dat");
     /* Icon sheet: every drawn icon at list, tile and home sizes, on a tile
      * colour and on a card. */
     {
@@ -6736,7 +6891,7 @@ int main(void) {
     appearance_page();frame(500);shot_now("settings-customization.ppm");
     settings_icon_page();frame(500);shot("icon-previews.ppm");
     {   /* a second copy opened and closed must not leave the first one's taps
-         * writing to freed rows (found by the fuzzer) */
+                  * writing to freed rows */
         lv_obj_t *first=pages[npages-1];
         settings_icon_page();frame(500);page_pop();frame(500);assert(pages[npages-1]==first);
         lv_obj_send_event(lv_obj_get_parent(find_label(first,"Classic cog")),LV_EVENT_CLICKED,NULL);
@@ -6789,6 +6944,7 @@ int main(void) {
     }
     /* the song tapped first, at once; the other 9,999 after it, filled in while it plays */
     assert(found && started==0 && queued==100);
+    frame(200);assert(queued==100);heard.at=0;   /* the rest after the first song is heard */
     for(int i=0;i<400&&lf.ord;i++)frame(50);
     assert(queued==10000);
     { /* Up Next over a 10,000-song queue reads file names only for its rows */
@@ -6798,22 +6954,70 @@ int main(void) {
         assert(uq_next_count==UQ_FIRST && track_info_reads-reads<=1+uq_queue_count+UQ_FIRST+4);   /* opens with a screenful */
         for(int i=0;i<100&&uq_next_count<60;i++)frame(100);   /* the rest while it sits still, 2 a tick */
         assert(uq_next_count==60 && track_info_reads-reads<=1+uq_queue_count+uq_next_count+4+(60-UQ_FIRST)/2);
-        /* a song change rebuilds it: a screenful again, not all 60 (the R1 froze ~600 ms) */
+        /* a rebuild while open keeps the 60 rows it made: none made again */
         lv_obj_scroll_to_y(uq_list,0,LV_ANIM_OFF);reads=track_info_reads;uq_build();
-        assert(uq_next_count==UQ_FIRST && track_info_reads-reads<=1+uq_queue_count+UQ_FIRST+4);
+        assert(uq_next_count==60 && uq_made==0 && track_info_reads-reads<=1+uq_queue_count+60+4);
+        uq_close();frame(300);reads=track_info_reads;uq_show();   /* opened again: a screenful, all made new */
+        assert(uq_next_count==UQ_FIRST && uq_made>UQ_FIRST && track_info_reads-reads<=1+uq_queue_count+UQ_FIRST+4);
         for(int i=0;i<100&&uq_next_count<60;i++)frame(100);
         lv_obj_scroll_to_y(uq_list,20*UQ_ROW_H,LV_ANIM_OFF);int at=lv_obj_get_scroll_y(uq_list);uq_build();   /* scrolled down: the place is kept */
-        assert(uq_next_count==UQ_FIRST+at/UQ_ROW_H && lv_obj_get_scroll_y(uq_list)==at);
-        {   /* sixteen songs played earlier are sixteen rows above, not sixteen more reads of the playing song's
-             * name from the card (with its cache cold over Bluetooth they were most of a 411 ms open on the R1) */
+        assert(uq_next_count>=UQ_FIRST+at/UQ_ROW_H && lv_obj_get_scroll_y(uq_list)==at);
+        {   /* sixteen songs played earlier are sixteen rows above, not sixteen more card
+                          * reads of the playing song's name (cold over Bluetooth, most of an open's cost) */
             int was_n=hist_recent_n,was[HIST_RECENT];memcpy(was,hist_recent_t,sizeof was);
             uint32_t now=hist_clock(),wasw[HIST_RECENT];memcpy(wasw,hist_recent_w,sizeof wasw);
             hist_recent_n=0;for(int k=0;k<UQ_EARLIER;k++)hist_recent_push(200+k,now-60*(k+1));
             lv_obj_scroll_to_y(uq_list,0,LV_ANIM_OFF);reads=track_info_reads;uq_build();
-            assert(uq_next_count==UQ_FIRST && track_info_reads-reads<=1+uq_queue_count+UQ_FIRST+4 && lbf_log_has("reading names)"));
+            assert(track_info_reads-reads<=1+uq_queue_count+uq_next_count+4 && lbf_log_has("reading names)"));
             hist_recent_n=was_n;memcpy(hist_recent_t,was,sizeof was);memcpy(hist_recent_w,wasw,sizeof wasw);uq_build();
         }
         uq_close();frame(300);started=was_started;global_settings.repeat_mode=was_repeat;
+    }
+    {   /* Up next left open while the songs change: a skip, a queued song, a removed row and a drag move the
+         * rows already made (a skip makes only the rows it brings in), the rows always show what will play,
+         * in order, under the song playing, and the sheet looks as if made new */
+        int was_q=queued,was_s=started,was_rep=global_settings.repeat_mode,was_first=first_index,was_lip=test_pl.last_insert_pos,was_st=test_status;
+        static int kt[10002];static bool kf[10002];memcpy(kt,queue_tracks,sizeof kt);memcpy(kf,queue_flags,sizeof kf);
+        if(uq_open){uq_close();frame(300);}
+        queued=40;started=5;first_index=0;global_settings.repeat_mode=REPEAT_ALL;test_pl.last_insert_pos=-1;test_status=AUDIO_STATUS_PLAY;
+        for(int i=0;i<queued;i++){queue_tracks[i]=(i*37+11)%sl_lib.n_tracks;queue_flags[i]=i>=6&&i<=8;}   /* three queued after the song playing */
+        uq_show();for(int i=0;i<60&&uq_next_count<queued-1-3;i++)frame(100);
+        assert(uq_queue_count==3 && uq_next_count==queued-1-3);uq_rows_check();
+        lv_obj_scroll_to_y(uq_list,0,LV_ANIM_OFF);frame(50);
+        for(int i=0;i<3;i++){audio_skip(1,0);uq_refresh_if_changed();for(int f=0;f<12;f++)frame(16);uq_rows_check();assert(uq_made<=2);}   /* the song now playing, the one before at the far end */
+        for(int i=0;i<3;i++){audio_skip(-1,0);uq_refresh_if_changed();for(int f=0;f<12;f++)frame(16);uq_rows_check();assert(uq_made<=2);}
+        uq_same_as_made("skips");
+        int qr=uq_queue_count;q_add(17);for(int f=0;f<12;f++)frame(16);uq_rows_check();   /* queued: the last queue row, one made */
+        assert(uq_queue_count==qr+1 && !strcmp(uq_title_of(uq_queue_rows[qr]),sl_lib.tracks[17].title) && uq_made==1);
+        if(uq_queue_count<3){q_add(18);for(int f=0;f<12;f++)frame(16);uq_rows_check();}
+        {   /* a row's ×: that song leaves the queue, the others stay in order, nothing made */
+            char titles[8][128];int n=0;for(int i=0;i<uq_queue_count&&n<8;i++)if(i!=1)strlcpy(titles[n++],uq_title_of(uq_queue_rows[i]),128);
+            int was=queued;lv_obj_send_event(uq_x_of(uq_queue_rows[1]),LV_EVENT_CLICKED,NULL);assert(queued==was-1);
+            for(int f=0;f<12;f++)frame(16);uq_rows_check();
+            assert(uq_queue_count==n && uq_made==0);for(int i=0;i<n;i++)assert(!strcmp(uq_title_of(uq_queue_rows[i]),titles[i]));
+        }
+        {   /* a Next up row tapped: its song plays */
+            char title[128];strlcpy(title,uq_title_of(uq_next_rows[4]),sizeof title);
+            lv_obj_send_event(uq_next_rows[4],LV_EVENT_CLICKED,NULL);for(int f=0;f<12;f++)frame(16);
+            assert(!strcmp(sl_lib.tracks[queue_tracks[started]].title,title));uq_rows_check();
+        }
+        if(uq_queue_count<2){q_add(19);q_add(20);for(int f=0;f<12;f++)frame(16);uq_rows_check();}
+        {   /* the first queued row dragged one down by its handle: the two swap, the lifted row is made new */
+            lv_obj_scroll_to_view(uq_queue_rows[0],LV_ANIM_OFF);frame(50);
+            char a0[128],a1[128];strlcpy(a0,uq_title_of(uq_queue_rows[0]),sizeof a0);strlcpy(a1,uq_title_of(uq_queue_rows[1]),sizeof a1);
+            lv_area_t ha;lv_obj_get_coords(lv_obj_get_child(uq_queue_rows[0],-1),&ha);int hx=(ha.x1+ha.x2)/2,hy=(ha.y1+ha.y2)/2;
+            touch_at(hx,hy,true);assert(uq_dragging);for(int i=1;i<=5;i++)touch_at(hx,hy+UQ_ROW_H*i/5,true);
+            touch_at(hx,hy+UQ_ROW_H,false);for(int i=0;i<10;i++)frame(40);
+            assert(!uq_dragging && !strcmp(uq_title_of(uq_queue_rows[0]),a1) && !strcmp(uq_title_of(uq_queue_rows[1]),a0));
+            uq_rows_check();assert(uq_made==1);
+            assert(lv_obj_get_style_bg_opa(uq_queue_rows[1],0)==lv_obj_get_style_bg_opa(uq_queue_rows[0],0) &&
+                   lv_obj_get_style_shadow_width(uq_queue_rows[1],0)==lv_obj_get_style_shadow_width(uq_queue_rows[0],0));
+        }
+        lv_obj_scroll_to_y(uq_list,0,LV_ANIM_OFF);uq_same_as_made("queue");
+        uq_close();frame(300);
+        queued=was_q;started=was_s;global_settings.repeat_mode=was_rep;first_index=was_first;test_pl.last_insert_pos=was_lip;test_status=was_st;
+        memcpy(queue_tracks,kt,sizeof kt);memcpy(queue_flags,kf,sizeof kf);
+        printf("PASS up next keeps its rows\n");
     }
     started=-1;insert_fail=2;assert(!play_list(sl_lib.songs_by_title,100,0,false));
     assert(started==-1 && !test_status && q_kept_n==0);insert_fail=-1;
@@ -6837,7 +7041,7 @@ int main(void) {
         assert(audio_seeks==seeks);
         lv_obj_send_event(np_seek,LV_EVENT_PRESSED,NULL);
         lv_obj_send_event(np_seek,LV_EVENT_RELEASED,NULL);
-        assert(audio_seeks==seeks);           /* a tap moved nothing: no seek (25 Nov) */
+        assert(audio_seeks==seeks);           /* a tap moved nothing: no seek */
         lv_obj_send_event(np_seek,LV_EVENT_PRESSED,NULL);
         lv_slider_set_value(np_seek,lv_slider_get_value(np_seek)-100,LV_ANIM_OFF);   /* dragged back a little */
         lv_obj_send_event(np_seek,LV_EVENT_RELEASED,NULL);
@@ -6899,7 +7103,7 @@ int main(void) {
         assert(np_open && lv_obj_get_y(np)==0);
         lv_area_t vk;lv_obj_get_coords(np_vol,&vk);int vy=(vk.y1+vk.y2)/2,vw=vk.x2-vk.x1,v0=global_status.volume;
         /* a tap on the bar, even near its top end and with a little wobble, leaves the volume
-         * alone: a thumb going for Next hit it and played at full volume (Nov 10) */
+                 * alone: a thumb going for Next must not set full volume */
         global_status.volume=volume_from_pct(25);np_update(false);frame(100);
         { int before=global_status.volume;
           touch_at(vk.x2-6,vy,true);touch_at(vk.x2-3,vy+2,true);touch_at(vk.x2-3,vy+2,false);frame(200);
@@ -6924,7 +7128,7 @@ int main(void) {
         sl_mem_release("test",false);assert(np_glow_buf);   /* open: kept */
     }
     {   /* the budget: the music's floor, more over Bluetooth, is never borrowed into; short, the
-         * UI gives back what it can and the extra goes without (the R1 froze with Cover Flow up) */
+                  * UI gives back what it can and the extra goes without */
         int ss=test_status;bool bt0=sl_test_out_bt;
         test_status=AUDIO_STATUS_PLAY;sl_test_out_bt=false;
         assert(sl_mem_floor_kb()==SL_MEM_LOW_KB);
@@ -6936,8 +7140,8 @@ int main(void) {
         sl_test_out_bt=false;assert(sl_mem_room(1500,"test"));   /* the jack: less held back */
         sl_mem_test_kb=0;test_status=ss;sl_test_out_bt=bt0;np_show();frame(500);
     }
-    {   /* short of memory over Bluetooth (a test R1, 4 Nov: the bottom half black): the reflection and
-         * Centred's backdrop drawn small and stretched, never black; the full ones back with room */
+    {   /* short of memory over Bluetooth: the reflection and Centred's backdrop drawn
+                  * small and stretched, never black; the full ones back with room */
         int ss=test_status;bool bt0=sl_test_out_bt;int sty=global_settings.sloppy_np_style;
         test_status=AUDIO_STATUS_PLAY;sl_test_out_bt=true;
         for(int k=0;k<2;k++){
@@ -7037,9 +7241,8 @@ int main(void) {
         np_img_album=-1;hidden_if_changed(np_art_img,true);   /* the test's covers go with it */
         strlcpy(test_track.path,p0,sizeof test_track.path);np_update(true);frame(300);
     }
-    {   /* 18 Nov, a test R1: a song's own tags not read yet when it started, and Now Playing kept
-         * its file's name and "Unknown artist" for the whole song. The library's tags (the same
-         * file's) stand in, and the file's own show when they come */
+    {   /* a song's own tags not read yet when it started: the library's tags (the same
+                  * file's) stand in, not the file name and "Unknown artist", until its own come */
         int t=sl_lib_find_path(test_track.path);assert(t>=0);
         const char *t0=test_track.title,*a0=test_track.artist,*aa0=test_track.albumartist;
         test_track.title=NULL;test_track.artist=NULL;test_track.albumartist=NULL;np_update(false);frame(100);
@@ -7091,6 +7294,7 @@ int main(void) {
     }
     {   /* vinyl mode: a turntable instead of the cover; the label turns, the arm follows the song, drag to scratch */
         SFX_RESET();
+        global_settings.sloppy_np_button=1;vnl_btn_icon();   /* Cover button: Turntable (the tape is the default) */
         lv_obj_send_event(vnl_btn,LV_EVENT_CLICKED,NULL);
         assert(vnl_on() && vnl && vnl_timer && lv_obj_has_flag(np_art,LV_OBJ_FLAG_HIDDEN) && sfx_last==SFX_VINYL_DROP);
         for(int i=0;i<60;i++){vnl_last_ms=sl_ms()-33;frame(33);}
@@ -7195,10 +7399,9 @@ int main(void) {
         /* the next song has no lyrics: the panel closes and the button hides */
         sl_track_path(6,test_track.path,sizeof test_track.path);np_update(false);frame(100);
         assert(!lyr_visible() && lv_obj_has_flag(lyr_btn,LV_OBJ_FLAG_HIDDEN)==!lyr_can_search(audio_current_track()) && !lyr.n);
-        {   /* a song without lyrics: off Wi-Fi the button asks to turn it on; on it, LRCLIB (the
-             * pretend server) answers with every version, synced first and nearest in length; a
-             * choice lands next to the song and the panel opens on it. One that plainly matches
-             * (synced, the song's own length, no other near it) is taken without asking. */
+        {   /* a song without lyrics: off Wi-Fi the button asks to turn it on; on it, LRCLIB (pretend)
+                          * answers every version, synced and nearest in length first; a choice lands beside the
+                          * song. One that plainly matches (synced, the song's own length) is taken without asking. */
             const char *t6=test_track.title,*a6=test_track.artist;bool want6=lyr_want;test_track.title="Night Drive";test_track.artist="Mira Sol";test_track.length=200000;
             int wifi6=global_settings.sloppy_wifi;global_settings.sloppy_wifi=0;
             wf_st.connected=false;lyr_path[0]='\0';lyr_track(test_track.path);frame(100);
@@ -7296,7 +7499,7 @@ int main(void) {
         /* scrub the song: the drag previews, the release seeks, nothing unlocks */
         lv_area_t sk;lv_obj_get_coords(lp_track,&sk);int sy=(sk.y1+sk.y2)/2;
         sl_power_filter_touch(true,sk.x1+10,sy+15);
-        assert(lp_held==LP_SEEK && lp_scrub_ms<0);   /* touched: nothing moves until the finger does (25 Nov) */
+        assert(lp_held==LP_SEEK && lp_scrub_ms<0);   /* touched: nothing moves until the finger does */
         sl_power_filter_touch(true,(sk.x1+sk.x2)/2,sy-150);
         long target=lp_scrub_ms;
         assert(labs(target-(long)test_track.length/2)<(long)test_track.length/50);
@@ -7311,7 +7514,7 @@ int main(void) {
         lv_refr_now(disp);shot_now("lock-player-volume.ppm");  /* a frame would lift the finger */
         sl_power_filter_touch(false,0,0);assert(sl_power_is_locked());
         sl_power_filter_touch(true,vl.x1+(vl.x2-vl.x1)/4,vy);sl_power_filter_touch(false,0,0);
-        assert(volume_pct()==100);   /* a tap on the bar leaves the volume (25 Nov) */
+        assert(volume_pct()==100);   /* a tap on the bar leaves the volume */
         sl_power_filter_touch(true,vl.x1+(vl.x2-vl.x1)/2,vy);sl_power_filter_touch(true,vl.x1+(vl.x2-vl.x1)/4,vy);sl_power_filter_touch(false,0,0);
         assert(volume_pct()>=22 && volume_pct()<=28);   /* a drag sets it */
         {   /* the keys on the lock screen: its own bar moves, no side bar */
@@ -7354,15 +7557,14 @@ int main(void) {
           assert(global_status.volume>v0&&sl_power_is_locked());
           /* the player card's own bar, or the side bar over the lock screen */
           assert(lp_volume_shown()||(hud&&!lv_obj_has_flag(hud,LV_OBJ_FLAG_HIDDEN)&&lv_obj_get_index(hud)>lv_obj_get_index(sl_power_overlay))); }
-        {   /* dark: the reader is stopped, but a double tap on the panel
-             * still wakes the lock screen (the R1 posts no event for it), and
-             * nothing under the finger is pressed. One tap, two slow ones or
-             * two far apart (a pocket) leave it dark. */
+        {   /* dark: the reader is stopped, but a double tap on the panel still wakes the lock
+                          * screen (the R1 posts no event for it), pressing nothing. One tap, two slow ones
+                          * or two far apart (a pocket) leave it dark. */
             sl_power.mode=SL_POWER_DARK;sl_power_apply();frame(100);
             t_down=false;touch_dark_poll();assert(touch_paused);
             touch_dark_poll();assert(touch_paused);              /* no finger: still stopped */
-            /* the R1 does post a touch event while dark: it no longer starts the reader, whose
-             * one tap woke the screen (Double tap to wake felt like tap to wake, Nov 11) */
+            /* the R1 does post a touch event while dark: it must not start the reader, whose
+                         * one tap would wake the screen */
             touch_wake_event(BUTTON_TOUCHSCREEN,(intptr_t)((W/2)<<16|400));assert(touch_paused);
             touch_wake_event(BUTTON_TOUCHSCREEN|BUTTON_REL,(intptr_t)((W/2)<<16|400));assert(touch_paused);
             frame(40);assert(sl_power.mode==SL_POWER_DARK);
@@ -7420,18 +7622,18 @@ int main(void) {
             sl_power_filter_button(BUTTON_UP);sl_power_filter_button(BUTTON_UP|BUTTON_REL);assert(shot_taken==d0+1);   /* alone: the volume */
             assert(sl_power_filter_button(BUTTON_UP|BUTTON_POWER));assert(shot_taken==d0+2);   /* as one code */
             sl_power_filter_button(BUTTON_UP|BUTTON_POWER|BUTTON_REL);sl_power.power_down=false;
-            /* volume up held, then power: Sonix's order; the power key's release does not lock */
+            /* volume up held, then power: the other order; the power key's release does not lock */
             sl_power_filter_button(BUTTON_UP);assert(sl_power_filter_button(BUTTON_POWER));assert(shot_taken==d0+3);
             sl_power_filter_button(BUTTON_POWER|BUTTON_REL);sl_power_filter_button(BUTTON_UP|BUTTON_REL);frame(100);
             assert(sl_power.mode==SL_POWER_ACTIVE&&!sl_power.power_down);
-            /* volume up let go together with another key (one code): not still held for the next Power (23 Nov) */
+            /* volume up let go together with another key (one code): not still held for the next Power */
             sl_power_filter_button(BUTTON_UP);sl_power_filter_button(BUTTON_UP|BUTTON_LEFT);sl_power_filter_button(BUTTON_UP|BUTTON_LEFT|BUTTON_REL);
             sl_power_filter_button(BUTTON_POWER);sl_power_filter_button(BUTTON_POWER|BUTTON_REL);assert(shot_taken==d0+3);   /* alone: the power key */
             assert(sl_power.mode==SL_POWER_DARK);
             for(int i=0;i<200&&sl_shot_busy();i++)usleep(10000);sl_shot_wait();
             sl_power.mode=SL_POWER_ACTIVE;sl_power_apply();frame(300);
         }
-        {   /* R7: volume down held, then power, locks the player's keys; the same again unlocks */
+        {   /* volume down held, then power, locks the player's keys; the same again unlocks */
             int d0=shot_taken,offs=poweroffs;
             frame(3400);   /* the screenshot's banner gone */
             sl_power_filter_button(BUTTON_DOWN);assert(sl_power_filter_button(BUTTON_POWER));assert(sl_keys_locked);
@@ -7476,16 +7678,16 @@ int main(void) {
                    && !card_guard_refuses("/usr/data/rockbox-crash.log",true,"/data/mnt/sd_0")
                    && !card_guard_refuses("/tmp/x",true,"/data/mnt/sd_0")
                    && !card_guard_refuses("/data/mnt/sd_0/.rockbox/config.cfg",false,"/data/mnt/sd_0"));
-            int fd=open(ROCKBOX_DIR "/sloppy/guard.txt",O_WRONLY|O_CREAT|O_TRUNC,0666);assert(fd>=0);write(fd,"before",6);sim_close(fd);
+            int fd=open(ROCKBOX_DIR "/gabagool/guard.txt",O_WRONLY|O_CREAT|O_TRUNC,0666);assert(fd>=0);write(fd,"before",6);sim_close(fd);
             char real[600];snprintf(real,sizeof real,"%s/guard-posix.txt",sl_net_card_root());
             int log_fd0=log_fd;   /* the log as it was: put back after (the fake card has eight handles) */
             sim_card_away=true;sl_log_hold(true);
             /* Rockbox's writes: settings, the glyph cache, playlists, the log are all refused */
-            errno=0;assert(open(ROCKBOX_DIR "/sloppy/guard.txt",O_WRONLY|O_TRUNC)<0 && errno==EROFS);
-            assert(open(ROCKBOX_DIR "/sloppy/new.txt",O_WRONLY|O_CREAT,0666)<0 && fake_find(ROCKBOX_DIR "/sloppy/new.txt")<0);
-            assert(mkdir(ROCKBOX_DIR "/guard-dir")<0 && rename(ROCKBOX_DIR "/sloppy/guard.txt",ROCKBOX_DIR "/sloppy/g2.txt")<0 && remove(ROCKBOX_DIR "/sloppy/guard.txt")<0);
-            assert(fake_equals(ROCKBOX_DIR "/sloppy/guard.txt","before"));   /* untouched */
-            fd=open(ROCKBOX_DIR "/sloppy/guard.txt",O_RDONLY);assert(fd>=0);sim_close(fd);   /* reading may go on */
+            errno=0;assert(open(ROCKBOX_DIR "/gabagool/guard.txt",O_WRONLY|O_TRUNC)<0 && errno==EROFS);
+            assert(open(ROCKBOX_DIR "/gabagool/new.txt",O_WRONLY|O_CREAT,0666)<0 && fake_find(ROCKBOX_DIR "/gabagool/new.txt")<0);
+            assert(mkdir(ROCKBOX_DIR "/guard-dir")<0 && rename(ROCKBOX_DIR "/gabagool/guard.txt",ROCKBOX_DIR "/gabagool/g2.txt")<0 && remove(ROCKBOX_DIR "/gabagool/guard.txt")<0);
+            assert(fake_equals(ROCKBOX_DIR "/gabagool/guard.txt","before"));   /* untouched */
+            fd=open(ROCKBOX_DIR "/gabagool/guard.txt",O_RDONLY);assert(fd>=0);sim_close(fd);   /* reading may go on */
             /* our own workers: no card root to write under */
             assert(!strcmp(sl_net_card_root(),"/dev/null/card-away"));
             {char p2[600];snprintf(p2,sizeof p2,"%s/x.txt",sl_net_card_root());FILE *f=fopen(p2,"w");assert(!f);}
@@ -7494,11 +7696,11 @@ int main(void) {
             sim_card_away=false;sl_log_hold(false);
             sl_log("guard: back");
             assert(strcmp(sl_net_card_root(),"/dev/null/card-away"));
-            fd=open(ROCKBOX_DIR "/sloppy/g3.txt",O_WRONLY|O_CREAT,0666);assert(fd>=0);sim_close(fd);   /* writes again */
-            assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log","bytes written while the card was the computer's")
-                   && fake_has(ROCKBOX_DIR "/sloppy/sloppy.log","guard: a line while the card is away")
-                   && fake_has(ROCKBOX_DIR "/sloppy/sloppy.log","guard: back"));
-            remove(ROCKBOX_DIR "/sloppy/guard.txt");remove(ROCKBOX_DIR "/sloppy/g3.txt");(void)real;
+            fd=open(ROCKBOX_DIR "/gabagool/g3.txt",O_WRONLY|O_CREAT,0666);assert(fd>=0);sim_close(fd);   /* writes again */
+            assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log","bytes written while the card was the computer's")
+                   && fake_has(ROCKBOX_DIR "/gabagool/sloppy.log","guard: a line while the card is away")
+                   && fake_has(ROCKBOX_DIR "/gabagool/sloppy.log","guard: back"));
+            remove(ROCKBOX_DIR "/gabagool/guard.txt");remove(ROCKBOX_DIR "/gabagool/g3.txt");(void)real;
             if(log_fd0<0&&log_fd>=0){sim_close(log_fd);log_fd=-1;}
             printf("PASS: card guard: while the card is a computer's no write reaches it (refused, EROFS), workers see no card, the log's lines wait and come after\n");
         }
@@ -7506,6 +7708,19 @@ int main(void) {
         sl_power.mode=SL_POWER_LOCKED;sl_power_apply();frame(100);
         assert(lp_style==LP_SMALL && !lv_obj_has_flag(lp_card,LV_OBJ_FLAG_HIDDEN) && lp_art_ready);
         shot("lock-player-small.ppm");
+        /* Blurred and Full screen: the cover behind the whole screen while a song is loaded, its memory back when not */
+        global_settings.sloppy_lock_player=2;lp_refresh();frame(100);
+        assert(lp_style==LP_BLUR&&lp_bg_up()&&lp_bg_buf&&lp_art_ready&&!lv_obj_has_flag(lp_card,LV_OBJ_FLAG_HIDDEN));
+        shot("lock-player-blurred.ppm");
+        global_settings.sloppy_lock_player=3;lp_refresh();frame(100);
+        assert(lp_style==LP_FULL&&lp_bg_up()&&lp_bg_buf&&lv_obj_has_flag(lp_art,LV_OBJ_FLAG_HIDDEN));
+        assert(lv_obj_get_style_bg_opa(lp_card,0)==LV_OPA_TRANSP);
+        {uint16_t *b0=lp_bg_buf;lp_refresh();frame(100);assert(lp_bg_buf==b0);}   /* made once a song, not every refresh */
+        shot("lock-player-full.ppm");
+        test_status=0;lp_refresh();assert(lv_obj_has_flag(lp_card,LV_OBJ_FLAG_HIDDEN)&&!lp_bg_buf&&!lp_bg_up());
+        test_status=AUDIO_STATUS_PLAY;lp_refresh();frame(100);assert(lp_bg_up()&&lp_bg_buf);   /* the next song makes it again */
+        printf("PASS: lock screen cover Blurred and Full screen: behind everything while a song is loaded, made once, given back when not.\n");
+        global_settings.sloppy_lock_player=1;lp_refresh();frame(100);
         test_status=0;lp_refresh();assert(lv_obj_has_flag(lp_card,LV_OBJ_FLAG_HIDDEN));
         test_status=AUDIO_STATUS_PLAY;
         sl_power_running=false;sl_power_overlay_show(false);
@@ -7515,7 +7730,11 @@ int main(void) {
     lock_player_page();frame(300);shot("lock-player-settings.ppm");
     {lv_obj_t *sm=find_label(pages[npages-1],"Small cover");while(sm&&!lv_obj_has_flag(sm,LV_OBJ_FLAG_CLICKABLE))sm=lv_obj_get_parent(sm);
      assert(sm);lv_obj_send_event(sm,LV_EVENT_CLICKED,NULL);}   /* its Small cover row */
-    assert(global_settings.sloppy_lock_player==1);global_settings.sloppy_lock_player=0;
+    assert(global_settings.sloppy_lock_player==1);
+    {lv_obj_t *fs=find_label(pages[npages-1],"Full-screen cover");while(fs&&!lv_obj_has_flag(fs,LV_OBJ_FLAG_CLICKABLE))fs=lv_obj_get_parent(fs);
+     assert(fs&&find_label(pages[npages-1],"Blurred cover"));lv_obj_send_event(fs,LV_EVENT_CLICKED,NULL);
+     assert(global_settings.sloppy_lock_player==3);}
+    global_settings.sloppy_lock_player=0;
     np_style_page();frame(300);shot("np-style-settings.ppm");page_pop();frame(300);
     {   /* the biggest text: every word stays inside its card, in every language */
         int step0=sl_text_step,size0=global_settings.sloppy_text_size,lang0=global_settings.sloppy_language;
@@ -8100,7 +8319,7 @@ int main(void) {
         lv_textarea_set_text(pl_input,"My playlist");   /* taken */
         lv_obj_send_event(lv_obj_get_parent(find_label(pl_sheet,"Create")),LV_EVENT_CLICKED,NULL);frame(100);
         assert(pl_visible() && fake_find(mine2)<0);
-        /* a taken name asks: Replace, Add to it, or Back to typing (#83) */
+        /* a taken name asks: Replace, Add to it, or Back to typing */
         assert(!pl_input && find_label(pl_sheet,"Replace it?") && find_label(pl_sheet,"Replace") && find_label(pl_sheet,"Add to it"));
         lv_obj_send_event(lv_obj_get_parent(find_label(pl_sheet,"Back")),LV_EVENT_CLICKED,NULL);frame(100);
         assert(pl_input && !strcmp(lv_textarea_get_text(pl_input),"My playlist"));
@@ -8178,7 +8397,7 @@ int main(void) {
             global_settings.sloppy_artists_whole=aw;tg_ready();
         }
         assert(!find_label(acts,"Playback"));   /* a list's sheet: no settings in it */
-        /* Now Playing's dots (P22): the song's sheet, Playback's settings at its end */
+        /* Now Playing's dots: the song's sheet, Playback's settings at its end */
         {   int st0=test_status;struct mp3entry tt0=test_track;
             test_status=AUDIO_STATUS_PLAY;sl_track_path(track,test_track.path,sizeof test_track.path);
             np_show();frame(600);
@@ -8195,7 +8414,7 @@ int main(void) {
             assert(!np_open && npages==n0+1 && pages[npages-1]==xf_graph_owner && xf_graph_timer);
             page_pop();frame(500);
             acts_open(track);frame(300);assert(!find_label(acts,"Playback"));acts_close();frame(300);
-            {   /* stars (2 Dec): hold the heart, give three; a tap loves it, five; Top rated
+            {   /* stars: hold the heart, give three; a tap loves it, five; Top rated
                  * lists both kinds; read again from the card; Clear takes them away */
                 int t2=(track+1)%sl_lib.n_tracks;
                 np_show();frame(600);
@@ -8218,7 +8437,7 @@ int main(void) {
                 rt_set(track,0);assert(rt_get(track)==0&&ts_rating(track)!=1);
                 printf("PASS: stars: held heart gives three, a tap loves (five), Song info and Top rated show them, read again from the card, Clear.\n");
             }
-            /* T2.4 #11: twenty pauses and resumes, wired and over a pretend
+            /* twenty pauses and resumes, wired and over a pretend
              * Bluetooth delay: the bar, its time and its pixels stay where
              * they were (the song moves on only while it plays) */
             test_track.length=240000;
@@ -8246,10 +8465,33 @@ int main(void) {
             }
             sl_test_out_latency_ms=0;
             np_hide(0);frame(400);
+            /* hidden, the title scrolls no more, and the playing song's bars don't count as moving */
+            assert(lv_anim_get(np_title,NULL)==NULL);
+            {
+                int before=ambient_anims;lv_obj_t *t=lv_obj_create(lv_screen_active());lv_obj_t *nb=now_bars(t,0xffffff);(void)nb;
+                assert(ambient_anims==before+(is_playing()?3:0));
+                lv_obj_delete(t);assert(ambient_anims==before);
+            }
             test_status=st0;test_track=tt0;frame(200);
             printf("PASS: Now Playing's bar stays put over 40 pauses, wired and Bluetooth (#11)\n");
+            printf("PASS: covers keep being made past Now Playing's hidden title and the playing song's bars (#1, #8)\n");
             test_status=st0;test_track=tt0;frame(200);
             printf("PASS: Now Playing's dots open the song's sheet with Playback's settings (P22)\n");
+            {   /* the tape: made once a cover, kept when Now Playing opens again on the same song */
+                int v0=global_settings.sloppy_np_vinyl,b0=global_settings.sloppy_np_button,st=test_status;
+                test_status=AUDIO_STATUS_PLAY;global_settings.sloppy_np_button=0;global_settings.sloppy_np_vinyl=1;
+                np_show();for(int i=0;i<30;i++)frame(16);
+                assert(tape && !tape_dirty);
+                tape_label_buf[0]^=0x5a;uint8_t mark=tape_label_buf[0];
+                np_hide(0);frame(400);np_show();for(int i=0;i<30;i++)frame(16);
+                assert(!tape_dirty && tape_label_buf[0]==mark);
+                uint32_t ink0=np_cover_ink;np_cover_ink=ink0^0x102030;tape_track_changed();assert(tape_dirty);
+                np_update(false);assert(tj.on);   /* a slice at a time once the tape has been shown */
+                for(int i=0;i<200&&(tj.on||tape_dirty);i++)frame(50);assert(!tape_dirty && !tj.on && tape_label_buf[0]!=mark);   /* a new colour: made again, a slice a tick */
+                np_cover_ink=ink0;tape_track_changed();np_update(false);frame(16);
+                global_settings.sloppy_np_vinyl=v0;global_settings.sloppy_np_button=b0;now_playing_retheme();np_hide(0);frame(500);test_status=st;
+                printf("PASS: the tape is made again only for a new cover or colour, not at each open\n");
+            }
         }
         page_pop();frame(500);
         /* inside Up Next: swipe a Next Up row left to queue it, the playing row right */
@@ -8573,7 +8815,7 @@ int main(void) {
         lv_area_t ck,cd;lv_obj_get_coords(lp_clock,&ck);lv_obj_get_coords(lp_card,&cd);
         assert(ck.y1<220 && abs((ck.x1+ck.x2)/2-W/2)<=2 && cd.y2>H-80 && cd.y1>ck.y2);
         assert(lv_label_get_text(lp_clock)[2]==':' || lv_label_get_text(lp_clock)[1]==':');
-        /* the digits start under the date, at every text size (the device photo had them touching) */
+        /* the digits start under the date, at every text size */
         int step0=sl_text_step;
         for(int st=0;st<SL_TEXT_STEPS;st++){
             sl_text_step=st;lv_obj_set_style_text_font(lp_date,sl_fonts[st][2],0);lp_clock_update();lv_obj_update_layout(sl_power_overlay);
@@ -8776,7 +9018,9 @@ int main(void) {
         fake_books[2].cover_type=AA_TYPE_PNG|AA_FLAG_VORBIS_BASE64;
         fake_prog_on[0]=true;fake_prog[0].position=600000;fake_prog[0].last_played=10;
         books_page();
-        for(int k=0;k<100&&(!sl_book_art_state(bk_art_key(&fake_books[0]))||!sl_book_art_state(bk_art_key(&fake_books[1]))||!sl_book_art_state(bk_art_key(&fake_books[2]))||bk_npend);k++)frame(50);
+        /* up to 15 s: the cover worker shares a busy Mac with the rest of the suite */
+        for(int k=0;k<300&&(!sl_book_art_state(bk_art_key(&fake_books[0]))||!sl_book_art_state(bk_art_key(&fake_books[1]))||!sl_book_art_state(bk_art_key(&fake_books[2]))||bk_npend);k++)frame(50);
+        for(int i=0;i<3;i++)if(sl_book_art_state(bk_art_key(&fake_books[i]))!=1)printf("book cover %d: state %d, pending %d\n",i,sl_book_art_state(bk_art_key(&fake_books[i])),bk_npend);
         for(int i=0;i<3;i++)assert(sl_book_art_state(bk_art_key(&fake_books[i]))==1);
         uint32_t tint=sl_book_art_tint(bk_art_key(&fake_books[0]));assert((tint>>16)>150 && (tint&0xff)<90);   /* red */
         assert(bk_hero && lv_color_to_u32(lv_obj_get_style_bg_color(bk_hero,0)) != lv_color_to_u32(lv_color_mix(lv_color_hex(bk_tint(&fake_books[0])),lv_color_hex(C_CARD),sl_theme()==1?70:110)));
@@ -8787,7 +9031,7 @@ int main(void) {
         page_pop();frame(400);
         /* not a picture: tried once, its mark kept */
         fake_book_str[0][AB_S_COVER]="/Audiobooks/Covered/broken.jpg";
-        books_page();for(int k=0;k<60&&!sl_book_art_state(bk_art_key(&fake_books[0]));k++)frame(50);
+        books_page();for(int k=0;k<300&&!sl_book_art_state(bk_art_key(&fake_books[0]));k++)frame(50);   /* up to 15 s on a busy Mac */
         assert(sl_book_art_state(bk_art_key(&fake_books[0]))==-1);
         page_pop();frame(400);books_page();frame(200);assert(!bk_npend);page_pop();frame(400);
         memcpy(fake_books,sv_b,sizeof sv_b);memcpy(fake_book_str,sv_s,sizeof sv_s);memcpy(fake_prog,sv_p,sizeof sv_p);memcpy(fake_prog_on,sv_on,sizeof sv_on);fake_books_n=sv_n;
@@ -8795,8 +9039,8 @@ int main(void) {
     }
     album_page(0);frame(500);shot("album.ppm");assert(find_label(pages[npages-1],"One album"));page_pop();frame(500);
     test_art_hue=0;album_page(0);frame(500);shot("album-red-cover.ppm");   /* a red sleeve: a red wash */
-    {   /* Cover and colour: its square is a size every album has a thumbnail for (220 had none:
-         * the cover never came and the note stayed, on every album; a user, 24 Nov) */
+    {   /* Cover and colour: its square is a size every album has a thumbnail for
+                  * (else the cover never comes and the note stays) */
         lv_obj_t *st[256];int sp=0,sq=0;st[sp++]=pages[npages-1];
         while(sp){lv_obj_t *o=st[--sp];if(lv_obj_get_width(o)==SL_ART_GRID&&lv_obj_get_height(o)==SL_ART_GRID)sq++;
             for(uint32_t i=0;i<lv_obj_get_child_count(o)&&sp<256;i++)st[sp++]=lv_obj_get_child(o,(int32_t)i);}
@@ -8808,7 +9052,7 @@ int main(void) {
     albums_page_at(24,true);frame(500);assert(objects(pages[npages-1])<250);
     albums_page_at(4968,true);frame(500);assert(objects(pages[npages-1])<250);page_pop();frame(500);
     artists_page();frame(500);assert(objects(pages[npages-1])<350);
-    {   /* a tap on an artist opens that artist (it opened a genre's page, or nothing, when its code was read as a genre's) */
+    {   /* a tap on an artist opens that artist */
         lv_obj_t *row=NULL,*body=artists_view->host;   /* the rows made so far */
         for(uint32_t i=0;i<lv_obj_get_child_count(body)&&!row;i++)if((intptr_t)lv_obj_get_user_data(lv_obj_get_child(body,i))==3)row=lv_obj_get_child(body,i);
         assert(row);int depth=npages;lv_obj_send_event(row,LV_EVENT_CLICKED,NULL);frame(500);
@@ -8826,6 +9070,27 @@ int main(void) {
     /* Update database: tagcache_rebuild() only queues the job (and returns
      * false). It gets a screen of its own that follows the scan through,
      * rebuilds the pages under it around the new library and fades to home. */
+    {   /* Settings' values are read again when it is back on top: Scrobbling turned on on a page over it says On (tiles, then rows) */
+        int lf=global_settings.sloppy_lastfm,lb=global_settings.sloppy_listenbrainz,lg=global_settings.sloppy_scrobble_log,st=global_settings.sloppy_settings_tiles;
+        for(int pass=0;pass<2;pass++){
+            global_settings.sloppy_settings_tiles=pass?0:1;global_settings.sloppy_lastfm=global_settings.sloppy_listenbrainz=global_settings.sloppy_scrobble_log=0;
+            int depth=npages;system_page();frame(400);
+            lv_obj_t *row=lv_obj_get_parent(find_label(pages[npages-1],"Scrobbling"));
+            assert(!strcmp(lv_label_get_text(lv_obj_get_child(row,1)),"Off"));
+            lv_area_t n0,v0,n1,v1;lv_obj_get_coords(lv_obj_get_child(row,0),&n0);lv_obj_get_coords(lv_obj_get_child(row,1),&v0);
+            lv_obj_t *over;page_new("Over",&over);page_push(over);frame(300);
+            global_settings.sloppy_lastfm=1;periodic_ui();assert(!strcmp(lv_label_get_text(lv_obj_get_child(row,1)),"Off"));   /* under a page: left alone */
+            page_pop();frame(400);periodic_ui();
+            assert(!strcmp(lv_label_get_text(lv_obj_get_child(row,1)),"On")&&lv_obj_get_width(lv_obj_get_child(row,1))>0);
+            frame(100);lv_obj_get_coords(lv_obj_get_child(row,0),&n1);lv_obj_get_coords(lv_obj_get_child(row,1),&v1);
+            assert(n1.x1==n0.x1&&n1.y1==n0.y1&&v1.y1==v0.y1);                 /* the name and the value's line stay where they were */
+            if(!pass)assert(v1.x1==v0.x1&&v1.x2==v0.x2);                      /* a tile's value line keeps its place too */
+            shot(pass?"settings-rows-live.ppm":"settings-tiles-live.ppm");
+            while(npages>depth){page_pop();frame(300);}
+        }
+        global_settings.sloppy_lastfm=lf;global_settings.sloppy_listenbrainz=lb;global_settings.sloppy_scrobble_log=lg;global_settings.sloppy_settings_tiles=st;
+        printf("PASS: Settings' values are read again when it is back on top (tiles and rows).\n");
+    }
     {
         system_page();frame(400);int depth=npages;assert(depth>1);
         rebuild_result=false;action(ACT_REBUILD);frame(300);
@@ -8891,14 +9156,14 @@ int main(void) {
         db_check_quiet=false;
         global_settings.sloppy_db_auto=saved_auto;current_tick=saved_tick;
         {   /* music playing: the quiet check waits, and stops if music starts; its card reads
-             * stalled every Rockbox thread for minutes and Your taste froze behind them (3 Nov) */
+                          * stall every Rockbox thread */
             FILE *u2=fopen(DB_USB_NOTE,"w");assert(u2);fclose(u2);
             long st0=current_tick;int ss=test_status,ups=test_updates,stops=test_stops;current_tick=4*HZ;
             test_status=AUDIO_STATUS_PLAY;
             db_auto_poll();assert(db_update_state==DBU_IDLE && test_updates==ups && access(DB_USB_NOTE,F_OK)==0);
             test_status=AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE;   /* paused: it runs */
             db_auto_poll();assert(db_update_state==DBU_CHECKING && test_updates==ups+1 && db_check_quiet);
-            sl_before_play();assert(test_stops==stops+1);   /* a song about to start: stopped before it (its start waited 30 s behind the check, 23 Nov) */
+            sl_before_play();assert(test_stops==stops+1);   /* a song about to start: stopped before it */
             test_status=AUDIO_STATUS_PLAY;
             db_update_poll();db_update_poll();assert(test_stops==stops+1 && db_update_state==DBU_CHECKING);   /* stopped, once */
             tagcache_updates_done++;db_update_poll();assert(db_update_state==DBU_IDLE);
@@ -8909,8 +9174,33 @@ int main(void) {
             db_auto_poll();assert(db_update_state==DBU_IDLE && test_updates==ups+2);   /* and only once */
             db_check_quiet=false;test_status=ss;current_tick=st0;
         }
+        {   /* a finger: the quiet check is held from the touch until 2.5 s after it and goes on (not stopped);
+                          * each of its card reads would stall a page opening for 0.1 to 0.4 s */
+            long st0=current_tick;int ss=test_status,stops=test_stops,holds=test_holds;uint32_t lt=last_touch_ms;
+            bool dark0=wallpaper_screen_dark;wallpaper_screen_dark=false;
+            test_status=0;current_tick=30*HZ;db_check_again=true;
+            last_touch_ms=sl_ms()-10000;
+            db_quiet_hold(sl_ms());assert(test_holds==holds);   /* no check running: nothing to hold */
+            db_auto_poll();assert(db_update_state==DBU_CHECKING && db_check_quiet);
+            db_quiet_hold(sl_ms());assert(test_holds==holds);   /* nobody touching: it runs */
+            last_touch_ms=sl_ms();
+            db_quiet_hold(sl_ms());assert(test_held==1 && test_holds==holds+1);   /* a touch: held at once */
+            db_quiet_hold(last_touch_ms+1000);assert(test_holds==holds+1);   /* still within the 2.5 s: told once */
+            db_quiet_hold(last_touch_ms+DB_HOLD_MS);assert(test_held==0 && test_holds==holds+2);   /* 2.5 s after the last touch: on again */
+            assert(test_stops==stops && db_update_state==DBU_CHECKING);   /* held, never stopped: it goes on from where it was */
+            last_touch_ms=sl_ms();db_quiet_hold(sl_ms());assert(test_held==1);
+            wallpaper_screen_dark=true;db_quiet_hold(sl_ms());assert(test_held==0);   /* the screen dark: nothing to keep smooth */
+            wallpaper_screen_dark=false;db_quiet_hold(sl_ms());assert(test_held==1);
+            tagcache_updates_done++;db_update_poll();assert(db_update_state==DBU_IDLE);
+            db_quiet_hold(sl_ms());assert(test_held==0);   /* the check over while held: let go */
+            /* the Update library screen is never held: the user is watching it work */
+            db_check_quiet=false;db_update_state=DBU_CHECKING;last_touch_ms=sl_ms();int h2=test_holds;
+            db_quiet_hold(sl_ms());assert(test_holds==h2 && test_held==0);
+            db_update_state=DBU_IDLE;
+            wallpaper_screen_dark=dark0;last_touch_ms=lt;test_status=ss;current_tick=st0;
+        }
         {   /* the card tells a Mac to keep Spotlight's index and its file-event log off it,
-             * made again at each start if gone (a test card lost its .metadata_never_index, 3 Nov) */
+                          * made again at each start if gone */
             bool had_games=fake_find("/Card/Games/Put mario.gbc here.txt")>=0;
             sl_card_guards();
             assert(fake_find("/Card/.metadata_never_index")>=0 && fake_find("/Card/.fseventsd/no_log")>=0);
@@ -8946,13 +9236,13 @@ int main(void) {
             for (unsigned i=0;i<ARRAYLEN(sc);i++){char b[256];strlcpy(b,sc[i].in,sizeof b);sl_report_scrub(b,sizeof b);
                 if(strcmp(b,sc[i].out)){printf("scrub: %s\n   -> %s\n",sc[i].in,b);assert(0);}}
             static const char prev[] = "[ 12.00] start\n[ 13.00] bluetooth: job 2 ok; on 1, connected 1, routed 1, AA:BB:CC:DD:EE:01 aac, 1 devices\n";
-            fake_put(ROCKBOX_DIR "/sloppy/sloppy.prev.log", prev, sizeof prev - 1);
+            fake_put(ROCKBOX_DIR "/gabagool/sloppy.prev.log", prev, sizeof prev - 1);
             char rp[MAX_PATH];assert(sl_report_write(rp,sizeof rp));
             assert(!strncmp(rp,"/Card/gabagool-report-",22) && strstr(rp,".txt"));
             assert(fake_has(rp,"GabagoolOS bug report") && fake_has(rp,"Version: " SL_VERSION) && fake_has(rp,"Build: test-build"));
             assert(fake_has(rp,"----- sloppy.prev.log") && fake_has(rp,"routed 1, xx:xx:xx:xx:xx:xx aac") && !fake_has(rp,"AA:BB:CC"));
             assert(fake_has(rp,"----- crash.log") && fake_has(rp,"----- end -----"));
-            sim_remove(rp);sim_remove(ROCKBOX_DIR "/sloppy/sloppy.prev.log");
+            sim_remove(rp);sim_remove(ROCKBOX_DIR "/gabagool/sloppy.prev.log");
             /* Record lag: on with no file (the beta's default), off kept across a restart,
              * on again; a day's end time left from before reads as on */
             assert(fake_find(LAG_FILE)<0);lag_load();assert(lag_on());
@@ -8978,7 +9268,40 @@ int main(void) {
                 assert(!heard.at && lbf_log_has("play: slow start (") && lbf_log_has("skip 30 ms") && lbf_log_has("fill buffer 3100 ms") && lbf_log_has("#12345 10 ms"));
                 sl_audio_step(Q_AUDIO_SKIP,30);assert(heard_nsteps==3);   /* nothing asked: nothing kept */
                 test_status=0;heard_ask("play",false);heard_poll();assert(heard.at);
-                heard.at=sl_ms()-10001;heard_poll();assert(!heard.at && lbf_log_has("play: no sound 10 s after play"));
+                heard.at=sl_ms()-10001;heard_poll();assert(!heard.at && lbf_log_has("play: no sound 10 s after play; the audio thread is waiting, for "));
+                {   /* playing with the time standing still for 5 s (no sound until a restart):
+                                          * said once, with what the audio thread is in; again when it moves; never while paused or stopped */
+                    test_status=AUDIO_STATUS_PLAY;test_track.elapsed=2040;still.told=false;still_poll();
+                    assert(!lbf_log_has("but the time has stood"));
+                    still.since=sl_ms()-STILL_MS-10;sl_audio_in=Q_AUDIO_SKIP;sl_audio_in_at=current_tick-700;still_poll();
+                    assert(lbf_log_has("playing on the jack, but the time has stood at 0:02 for 5 s; the audio thread has been in 'skip' for 7000 ms; the music's buffer is not low"));
+                    long sz=lbf_log_size();still_poll();still_poll();assert(lbf_log_size()==sz);   /* once a stretch */
+                    sl_audio_in=0;test_track.elapsed=2300;still_poll();assert(lbf_log_has("play: the time moves again, 5 s after it stopped"));
+                    /* a dropout: said in the log, and a dry, refilling buffer counts as low, so the
+                                         * interface waits for the decoder rather than drawing over it */
+                    { int ks2=test_status;test_status=AUDIO_STATUS_PLAY;
+                      assert(!sl_music_low());test_starved=true;assert(sl_music_low());
+                      dry_poll();pcmbuf_dry_count+=3;dry_poll();
+                      assert(lbf_log_has("audio: the output ran dry 3 times while a song played (the music's buffer empty, refilling"));
+                      pcmbuf_dry_count++;dry_poll();assert(!lbf_log_has("the output ran dry 1 time while"));   /* once in 10 s */
+                      test_starved=false;test_status=AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE;assert(!sl_music_low());
+                      test_status=ks2; }
+                    test_status=AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE;still_poll();still.since=sl_ms()-60000;sz=lbf_log_size();still_poll();assert(lbf_log_size()==sz);   /* paused: nothing to say */
+                    test_status=0;still_poll();still.since=sl_ms()-60000;still_poll();assert(lbf_log_size()==sz);
+                }
+                /* a list started: what the tap cost before the engine was asked is said beside the sound's time */
+                test_status=AUDIO_STATUS_PLAY;strlcpy(test_track.path,"/d.mp3",sizeof test_track.path);test_track.elapsed=0;
+                heard_ask("a list started",false);heard_before(380,120);heard_poll();test_track.elapsed=50;heard_poll();
+                assert(!heard.at && lbf_log_has("ms of a list started; before that its list took 380 ms and the old song's stop 120 ms"));
+                /* a cover put off until its song was open (apps/playback.c tells): said once, from here */
+                assert(!lbf_log_has("play: the cover was made after the sound"));
+                sl_audio_cover(940,true);heard_poll();assert(lbf_log_has("play: the cover was made after the sound, in 940 ms") && !lbf_log_has("no picture came of it"));
+                sl_audio_cover(12,false);heard_poll();heard_poll();assert(lbf_log_has("in 12 ms (no picture came of it)"));
+                /* Now Playing opened: its line says what the open took, part by part */
+                {bool was=np_open;if(was){np_hide(0);frame(500);}
+                long sz=lbf_log_size();np_show();
+                assert(np_open && lbf_log_size()>sz && lbf_log_has("now playing: opened in ") && lbf_log_has(" ms (its style ") && lbf_log_has("; the glass "));
+                if(!was){np_hide(0);frame(500);assert(!np_open);}}
                 test_track=kt;test_status=ks;
             }
             lag_set(0);assert(!lag_on() && fake_find(LAG_FILE)>=0);
@@ -9002,7 +9325,7 @@ int main(void) {
         }
         {   /* the log of a frozen start outlives a few resets: eight earlier starts are kept, and a start
              * that ended without a clean shutdown has its last lines copied to the top of the next log */
-            #define LG(n) ROCKBOX_DIR "/sloppy/" n
+            #define LG(n) ROCKBOX_DIR "/gabagool/" n
             static const char frozen[] = "[   1.00] start\n[   9.00] cover flow: 3 albums\n[  12.00] watchdog: main loop stuck for 3000 ms in 'lvgl'\n";
             static const char clean[] = "[   1.00] start\n[  20.00] power: off, the card let go\n";
             if (log_fd>=0) { sim_close(log_fd); log_fd=-1; }
@@ -9026,7 +9349,7 @@ int main(void) {
         }
         trouble_tests();
         {   /* by itself, never the rebuild that deletes the database first: back from USB mode
-             * before the library was up, a test R1 rebuilt, was switched off, and had none (3 Nov) */
+                          * before the library is up, a power-off mid-rebuild would leave none */
             long st0=current_tick;int ss=test_status,rb=test_rebuilds,ups=test_updates;current_tick=30*HZ;test_status=0;
             tc_usable=false;
             db_update_begin(false);assert(db_update_state==DBU_IDLE && test_rebuilds==rb && test_updates==ups);
@@ -9054,8 +9377,10 @@ int main(void) {
         int saved_style=global_settings.sloppy_home_style,saved_theme=global_settings.sloppy_theme;
         appearance_page();theme_page();frame(300);
         lv_obj_t *tb=lv_obj_get_child(lv_obj_get_child(pages[npages-1],1),1);
-        assert(lv_obj_get_child_count(tb)==4);
-        lv_obj_send_event(lv_obj_get_child(tb,3),LV_EVENT_CLICKED,NULL);frame(700);
+        assert(lv_obj_get_child_count(tb)==7 && !has_text(tb,"Zule"));   /* Zule is a theme of its own; the comic ones are here */
+        page_pop();frame(300);themes_page();frame(300);
+        assert(has_text(lv_obj_get_child(th_grid,1),"Zule"));
+        lv_obj_send_event(lv_obj_get_child(th_grid,1),LV_EVENT_CLICKED,NULL);frame(700);
         assert(global_settings.sloppy_theme==3 && sl_zune() && sl_theme()==2 && global_settings.sloppy_home_style==2);
         assert(C_ACCENT==ZN_PINK && C_BG==0x000000);
         while(npages>1){page_pop();frame(300);}
@@ -9086,20 +9411,20 @@ int main(void) {
         test_status=0;
         /* back to True dark: a choice that reads the same as Zune's base still takes */
         appearance_page();theme_page();frame(300);tb=lv_obj_get_child(lv_obj_get_child(pages[npages-1],1),1);
-        lv_obj_send_event(lv_obj_get_child(tb,2),LV_EVENT_CLICKED,NULL);frame(700);
+        lv_obj_send_event(lv_obj_get_child(tb,3),LV_EVENT_CLICKED,NULL);frame(700);
         assert(global_settings.sloppy_theme==2 && !sl_zune() && C_ACCENT!=ZN_PINK);
         assert(global_settings.sloppy_home_style==1);   /* leaving Zule brings the tiles back */
         /* Zule with tiles, on purpose: Home layout after the theme */
-        appearance_page();theme_page();frame(300);tb=lv_obj_get_child(lv_obj_get_child(pages[npages-1],1),1);
-        assert(has_text(lv_obj_get_child(tb,3),"Zule") && !has_text(lv_obj_get_child(tb,3),"Zune"));
-        lv_obj_send_event(lv_obj_get_child(tb,3),LV_EVENT_CLICKED,NULL);frame(700);
+        themes_page();frame(300);
+        assert(has_text(lv_obj_get_child(th_grid,1),"Zule") && !has_text(th_grid,"Zune"));
+        lv_obj_send_event(lv_obj_get_child(th_grid,1),LV_EVENT_CLICKED,NULL);frame(700);
         assert(global_settings.sloppy_home_style==2);
         home_style_page();frame(300);
         lv_obj_send_event(lv_obj_get_child(lv_obj_get_child(lv_obj_get_child(pages[npages-1],1),1),1),LV_EVENT_CLICKED,NULL);frame(700);
         assert(sl_zune() && global_settings.sloppy_home_style==1);
         while(npages>1){page_pop();frame(300);}
         appearance_page();theme_page();frame(300);tb=lv_obj_get_child(lv_obj_get_child(pages[npages-1],1),1);
-        lv_obj_send_event(lv_obj_get_child(tb,2),LV_EVENT_CLICKED,NULL);frame(700);
+        lv_obj_send_event(lv_obj_get_child(tb,3),LV_EVENT_CLICKED,NULL);frame(700);
         np_show();frame(400);assert(lv_obj_has_flag(np_zn,LV_OBJ_FLAG_HIDDEN));np_hide(0);frame(400);
         while(npages>1){page_pop();frame(300);}
         global_settings.sloppy_home_style=saved_style;global_settings.sloppy_theme=saved_theme;appearance_reload(NULL);frame(600);
@@ -9108,7 +9433,7 @@ int main(void) {
     }
     appearance_page();theme_page();frame(300);
     lv_obj_t *theme_body=lv_obj_get_child(lv_obj_get_child(pages[npages-1],1),1);
-    lv_obj_send_event(lv_obj_get_child(theme_body,2),LV_EVENT_CLICKED,NULL);
+    lv_obj_send_event(lv_obj_get_child(theme_body,3),LV_EVENT_CLICKED,NULL);
     frame(600);assert(global_settings.sloppy_theme==2 && C_BG==0x000000);
     shot("theme-true-dark.ppm");
     assert(lv_color_eq(lv_obj_get_style_bg_color(qp,0),lv_color_hex(C_BG)));
@@ -9147,6 +9472,49 @@ int main(void) {
     wall_body=lv_obj_get_child(lv_obj_get_child(pages[npages-1],1),1);
     lv_obj_send_event(lv_obj_get_child(wall_body,7),LV_EVENT_CLICKED,NULL);
     frame(600);assert(global_settings.sloppy_lock_wallpaper==7);
+    {   /* the pictures kept on the card: Deep space and Animals, read when shown, given back when not, never more than two */
+        test_card_walls();wall_card_missing=0;
+        wallpaper_page(false);frame(300);
+        lv_obj_t *pb=lv_obj_get_child(pages[npages-1],1);
+        char cap1[64],cap2[64];
+        assert(find_label(pb,set_caps(sl_tr("Deep space"),cap1,sizeof cap1))&&find_label(pb,set_caps(sl_tr("Animals"),cap2,sizeof cap2)));
+        lv_obj_t *hh=find_label(pb,sl_tr("Hedgehog"));assert(hh);
+        lv_obj_scroll_to_view_recursive(hh,LV_ANIM_OFF);frame(100);shot("wallpaper-picker-card.ppm");
+        lv_obj_send_event(lv_obj_get_parent(hh),LV_EVENT_CLICKED,NULL);frame(600);
+        assert(global_settings.sloppy_home_wallpaper==WALL_CARD+9&&wallpaper_id(false)==WALL_CARD+9);
+        assert(wall_card_px[0].px&&wall_card_px[0].id==WALL_CARD+9&&!wall_card_px[1].px);
+        assert(wall_card_px[0].px[404*480+244]==((const uint16_t *)wall_card_preview[9])[50*60+30]);   /* the file, read whole */
+        home_page();frame(600);shot("home-hedgehog.ppm");
+        wallpaper_page(true);frame(300);pb=lv_obj_get_child(pages[npages-1],1);
+        lv_obj_t *hn=find_label(pb,sl_tr("Horsehead nebula"));assert(hn);
+        lv_obj_send_event(lv_obj_get_parent(hn),LV_EVENT_CLICKED,NULL);frame(600);
+        assert(wallpaper_id(true)==WALL_CARD&&wall_card_px[1].px&&wall_card_px[1].id==WALL_CARD);
+        /* a third picture while two show: home's old one is given back first */
+        global_settings.sloppy_home_wallpaper=WALL_CARD+10;wallpaper_card_trim();
+        assert(wallpaper_id(false)==WALL_CARD+10&&wallpaper_id(true)==WALL_CARD);
+        int fox=wall_card_px[0].id==WALL_CARD+10?0:1;assert(wall_card_px[fox].id==WALL_CARD+10&&wall_card_px[!fox].id==WALL_CARD);
+        /* neither shows one: nothing kept */
+        global_settings.sloppy_home_wallpaper=8;global_settings.sloppy_lock_wallpaper=7;wallpaper_card_trim();
+        assert(!wall_card_px[0].px&&!wall_card_px[1].px);
+        /* a card without the files (copied by hand, an old zip): not offered, and a setting naming one shows plain */
+        int fh=fake_find(WALL_CARD_DIR "hedgehog.rgb565");assert(fh>=0);fake_hide(fh,true);wall_card_missing=0;
+        wallpaper_page(false);frame(300);assert(!find_label(lv_obj_get_child(pages[npages-1],1),sl_tr("Hedgehog")));
+        global_settings.sloppy_home_wallpaper=WALL_CARD+9;assert(wallpaper_id(false)==0);
+        fake_hide(fh,false);wall_card_missing=0;global_settings.sloppy_home_wallpaper=8;
+        while(npages>1)page_pop();frame(300);
+        printf("PASS: 11 new wallpapers (8 Deep space, 3 Animals) read from the card when shown, two at most, given back when not, hidden when missing.\n");
+    }
+    {   /* a quiet start (the player moved itself into its flash copy while dark): it comes up dark and stays so until woken */
+        bool was_running=sl_power_running;assert(!sl_quiet_start);
+        sl_quiet_start=true;sl_power_begin();frame(100);
+        assert(sl_power.mode==SL_POWER_DARK&&sl_quiet_start&&wallpaper_screen_dark);
+        frame(2000);assert(sl_power.mode==SL_POWER_DARK&&sl_quiet_start);   /* nothing lights it by itself */
+        sl_power_state_set(&sl_power,SL_POWER_LOCKED,sl_ms());sl_power_apply();
+        assert(!sl_quiet_start);                                            /* woken: the light is the interface's again */
+        sl_power_state_set(&sl_power,SL_POWER_ACTIVE,sl_ms());sl_power_apply();frame(300);
+        if(!was_running){sl_power_end();frame(300);}
+        printf("PASS: a quiet start comes up dark and lets the light on only when woken.\n");
+    }
     lv_obj_t *wall_test=box(lv_layer_top());
     lv_obj_set_size(wall_test,W,H);
     lv_obj_set_style_bg_color(wall_test,lv_color_hex(C_BG),0);
@@ -9215,7 +9583,7 @@ int main(void) {
     assert(global_settings.sloppy_accent_color==(int)selected);
     theme_page();frame(300);
     theme_body=lv_obj_get_child(lv_obj_get_child(pages[npages-1],1),1);
-    lv_obj_send_event(lv_obj_get_child(theme_body,1),LV_EVENT_CLICKED,NULL);
+    lv_obj_send_event(lv_obj_get_child(theme_body,2),LV_EVENT_CLICKED,NULL);
     frame(600);assert(global_settings.sloppy_theme==1 && C_BG==0xf1f4f7);
     shot("theme-light.ppm");
     music_page();frame(500);shot("music-light.ppm");songs_page();frame(500);shot("songs-light.ppm");page_pop();frame(400);page_pop();frame(400);
@@ -9261,7 +9629,7 @@ int main(void) {
     lv_obj_t *home_scr=lv_screen_active();
     cf_open();frame(900);
     /* each cover is looked up on the card once (about 4 ms on the R1),
-     * found or missing; a missing one was looked up again every frame */
+         * found or missing; a missing one is not looked up again every frame */
     {assert(cfm.open_checks>0 && cfm.open_checks<=17);uint32_t t=cfm.tick_checks;
      for(int i=0;i<10;i++){cf.dirty=true;frame(100);}assert(cfm.tick_checks==t);}
     assert(cf.active && lv_display_get_rotation(disp)==LV_DISPLAY_ROTATION_90);
@@ -9275,7 +9643,7 @@ int main(void) {
     assert(cf.panel && cf.open_at==5 && lv_obj_get_child_count(cf.list)>=1);
     shot("coverflow-album.ppm");
     {   /* a finger held ten seconds on a song in the album, music going out over Bluetooth and memory as
-         * short as the R1's (a test R1 froze so, 4 Nov): nothing stalls, the breadcrumbs say where it was */
+                  * short as the R1's: nothing stalls, the breadcrumbs say where it was */
         int ss=test_status;bool bt0=sl_test_out_bt;test_status=AUDIO_STATUS_PLAY;sl_test_out_bt=true;
         sl_mem_test_kb=SL_MEM_LOW_KB+SL_MEM_BT_EXTRA_KB+1500;
         struct sl_album *al5=&sl_lib.albums[sl_lib.albums_by_title[5]];   /* the test library's albums have no songs: lend it three */
@@ -9291,8 +9659,8 @@ int main(void) {
             double ms=(b.tv_sec-a.tv_sec)*1e3+(b.tv_nsec-a.tv_nsec)/1e6;if(ms>worst)worst=ms;}
         assert(lv_obj_has_state(row,LV_STATE_PRESSED) && cf.active && cf.panel);
         touch_down_since=(sl_ms()-9000)|1;sl_hold_watch();   /* the watch reads the real clock: the press, nine seconds old */
-        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log","hold: Cover Flow") &&
-               fake_has(ROCKBOX_DIR "/sloppy/sloppy.log","doing Cover Flow's album"));
+        assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log","hold: Cover Flow") &&
+               fake_has(ROCKBOX_DIR "/gabagool/sloppy.log","doing Cover Flow's album"));
         t_down=false;frame(100);frame(300);
         assert(cf.active && !lv_obj_has_state(row,LV_STATE_PRESSED));
         printf("cover flow: a song held 10 s over Bluetooth at %ld KiB free, worst frame %.1f ms (Mac)\n",sl_mem_test_kb,worst);
@@ -9305,7 +9673,7 @@ int main(void) {
     assert(!cf.panel && cf.flip==0 && cf.pos==6*CF_ONE);
     cf_close();frame(300);
     assert(!cf.active && lv_display_get_rotation(disp)==LV_DISPLAY_ROTATION_0 && lv_screen_active()==home_scr);
-    /* what a freeze line says it was doing follows the screen: a stale "Cover Flow" had sent a hunt the wrong way (5 Nov) */
+    /* what a freeze line says it was doing follows the screen */
     assert(!strcmp(sl_doing,"back from Cover Flow"));
     { /* covers stay cached: reopening reads nothing and shows the same art */
         int cached=0;for(int i=0;i<CF_SLOTS;i++)cached+=cf.art[i].px!=NULL;
@@ -9332,9 +9700,9 @@ int main(void) {
          assert(mid_real||last==sl_lib.albums_by_title[c]);
          for(int i=0;i<test_n_prefer;i++){bool r=false;for(int j=0;j<CF_SLOTS;j++)r|=cf.art[j].px&&cf.art[j].album==test_prefer[i]&&cf.art[j].real;assert(!r);}}
         cf_close();frame(300);
-        {   /* a test R1, 5 Nov: Cover Flow shut with its covers held, a 4,249-song shuffle filled the music
-             * buffer and the control panel was pulled at 2.5 MB free; nothing was given back, and it froze.
-             * The budget counts the buffer still to fill as taken, and short, the shut covers go */
+        {   /* Cover Flow shut with its covers held, a long shuffle filling the music buffer,
+                          * the control panel pulled near 2.5 MB free: the budget counts the buffer still
+                          * to fill as taken, and short, the shut covers go */
             int held=cf_covers_held();assert(held>=8);
             sl_mem_test_kb=18700;sl_mem_test_unfilled_kb=7168;
             assert(sl_mem_available_kb()==18700-7168);         /* free before anything plays: not all of it is */
@@ -9361,8 +9729,8 @@ int main(void) {
     }
     shot("coverflow-closed.ppm");
     {   /* a page opened over Cover Flow while an album is open (the control
-         * centre's Library tile, or Now Playing): it closes Cover Flow, and
-         * nothing may still draw the album's labels (found by the fuzzer) */
+                  * centre's Library tile, or Now Playing): it closes Cover Flow, and
+                  * nothing may still draw the album's labels */
         cf_open();for(int i=0;i<6;i++)frame(100);
         cf_open_album();
         /* every frame of the flip, squashed to nothing included, finishes
@@ -9403,14 +9771,53 @@ int main(void) {
         cf_style_page();frame(400);shot("coverflow-setting.ppm");page_pop();frame(500);
     }
 
-    {   /* memory short of the floor, nothing playing (a test R1, 4 Nov: it never opened, Bluetooth off
-         * and no music): Cover Flow opens all the same, holding the fewest covers */
+    {   /* on its side the other way round (no tilt sensor, so a choice): the screen turned the
+         * other way, and a drag the reader makes along the row does the same in both: the panel sees it
+         * the opposite way round. A tap in the middle opens the middle cover either way. */
+        int32_t moved[2];
+        for(int k=0;k<2;k++){
+            global_settings.sloppy_cf_vertical=k?2:0;
+            cf_open();for(int i=0;i<12;i++)frame(100);
+            assert(cf.active && !cf.vert && lv_display_get_rotation(disp)==(k?LV_DISPLAY_ROTATION_270:LV_DISPLAY_ROTATION_90));
+            assert(lv_display_get_horizontal_resolution(disp)==H && lv_display_get_vertical_resolution(disp)==W);
+            if(k)shot("coverflow-other-way.ppm");
+            cf_go(3*CF_ONE,200);for(int i=0;i<4;i++)frame(100);
+            int32_t before=cf.pos;
+            /* the same drag on the screen as the reader sees it: from the panel's top half to its bottom
+             * half when its top is to the right (90), and from the bottom to the top the other way (270) */
+            int y0=k?600:250,y1=k?250:600;
+            touch_at(240,y0,true);for(int i=1;i<=6;i++)touch_at(240,y0+(y1-y0)*i/6,true);touch_at(240,y1,false);
+            for(int i=0;i<12;i++)frame(100);
+            moved[k]=cf.pos-before;
+            assert(moved[k]!=0 && cf.pos%CF_ONE==0);
+            cf_go(4*CF_ONE,200);for(int i=0;i<4;i++)frame(100);
+            touch_at(240,400,true);touch_at(240,400,false);for(int i=0;i<8;i++)frame(100);
+            assert(cf.panel && cf.open_at==4);
+            cf_close();frame(300);
+            assert(!cf.active && lv_display_get_rotation(disp)==LV_DISPLAY_ROTATION_0 && lv_screen_active()==home_scr);
+        }
+        assert((moved[0]>0)==(moved[1]>0));   /* the reader's drag goes the same way along the row */
+        /* the setting's words and its page: the third choice marked, the row says it */
+        global_settings.sloppy_cf_vertical=2;
+        assert(!strcmp(set_v_cf(),"Horizontal, the other way"));
+        global_settings.sloppy_cf_vertical=1;assert(!strcmp(set_v_cf(),"Vertical"));
+        global_settings.sloppy_cf_vertical=0;assert(!strcmp(set_v_cf(),"Horizontal"));
+        global_settings.sloppy_cf_vertical=2;
+        cf_style_page();frame(400);shot("coverflow-setting-other-way.ppm");
+        assert(find_label(lv_screen_active(),"Horizontal, the other way"));
+        page_pop();frame(500);
+        global_settings.sloppy_cf_vertical=0;
+        printf("PASS: Cover Flow on its side the other way round: the screen turned the other way, the reader's drag moves the row the same way, a tap opens the middle cover\n");
+    }
+
+    {   /* memory short of the floor, nothing playing: Cover Flow opens all
+                  * the same, holding the fewest covers */
         free(qp_glass_px);qp_glass_px=NULL;qp_glass_ok=false;sl_mem_test_kb=5000;
-        cf_open();frame(900);assert(cf.active && cf_cap==18);
+        cf_open();frame(900);assert(cf.active && cf_cap==CF_MIN_COVERS && CF_MIN_COVERS==2*CF_REACH+1);   /* all it keeps ready, no fewer */
         cf_close();frame(300);sl_mem_test_kb=0;
     }
     {   /* Cover Flow left by the power key: dark, then the lock screen draws
-         * and a swipe up unlocks (the R1 log: a dark screen, swipes of 0 px) */
+                  * and a swipe up unlocks */
         int saved_run=sl_power_running;
         sl_power_running=true;sl_power_state_init(&sl_power,sl_ms());sl_power_applied_mode=-1;sl_power_apply();frame(100);
         cf_open();for(int i=0;i<8;i++)frame(100);
@@ -9427,9 +9834,8 @@ int main(void) {
         sl_power_running=saved_run;
     }
 
-    {   /* drawing in place, as on the R1: leaving a landscape app must give
-         * the upright screen a buffer with upright rows (it kept 800 px rows
-         * and LVGL asserted in lv_refr.c, a freeze on Done) */
+    {   /* drawing in place, as on the R1: leaving a landscape app must give the
+                  * upright screen a buffer with upright rows (800 px rows assert in lv_refr.c) */
         bool saved_ok=sl_direct_ok;sl_direct_ok=true;sl_set_rotation(LV_DISPLAY_ROTATION_0);frame(100);
         assert(sl_direct && lv_display_get_buf_active(disp)->header.stride==W*2);
         spa_open();frame(400);assert(!sl_direct);
@@ -9468,8 +9874,20 @@ int main(void) {
         assert(spa.active);
         spa_close();frame(300);
     }
-    {   /* a level that is not a number: the R1 turned it into INT_MAX rows
-         * and hung in 'lvgl' a few seconds into the Spectrum app */
+    {   /* Cover Flow set to turn the other way: the Spectrum app turns with it, and its way out still answers */
+        global_settings.sloppy_cf_vertical=2;
+        spa_open();frame(400);
+        assert(spa.active && lv_display_get_rotation(disp)==LV_DISPLAY_ROTATION_270);
+        ltap(400,300);for(int i=0;i<12;i++)frame(16);
+        int m0=spa.mode;ldrag(600,300,240);for(int i=0;i<30;i++)frame(16);assert(spa.mode!=m0);   /* a swipe still changes mode */
+        spa_close();frame(300);
+        assert(!spa.active && lv_display_get_rotation(disp)==LV_DISPLAY_ROTATION_0);
+        global_settings.sloppy_cf_vertical=0;
+        spa_open();frame(400);assert(lv_display_get_rotation(disp)==LV_DISPLAY_ROTATION_90);spa_close();frame(300);
+        printf("PASS: the Spectrum app turns the way Cover Flow is set to\n");
+    }
+    {   /* a level that is not a number must not become INT_MAX rows (a hang in
+                  * 'lvgl' a few seconds into the Spectrum app) */
         spa_open();frame(400);
         sp.top=NAN;sp.lvl[3]=NAN;sp.peak[5]=NAN;sp.settled=false;
         for(int i=0;i<5;i++)frame(33);
@@ -9507,7 +9925,7 @@ int main(void) {
     assert(qp_open);qp_close();frame(400);
 
     {   /* from the bottom edge, up: the panel goes, whatever its list could
-         * still scroll (it used to scroll the notifications first) */
+                  * still scroll */
         for(int i=0;i<12;i++){char b[32];snprintf(b,sizeof b,"Note %d",i);toast(b);}
         frame(3000);frame(400);
         touch_at(240,4,true);for(int y=20;y<=500;y+=60)touch_at(240,y,true);touch_at(240,500,false);
@@ -9611,8 +10029,9 @@ int main(void) {
     }
 
     /* picking something new while a song plays cuts it, no crossfade under the new one */
-    test_status=AUDIO_STATUS_PLAY;{int stops=audio_stops;int one=0;
+    test_status=AUDIO_STATUS_PLAY;{int stops=audio_stops;int one=0;int fp=audio_stops_for_play;
     assert(play_list(&one,1,0,false) && audio_stops==stops+1 && test_status==AUDIO_STATUS_PLAY);
+    assert(audio_stops_for_play==fp+1);   /* the stop that does not wait for the old song's fade: the play follows it at once */
     test_status=0;assert(play_list(&one,1,0,false) && audio_stops==stops+1);}   /* nothing to stop */
 
     /* Pet: pixel food picker, the control centre notification, the farewell */
@@ -9673,7 +10092,8 @@ int main(void) {
     lv_obj_scroll_to_y(mt.body,0,LV_ANIM_OFF);frame(300);
     {   /* the apps list is the cards home's list */
         uint32_t rows=0;for(uint32_t k=0;k<lv_obj_get_child_count(mt.body);k++)if(lv_obj_get_height(lv_obj_get_child(mt.body,k))==78)rows++;
-        assert(rows==HA_N);   /* every app, in the arranged order */
+        int shown=0;ha_load();for(int i=0;i<HA_N;i++)shown+=!ha_hidden[i];
+        assert(rows==(uint32_t)shown);   /* every app shown, in the arranged order */
     }
     {   /* the editing tests below start from the earlier eight-tile start */
         static const uint8_t legacy[][2]={{TL_MUSIC,SZ_WIDE},{TL_CLOCK,SZ_MED},{TL_PLAYLISTS,SZ_MED},{TL_PLAYROOM,SZ_MED},
@@ -10241,7 +10661,7 @@ int main(void) {
             v=16;memcpy(w+16,&v,4);uint16_t h=1;memcpy(w+20,&h,2);memcpy(w+22,&h,2);v=22050;memcpy(w+24,&v,4);
             v=44100;memcpy(w+28,&v,4);h=2;memcpy(w+32,&h,2);h=16;memcpy(w+34,&h,2);memcpy(w+36,"data",4);v=22050*2;memcpy(w+40,&v,4);
             for(int i=0;i<22050;i++){int16_t sm=(int16_t)(16000*sinf(6.2831853f*440*i/22050));memcpy(w+44+i*2,&sm,2);}
-            mkdir(ROCKBOX_DIR "/sloppy");int fd=open(GB_CLIP,O_WRONLY|O_CREAT|O_TRUNC,0666);assert(fd>=0);
+            mkdir(ROCKBOX_DIR "/gabagool");int fd=open(GB_CLIP,O_WRONLY|O_CREAT|O_TRUNC,0666);assert(fd>=0);
             assert(write(fd,w,sizeof w)==(ssize_t)sizeof w);close(fd);}
         gb_clip_free();int vol=global_settings.sloppy_sfx_volume;global_settings.sloppy_sfx_volume=50;
         lv_obj_send_event(mt.slot[k].obj,LV_EVENT_CLICKED,NULL);frame(60);
@@ -10254,7 +10674,7 @@ int main(void) {
         lv_obj_send_event(mt.slot[k].obj,LV_EVENT_CLICKED,NULL);frame(60);
         assert(labs(mix_frames-96000)<1300);fake_mixer_hz=44100;
         {   /* the shipped clip: 3 s at 44.1 kHz, past the 65536 frames a Q16
-             * position in 32 bits can count. It used to wrap and play 45 ms. */
+             * position in 32 bits can count. */
             enum { N=133056 };static uint8_t w[44+N*2];memcpy(w,"RIFF",4);uint32_t v=36+N*2;memcpy(w+4,&v,4);memcpy(w+8,"WAVEfmt ",8);
             v=16;memcpy(w+16,&v,4);uint16_t h=1;memcpy(w+20,&h,2);memcpy(w+22,&h,2);v=44100;memcpy(w+24,&v,4);
             v=88200;memcpy(w+28,&v,4);h=2;memcpy(w+32,&h,2);h=16;memcpy(w+34,&h,2);memcpy(w+36,"data",4);v=N*2;memcpy(w+40,&v,4);
@@ -10300,7 +10720,7 @@ int main(void) {
         assert(mt_find(TL_GABAGOOL)<0 && !gb.art && !gb_clip.file && !sp.canvas && test_hook==NULL);
         remove(GB_CLIP);
     }
-    {   /* a long toast wraps inside the screen (the R1's Bluetooth error ran off both edges) */
+    {   /* a long toast wraps inside the screen */
         toast("Disconnected");frame(400);lv_obj_update_layout(banner_obj);int one=lv_obj_get_height(banner_obj);
         toast("Could not pair or route audio. Check pairing mode and retry.");frame(400);lv_obj_update_layout(banner_obj);
         lv_area_t ta;lv_obj_get_coords(banner_obj,&ta);
@@ -10641,9 +11061,15 @@ int main(void) {
         for(int i=0;i<SNOW_N;i++)assert(snow_f[i].y==y0[i]);
         wallpaper_screen_dark=false;
         uint32_t laid=snow_laid;assert(lv_tick_get()-laid>=900);            /* the tiles' snow has settled in */
+        snow_tiles_find();lv_area_t at0[SNOW_TILES_MAX];int nt0=snow_n_tiles;memcpy(at0,snow_tile_at,sizeof at0);
+        int caps0=0;for(int i=0;i<SNOW_CAPS;i++)caps0+=!!snow_cap[i].px;
         music_page();for(int k=0;k<20;k++)frame(50);        /* another page over it */
         for(int i=0;i<SNOW_N;i++)assert(snow_f[i].y==y0[i]);
-        page_pop();for(int k=0;k<12;k++)frame(50);
+        snow_tiles_find();assert(snow_n_tiles==nt0 && !memcmp(at0,snow_tile_at,sizeof(lv_area_t)*nt0));   /* the home pushed aside: its tiles' snow is where it was on the page */
+        page_pop();for(int k=0;k<3;k++)frame(30);           /* half way back */
+        snow_tiles_find();assert(snow_n_tiles==nt0 && !memcmp(at0,snow_tile_at,sizeof(lv_area_t)*nt0));
+        for(int k=0;k<12;k++)frame(50);
+        {int caps=0;for(int i=0;i<SNOW_CAPS;i++)caps+=!!snow_cap[i].px;assert(caps==caps0);}   /* no new tile snow made for the way back */
         assert(snow_laid==laid);                              /* back on the home screen (as after an unlock): it is still lying there, not settling in again */
         wallpaper_screen_dark=true;for(int k=0;k<6;k++)frame(50);wallpaper_screen_dark=false;for(int k=0;k<6;k++)frame(50);assert(snow_laid==laid);
         {int lv0=test_level;test_level=12;for(int k=0;k<12;k++)frame(50);assert(lv_obj_has_flag(snow_obj,LV_OBJ_FLAG_HIDDEN));
@@ -10668,7 +11094,7 @@ int main(void) {
         while(npages>1){page_pop();frame(400);}
         lv_obj_t *hb=lv_obj_get_child(pages[0],0);
         {   /* a tile always lands whole: a long first pass in which the list of animations changes as a tile starts
-             * (LVGL then skips that step) used to leave the Settings card see-through, a bare skull */
+             * (LVGL then skips that step) must not leave the Settings card see-through */
             for(int fixed=0;fixed<2;fixed++){                             /* first without the end step, to show the trap is real */
                 home_intro_ms=60;appearance_reload(NULL);home_intro_ms=0;
                 lv_obj_t *sc=lv_obj_get_parent(home_settings_icon);
@@ -10849,6 +11275,207 @@ int main(void) {
     if(pet_file_before>=0) assert(fake_find(PET_FILE)>=0);
     if(chess_file_before>=0) assert(fake_find(CHESS_FILE)>=0);
     shot("settings-after-reset.ppm");
+    {   /* December with Happy Holiday on: the banner in pine green, a red edge, a little snow */
+        int hol=global_settings.sloppy_holiday;bool pre=santa_pretend;
+        global_settings.sloppy_holiday=1;santa_pretend=true;
+        page_pop();frame(400);system_page();frame(400);
+        shot("settings-holiday.ppm");
+        global_settings.sloppy_holiday=hol;santa_pretend=pre;
+        /* the rest of the year, the banner follows the accent: two more to look at */
+        int acc=global_settings.sloppy_accent_color;
+        static const struct { int c; const char *f; } ac[]={{0xe8408a,"settings-accent-pink.ppm"},{0xf5c542,"settings-accent-yellow.ppm"}};
+        for(int i=0;i<2;i++){global_settings.sloppy_accent_color=ac[i].c;page_pop();frame(400);system_page();frame(400);shot(ac[i].f);}
+        global_settings.sloppy_accent_color=acc;
+        page_pop();frame(400);system_page();frame(400);
+        assert(npages==2);
+    }
+    {   /* Themes: Theme 1 and Zule; the plus keeps the look you have; a tap puts one on; holding yours deletes it */
+        int keep[TH_NF];for(int i=0;i<TH_NF;i++)keep[i]=th_get(i);
+        th_read=false;remove(TH_FILE);th_load();assert(th_n==5&&!strcmp(th_list[0].name,"Theme 1")&&!strcmp(th_list[1].name,"Zule")&&!strcmp(th_list[2].name,"Night watch")&&!strcmp(th_list[4].name,"Highlighter"));
+        for(int i=0;i<TH_NF;i++)th_set(i,th_one[i]);assert(th_now()==0&&!strcmp(set_v_themes(),"Theme 1"));
+        global_settings.sloppy_accent_color=0x3092b5;assert(th_now()<0&&!strcmp(set_v_themes(),"Your own"));
+        while(npages>1){page_pop();frame(300);}
+        char mt_was[512];int mt_was_n=-1;{int fd=open(MT_FILE,O_RDONLY);if(fd>=0){mt_was_n=(int)read(fd,mt_was,sizeof mt_was);close(fd);}}
+        {int fd=open(MT_FILE,O_WRONLY|O_CREAT|O_TRUNC,0666);assert(fd>=0);assert(write(fd,"SLT1\n0 3 1\n2 2 1\n1 2 0\n",22)==22);close(fd);}
+        themes_page();frame(400);assert(th_grid&&lv_obj_get_child_count(th_grid)==6);shot("themes.ppm");
+        lv_obj_send_event(lv_obj_get_child(th_grid,5),LV_EVENT_CLICKED,NULL);frame(200);   /* the plus */
+        assert(th_n==6&&!strcmp(th_list[5].name,"Theme 2")&&th_now()==5&&lv_obj_get_child_count(th_grid)==7);
+        lv_obj_send_event(lv_obj_get_child(th_grid,6),LV_EVENT_CLICKED,NULL);frame(200);assert(th_n==6);   /* the same look twice: no */
+        th_read=false;th_load();assert(th_n==6&&th_list[5].v[3]==0x3092b5&&!th_list[5].ours);   /* kept on the card */
+        {   /* it keeps the home's layout too: the tiles and the apps' order come back with it; hidden stays as it is */
+            assert(!strcmp(th_list[5].tiles,"0.3.1;2.2.1;1.2.0")&&th_list[5].apps[0]&&th_list[5].zule[0]&&!th_list[0].tiles[0]);
+            struct th_theme was;th_layout_now(&was);assert(!strcmp(was.apps,th_list[5].apps));
+            uint8_t o=ha_order[0];ha_order[0]=ha_order[1];ha_order[1]=o;int hid=ha_order[2];bool h0=ha_hidden[hid];ha_hidden[hid]=!h0;ha_save();
+            {int fd=open(MT_FILE,O_WRONLY|O_CREAT|O_TRUNC,0666);assert(write(fd,"SLT1\n0 3 1\n",11)==11);close(fd);}
+            assert(th_now()==5&&th_now_as(true,false)<0);   /* the same look, the home laid out otherwise */
+            lv_obj_send_event(lv_obj_get_child(th_grid,5),LV_EVENT_CLICKED,NULL);frame(700);
+            struct th_theme now;th_layout_now(&now);
+            assert(!strcmp(now.tiles,"0.3.1;2.2.1;1.2.0")&&!strcmp(now.apps,was.apps)&&ha_hidden[hid]==!h0&&th_now_as(true,false)==5);
+            ha_hidden[hid]=h0;ha_save();
+            for(int i=0;i<TH_NF;i++)th_set(i,th_one[i]);   /* Theme 1's look, the home your way: the plus keeps it (Theme 1 keeps no layout) */
+            th_add_cb(NULL);assert(th_n==7&&th_list[6].tiles[0]&&!th_list[6].ours);
+            th_add_cb(NULL);assert(th_n==7);              /* the same again: no */
+            th_del_k=6;th_del_go_cb(NULL);assert(th_n==6);
+            for(int i=0;i<TH_NF;i++)th_set(i,th_list[5].v[i]);
+            {   /* a theme of yours saved before themes kept the home: the same look, yet the plus keeps yours */
+                struct th_theme old=th_list[5];th_list[5].tiles[0]=th_list[5].apps[0]=th_list[5].zule[0]='\0';
+                th_add_cb(NULL);assert(th_n==7&&th_list[6].tiles[0]);
+                th_del_k=6;th_del_go_cb(NULL);assert(th_n==6);
+                th_list[5]=old;assert(th_save());
+            }
+            while(npages>1){page_pop();frame(300);}
+            themes_page();frame(400);
+        }
+        lv_obj_send_event(lv_obj_get_child(th_grid,0),LV_EVENT_CLICKED,NULL);frame(700);   /* Theme 1 on: built again, its page on top */
+        assert(th_now()==0&&global_settings.sloppy_accent_color==15953779&&global_settings.sloppy_home_style==1&&global_settings.sloppy_text_size==2&&sl_text_step==2);
+        assert(th_page_obj&&pages[npages-1]==th_page_obj&&npages==2);   /* from the home: the home under it */
+        shot("themes-theme-1.ppm");
+        page_pop();frame(300);system_page();frame(400);themes_page();frame(400);assert(npages==3&&th_from==1);   /* from Settings */
+        lv_obj_send_event(lv_obj_get_child(th_grid,1),LV_EVENT_CLICKED,NULL);frame(700);   /* Zule on */
+        assert(th_now()==1&&npages==3&&pages[2]==th_page_obj);   /* Settings under it, as before: Back goes there */
+        lv_obj_send_event(lv_obj_get_child(th_grid,0),LV_EVENT_CLICKED,NULL);frame(700);
+        assert(th_now()==0&&npages==3&&pages[2]==th_page_obj);
+        page_pop();frame(300);page_pop();frame(300);assert(npages==1);themes_page();frame(400);
+        lv_obj_send_event(lv_obj_get_child(th_grid,0),LV_EVENT_LONG_PRESSED,NULL);frame(200);assert(th_n==6);   /* Theme 1 stays */
+        lv_obj_send_event(lv_obj_get_child(th_grid,5),LV_EVENT_LONG_PRESSED,NULL);frame(400);   /* hold yours: Delete */
+        th_del_go_cb(NULL);frame(400);assert(th_n==5&&lv_obj_get_child_count(th_grid)==6);
+        th_read=false;th_load();assert(th_n==5);
+        while(npages>1){page_pop();frame(300);}
+        if(mt_was_n>0){int fd=open(MT_FILE,O_WRONLY|O_CREAT|O_TRUNC,0666);assert(write(fd,mt_was,mt_was_n)==mt_was_n);close(fd);}else remove(MT_FILE);
+        for(int i=0;i<TH_NF;i++)th_set(i,keep[i]);sl_text_step=global_settings.sloppy_text_size;remove(TH_FILE);th_read=false;
+        appearance_reload(NULL);frame(600);while(npages>1){page_pop();frame(300);}
+        printf("PASS: Themes: Theme 1 and Zule, Save this look, put one on (Back goes where you came from), delete yours (Theme 1 stays)\n");
+    {   /* the comic themes, each put on from Themes: the home, a song list and its sheet, Settings, Now Playing, a toast */
+        static const char *names[]={"night-watch","bold-panels","highlighter"};
+        int keep[TH_NF];for(int i=0;i<TH_NF;i++)keep[i]=th_get(i);
+        th_read=false;remove(TH_FILE);th_load();
+        for(int k=0;k<3;k++){
+            while(npages>1){page_pop();frame(300);}
+            themes_page();frame(400);
+            lv_obj_send_event(lv_obj_get_child(th_grid,2+k),LV_EVENT_CLICKED,NULL);frame(700);
+            assert(global_settings.sloppy_theme==4+k&&sl_comic()==k+1&&th_now()==2+k);
+            assert(sl_theme()==(k?1:0)&&C_TEXT==(k?0x141414u:0xffffffu));
+            while(npages>1){page_pop();frame(300);}
+            char b[64];
+            snprintf(b,sizeof b,"comic-%s-home.ppm",names[k]);shot(b);
+            songs_page();frame(500);snprintf(b,sizeof b,"comic-%s-songs.ppm",names[k]);shot(b);
+            lv_obj_t *ob=find_label(pages[npages-1],"A to Z");while(ob&&!lv_obj_has_flag(ob,LV_OBJ_FLAG_CLICKABLE))ob=lv_obj_get_parent(ob);
+            if(ob){lv_obj_send_event(ob,LV_EVENT_CLICKED,NULL);frame(400);snprintf(b,sizeof b,"comic-%s-sheet.ppm",names[k]);shot(b);acts_close();frame(400);}
+            page_pop();frame(300);
+            system_page();frame(400);snprintf(b,sizeof b,"comic-%s-settings.ppm",names[k]);shot(b);page_pop();frame(300);
+            {int st0=test_status;test_status=AUDIO_STATUS_PLAY;test_track.title="Blue Hours";test_track.artist="Mira Sol";test_track.album="Blue Hours";
+             test_track.length=240000;test_track.elapsed=100000;np_show();frame(600);np_update(true);frame(300);assert(np_open);
+             snprintf(b,sizeof b,"comic-%s-np.ppm",names[k]);shot(b);np_hide(0);frame(500);test_status=st0;}
+            toast("Receiving now. A note comes when it's all in.");frame(300);snprintf(b,sizeof b,"comic-%s-toast.ppm",names[k]);shot(b);frame(4000);
+        }
+        while(npages>1){page_pop();frame(300);}
+        for(int i=0;i<TH_NF;i++)th_set(i,keep[i]);sl_text_step=global_settings.sloppy_text_size;th_read=false;
+        appearance_reload(NULL);frame(600);while(npages>1){page_pop();frame(300);}
+        printf("PASS: the comic themes Night watch, Bold panels and Highlighter go on from Themes, in their own colours\n");
+    }
+    {   /* the radio globe: from the radio page; the map read in slices; a drag turns it; the country under the ring
+         * named; Surprise me gets there; closing gives all of it back */
+        test_globe_files();
+        while(npages>1){page_pop();frame(300);}
+        webradio_page();frame(400);
+        lv_obj_t *r=find_label(pages[npages-1],"Spin the globe");while(r&&!lv_obj_has_flag(r,LV_OBJ_FLAG_CLICKABLE))r=lv_obj_get_parent(r);
+        assert(r);lv_obj_send_event(r,LV_EVENT_CLICKED,NULL);frame(400);
+        for(int i=0;i<40&&!gl.tex;i++)frame(40);
+        assert(gl.page&&pages[npages-1]==gl.page&&gl.tex&&gl.ncty>150&&gl.ndots>500&&gl.n>90000);
+        gl.lat0=51.0f*0.0174533f;gl.lon0=10.0f*0.0174533f;gl.dirty=true;frame(100);   /* Germany */
+        assert(gl.under>=0&&!strcmp(gl.cty[gl.under].iso,"DE")&&find_label(gl.page,"Germany"));
+        gl.lat0=-25.0f*0.0174533f;gl.lon0=134.0f*0.0174533f;gl.dirty=true;frame(100);   /* Australia */
+        assert(gl.under>=0&&!strcmp(gl.cty[gl.under].iso,"AU"));
+        gl.lat0=0;gl.lon0=-30.0f*0.0174533f;gl.dirty=true;frame(100);   /* the Atlantic */
+        assert(gl.under<0&&find_label(gl.page,"Drag to turn the world"));
+        float lon=gl.lon0;lv_obj_send_event(gl.img,LV_EVENT_PRESSED,NULL);   /* a drag: the indev's point stays put here, so turn it by hand */
+        gl.last.x-=40;lv_obj_send_event(gl.img,LV_EVENT_PRESSING,NULL);assert(gl.lon0!=lon);
+        lv_obj_send_event(gl.img,LV_EVENT_RELEASED,NULL);frame(100);
+        shot("globe.ppm");
+        gl_surprise_cb(NULL);for(int i=0;i<40&&gl.go_at;i++)frame(50);
+        assert(!gl.go_at&&gl.under>=0);shot("globe-surprise.ppm");
+        {int was=global_settings.sloppy_language;global_settings.sloppy_language=4;gl.lat0=51.0f*0.0174533f;gl.lon0=10.0f*0.0174533f;gl.dirty=true;frame(100);
+         assert(find_label(gl.page,"\xd7\x92\xd7\xa8\xd7\x9e\xd7\xa0\xd7\x99\xd7\x94"));global_settings.sloppy_language=was;}   /* Germany in Hebrew */
+        page_pop();frame(400);
+        assert(!gl.page&&!gl.px&&!gl.file&&!gl.v&&!gl.timer);
+        while(npages>1){page_pop();frame(300);}
+        printf("PASS: the radio globe: opened from the radio page, turned by a drag, names the country under the ring (in Hebrew too), Surprise me, all given back on Back\n");
+    }
+    }
+    {   /* a new player starts in Theme 1; a player with a config keeps its look, once */
+        int th0=global_settings.sloppy_theme,ac0=global_settings.sloppy_accent_color,tx0=global_settings.sloppy_text_size,
+            st0=global_settings.sloppy_settings_tiles,lk0=global_settings.sloppy_looks_kept,hs0=global_settings.sloppy_home_style,
+            bi0=global_settings.sloppy_big_icons;bool sk0=global_settings.sloppy_skull_icon;
+        static const char *const c15="# .cfg file created by rockbox ca1960ce6-261206 - http://www.rockbox.org\n\nsloppy home style: tiles\nsloppy text size: large\n",
+                          *const c16="# .cfg file created by rockbox 6508b51e3-261213 - http://www.rockbox.org\n\nsloppy theme: light\n";
+        #define LK_SET(c) do{int fd_=open(CONFIGFILE,O_WRONLY|O_CREAT|O_TRUNC,0666);assert(fd_>=0);assert(write(fd_,(c),strlen(c))==(ssize_t)strlen(c));close(fd_);}while(0)
+        #define LK_NEW() do{global_settings.sloppy_looks_kept=0;global_settings.sloppy_theme=0;global_settings.sloppy_accent_color=15953779; \
+            global_settings.sloppy_text_size=2;global_settings.sloppy_settings_tiles=0;global_settings.sloppy_skull_icon=true; \
+            global_settings.sloppy_home_style=1;global_settings.sloppy_big_icons=1;}while(0)
+        LK_SET(c15);LK_NEW();global_settings.sloppy_text_size=1;   /* its "large", as the player read it */
+        sl_looks_keep();
+        assert(global_settings.sloppy_theme==0&&global_settings.sloppy_accent_color==0x72d8cd&&global_settings.sloppy_text_size==1
+               &&!global_settings.sloppy_skull_icon&&global_settings.sloppy_settings_tiles==0&&global_settings.sloppy_looks_kept==1
+               &&global_settings.sloppy_home_style==1&&global_settings.sloppy_big_icons==0);   /* its own tiles; big icons as they were */
+        global_settings.sloppy_theme=2;sl_looks_keep();assert(global_settings.sloppy_theme==2);   /* once: Theme 1's colours chosen later stay */
+        LK_SET(c16);LK_NEW();global_settings.sloppy_theme=1;sl_looks_keep();
+        assert(global_settings.sloppy_theme==1&&global_settings.sloppy_settings_tiles==1&&global_settings.sloppy_accent_color==0x72d8cd
+               &&global_settings.sloppy_home_style==0&&global_settings.sloppy_big_icons==0);   /* an older player's file: Settings stays tiles, the home Cards */
+        remove(CONFIGFILE);LK_NEW();sl_looks_keep();
+        assert(global_settings.sloppy_theme==0&&global_settings.sloppy_accent_color==15953779&&global_settings.sloppy_text_size==2&&global_settings.sloppy_looks_kept==1
+               &&global_settings.sloppy_home_style==1&&global_settings.sloppy_big_icons==1&&global_settings.sloppy_settings_tiles==0);   /* no config: Theme 1 */
+        remove(CONFIGFILE);
+        global_settings.sloppy_theme=th0;global_settings.sloppy_accent_color=ac0;global_settings.sloppy_text_size=tx0;
+        global_settings.sloppy_settings_tiles=st0;global_settings.sloppy_looks_kept=lk0;global_settings.sloppy_skull_icon=sk0;
+        global_settings.sloppy_home_style=hs0;global_settings.sloppy_big_icons=bi0;
+        printf("PASS: 1.6.1 looks: a new player starts in Theme 1; one that had a config keeps its look, once\n");
+    }
+    {   /* the Settings banner, tapped: Happy Holiday mode on and off */
+        int h0=global_settings.sloppy_holiday;
+        set_hero_cb(NULL);frame(300);assert(global_settings.sloppy_holiday==!h0);
+        set_hero_cb(NULL);frame(300);assert(global_settings.sloppy_holiday==h0);
+        {   /* tapped for real: only the banner is made again, in its place; the home and Settings stay */
+            while(npages>1){page_pop();frame(300);}
+            lv_obj_t *home=pages[0];system_page();frame(400);lv_obj_t *set=pages[npages-1];
+            lv_obj_t *hero=NULL;int32_t at=-1;
+            for(int pass=0;pass<2&&!hero;pass++)for(uint32_t c=0;c<lv_obj_get_child_count(set)&&!hero;c++){
+                lv_obj_t *b=lv_obj_get_child(set,c);
+                for(uint32_t i=0;i<lv_obj_get_child_count(b)&&!hero;i++){lv_obj_t *o=lv_obj_get_child(b,i);
+                    for(uint32_t k=0;k<lv_obj_get_event_count(o);k++)if(lv_event_dsc_get_cb(lv_obj_get_event_dsc(o,k))==set_hero_cb){hero=o;at=(int32_t)i;}}}
+            assert(hero);lv_obj_t *body=lv_obj_get_parent(hero);uint32_t n0=lv_obj_get_child_count(body);
+            lv_color_t c0=lv_obj_get_style_bg_color(hero,0);
+            lv_obj_send_event(hero,LV_EVENT_CLICKED,NULL);frame(300);
+            assert(global_settings.sloppy_holiday==!h0&&pages[0]==home&&pages[npages-1]==set&&lv_obj_get_child_count(body)==n0);
+            lv_obj_t *hero2=lv_obj_get_child(body,at);
+            if(santa_month())assert(!lv_color_eq(lv_obj_get_style_bg_color(hero2,0),c0));   /* its December look came or went */
+            lv_obj_send_event(hero2,LV_EVENT_CLICKED,NULL);frame(300);
+            assert(global_settings.sloppy_holiday==h0&&pages[0]==home&&lv_obj_get_child_count(body)==n0);
+        }
+        while(npages>1){page_pop();frame(300);}
+        printf("PASS: the Settings banner turns Happy Holiday mode on and off\n");
+    }
+    {   /* Theme: Dark is charcoal grey; Navy, listed after it, is Dark in its old blue */
+        int th=global_settings.sloppy_theme,nv=global_settings.sloppy_theme_navy;
+        global_settings.sloppy_theme=0;global_settings.sloppy_theme_navy=1;
+        assert(sl_navy()&&C_BG==0x0d1219&&C_SHEET==0x1d2d3e&&!strcmp(set_v_theme(),"Navy"));
+        global_settings.sloppy_theme_navy=0;
+        assert(!sl_navy()&&C_BG==0x101010&&C_SHEET==0x202020&&!strcmp(set_v_theme(),"Dark"));
+        global_settings.sloppy_theme=2;global_settings.sloppy_theme_navy=1;assert(!sl_navy());   /* Navy is Dark's alone */
+        global_settings.sloppy_theme=0;global_settings.sloppy_theme_navy=0;
+        theme_page();frame(400);
+        assert(has_text(pages[npages-1],"Navy")&&has_text(pages[npages-1],"Deep blue GabagoolOS")&&has_text(pages[npages-1],"Charcoal grey GabagoolOS"));
+        shot("settings-theme-navy.ppm");page_pop();frame(300);
+        global_settings.sloppy_theme=th;global_settings.sloppy_theme_navy=nv;
+        printf("PASS: Theme: Dark is charcoal, Navy keeps the old blue as a choice of its own\n");
+    }
+    {   /* Settings > About: the studio, the version, who helped, what it is built on */
+        about_page();frame(500);
+        lv_obj_t *ab=pages[npages-1];
+        assert(has_text(ab,"Small Gaps") && has_text(ab,"sloppyjoo") && has_text(ab,"Version " SL_VERSION) && has_text(ab,"Rockbox") && has_text(ab,"github.com/SmallGaps/gabagoolOS") && has_text(ab,"More from Small Gaps") && has_text(ab,"smallgapsstudio.com"));
+        shot("settings-about.ppm");
+        page_pop();frame(400);
+        printf("PASS: About: the Small Gaps logo, the wordmark, the version, Made by and Built on\n");
+    }
     {   /* FM_SAVE=path: show a real save's Upgrades tab (read-only copy) */
         const char *path=getenv("FM_SAVE");FILE *f=path?fopen(path,"rb"):NULL;
         if(f){struct sl_fm_state saved;size_t got=fread(&saved,1,sizeof saved,f);fclose(f);
@@ -10959,7 +11586,7 @@ int main(void) {
             loved_page();frame(500);shot("loved.ppm");page_pop();frame(400);
             test_status=st0;queued=q0;started=s0;
         }
-        /* ---- taste-swipe: the Your taste deck as a stack that follows the finger ---- */
+        /* taste-swipe: the Your taste deck as a stack that follows the finger */
         {   int st0=test_status,q0=queued,s0=started;
             test_status=0;queued=1;started=0;queue_tracks[0]=0;
             struct sl_lib keep=sl_lib;
@@ -10970,7 +11597,7 @@ int main(void) {
             sl_lib.tracks=ttr;sl_lib.n_tracks=40;sl_lib.albums=tal;sl_lib.n_albums=40;
             int rated0=ts.n_rated;ts.n_rated=0;ts.gen++;
             {   /* music playing: paused while the deck is up, so the clips are the only audio, and
-                 * playing again after it; a quiet library check holds off meanwhile (3 Nov) */
+                 * playing again after it; a quiet library check holds off meanwhile */
                 test_status=AUDIO_STATUS_PLAY;
                 taste_page(false);frame(400);tsw_settle();
                 assert((test_status&AUDIO_STATUS_PAUSE) && td_resume && td.page);
@@ -10978,7 +11605,7 @@ int main(void) {
                 assert(!(test_status&AUDIO_STATUS_PAUSE) && !td_resume && !td.page);
                 test_status=0;queued=1;started=0;queue_tracks[0]=0;ts.n_rated=0;ts.gen++;
             }
-            for(int k=0;k<2;k++){   /* short of memory (the R1 had 3.7 MB free, 3 Nov): no ready-made steps, then no turned copies; it still deals, follows and throws */
+            for(int k=0;k<2;k++){   /* short of memory: no ready-made steps, then no turned copies; it still deals, follows and throws */
                 td_test_kb=k?8000:12000;
                 taste_page(false);frame(400);tsw_settle();
                 assert(td.page && td.n==TS_DECK && !td.step[0] && !td.step[TD_STEPS-1] && !td.next0 && !td.turn_back && (k ? !td.turn : td.turn!=NULL));
@@ -11117,8 +11744,8 @@ int main(void) {
             ts.n_rated=rated0;ts.gen++;sl_lib=keep;
             test_status=st0;queued=q0;started=s0;
         }
-        /* ---- end taste-swipe ---- */
-        /* ---- taste-model: a made-up listener teaches the deck ---- */
+        /* end taste-swipe */
+        /* taste-model: a made-up listener teaches the deck */
         {   /* 1200 songs: artist A (0) has 120 of them, in Rock; 27 more artists have 40 each; six of
              * those play Jazz (G), the rest Pop, Folk or Metal. The listener passes on every song
              * by A, likes every Jazz song, and likes a quarter of the rest. */
@@ -11183,7 +11810,7 @@ int main(void) {
             #undef TMS_ARTIST
             #undef TMS_GENRE
         }
-        /* ---- end taste-model ---- */
+        /* end taste-model */
         smart_list_page(SMART_MOST);frame(600);shot("most-played.ppm");page_pop();frame(400);
         smart_list_page(SMART_FORGOTTEN);frame(400);page_pop();frame(400);
         wrapped_page();frame(600);shot("wrapped.ppm");
@@ -11311,6 +11938,8 @@ int main(void) {
             sq_add("V");sq_add("O");sq_add("L");frame(300);
             assert(find_label(sq_body,"Volume button step")&&find_label(sq_body,"Power-on volume"));
             shot("settings-search.ppm");
+            sq_clear_cb(NULL);sq_add("L");sq_add("O");sq_add("C");sq_add("K");sq_add("E");sq_add("D");frame(300);
+            assert(find_label(sq_body,"Keys work with the screen off"));   /* easy to find */
             sq_clear_cb(NULL);sq_add("W");sq_add("A");sq_add("K");sq_add("E");frame(300);   /* by what it does */
             assert(find_label(sq_body,"Double tap to wake"));
             lv_obj_send_event(lv_obj_get_parent(find_label(sq_body,"Double tap to wake")),LV_EVENT_CLICKED,NULL);frame(500);
@@ -11433,7 +12062,7 @@ int main(void) {
             lv_textarea_set_text(ta,"");kb_changed(kb);kb_set_shift(kb,0);
             touch_at(ex,ey,true);for(int i=0;i<12;i++)touch_at(ex,ey,true);touch_at(ex,ey,false);
             assert(!strcmp(lv_textarea_get_text(ta),"e"));
-            /* Hebrew glide (it used to find nothing: the only Hebrew words it knew were a few settings' names) */
+            /* Hebrew glide */
             kb_tap_act(kb,KA_GLOBE);assert(kb->lay==KB_HE&&kb->voc.w&&kb->voc.n>300);
             lv_textarea_set_text(ta,"");kb_changed(kb);
             kb_glide(kb,"\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d",true);          /* שלום */
@@ -11600,7 +12229,7 @@ int main(void) {
         assert(find_label(sq_body,"SONGS \xc2\xb7 BEST 300 OF 2000"));
         page_pop();frame(500);
     }
-    {   /* Customization > USB mode screen: the dog, or Rockbox's plug (23 Nov) */
+    {   /* Customization > USB mode screen: the dog, or Rockbox's plug */
         while(npages>1){page_pop();frame(300);}
         bool u0=global_settings.sloppy_usb_classic;
         global_settings.sloppy_usb_classic=false;
@@ -11626,7 +12255,7 @@ int main(void) {
         while(npages>1){page_pop();frame(300);}
         printf("PASS: wallpaper: Color from the wheel, home and lock; white words only on a dark one.\n");
     }
-    {   /* sliders: a tap on the bar moves nothing, a drag does (25 Nov: everywhere) */
+    {   /* sliders: a tap on the bar moves nothing, a drag does */
         lv_obj_t *sl=lv_slider_create(lv_screen_active());lv_obj_set_size(sl,300,20);lv_obj_set_pos(sl,90,700);
         lv_slider_set_range(sl,0,100);lv_slider_set_value(sl,50,LV_ANIM_OFF);lv_obj_move_foreground(sl);frame(50);
         touch_at(330,710,true);frame(60);touch_at(330,710,false);frame(60);
@@ -11637,7 +12266,7 @@ int main(void) {
         lv_obj_delete(sl);frame(50);
         printf("PASS: sliders: a tap on the bar leaves the value; a drag moves it.\n");
     }
-    {   /* the sliders' - and + (a step a tap) and Reset back to the default (a user, GitHub #3) */
+    {   /* the sliders' - and + (a step a tap) and Reset back to the default */
         while(npages>1){page_pop();frame(300);}
         int b0=global_settings.bass;
         sound_page();frame(400);
@@ -11659,8 +12288,40 @@ int main(void) {
         shot("sliders-steps.ppm");
         global_settings.bass=b0;page_pop();frame(400);
         printf("PASS: sliders: - and + step, Reset back to the default.\n");
+        /* every other slider row has its - and + too: a + steps it, as a drag does */
+        static void (*const pages_with_slider[])(void)={sounds_page,tone_page,qp_display_page,text_size_page,eq_page};
+        static const char *const which[]={"Effects and games","Deep bass","Brightness","Size","Preamp"};
+        for(int k=0;k<5;k++){
+            pages_with_slider[k]();frame(500);
+            lv_obj_t *ss=NULL,*pp=NULL,*mm=NULL;
+            /* the row by its name: found again after a step, as Text size draws every page again at the new size */
+            #define SL_ROW_FIND() do { lv_obj_t *nl_=find_label(pages[npages-1],which[k]);assert(nl_);lv_obj_t *rw_=lv_obj_get_parent(nl_); \
+                ss=pp=mm=NULL; \
+                for(uint32_t i=0;i<lv_obj_get_child_count(rw_);i++){lv_obj_t *o=lv_obj_get_child(rw_,(int32_t)i); \
+                    if(lv_obj_check_type(o,&lv_slider_class))ss=o; \
+                    else if(lv_obj_get_child_count(o)&&lv_obj_check_type(lv_obj_get_child(o,0),&lv_label_class)){ \
+                        const char *t=lv_label_get_text(lv_obj_get_child(o,0));if(!strcmp(t,LV_SYMBOL_PLUS))pp=o;else if(!strcmp(t,LV_SYMBOL_MINUS))mm=o;}} \
+                if(!(ss&&pp&&mm)){fprintf(stderr,"slider steps missing on %s\n",which[k]);assert(0);} } while(0)
+            SL_ROW_FIND();
+            int v=lv_slider_get_value(ss);bool top=v>=lv_slider_get_max_value(ss);
+            lv_obj_t *b=top?mm:pp;
+            lv_obj_send_event(b,LV_EVENT_SHORT_CLICKED,NULL);lv_obj_send_event(b,LV_EVENT_RELEASED,NULL);for(int f_=0;f_<6;f_++)frame(200);
+            SL_ROW_FIND();
+            if(!(top?lv_slider_get_value(ss)<v:lv_slider_get_value(ss)>v))fprintf(stderr,"slider step on %s: %d -> %d\n",which[k],v,(int)lv_slider_get_value(ss));
+            assert(top?lv_slider_get_value(ss)<v:lv_slider_get_value(ss)>v);   /* a step the row keeps (effects volume: 5 %) */
+            if(k==3)assert(global_settings.sloppy_text_size==lv_slider_get_value(ss) && find_label(pages[npages-1],"Text size"));   /* taken, as a drag's let-go is, and its page back */
+            lv_obj_t *back=top?pp:mm;
+            lv_obj_send_event(back,LV_EVENT_SHORT_CLICKED,NULL);lv_obj_send_event(back,LV_EVENT_RELEASED,NULL);for(int f_=0;f_<6;f_++)frame(200);
+            SL_ROW_FIND();
+            assert(lv_slider_get_value(ss)==v);
+            if(k==1)shot("sliders-steps-tone.ppm");
+            if(k==3)shot("sliders-steps-text-size.ppm");
+            #undef SL_ROW_FIND
+            while(npages>1){page_pop();frame(300);}
+        }
+        printf("PASS: sliders: - and + on effects volume, tone tuning, brightness, text size and the EQ preamp too.\n");
     }
-    {   /* Customization > Lock screen off: a wake goes straight back in, no swipe (a user, 24 Nov) */
+    {   /* Customization > Lock screen off: a wake goes straight back in, no swipe */
         bool lo0=global_settings.sloppy_lock_off,run0=sl_power_running;
         sl_power_running=true;global_settings.sloppy_lock_off=true;
         sl_power_lock("test");assert(sl_power.mode==SL_POWER_DARK);
@@ -11678,7 +12339,7 @@ int main(void) {
         lock_player_page();frame(300);assert(find_label(pages[npages-1],"Lock screen"));shot("lock-screen-settings.ppm");page_pop();frame(400);
         printf("PASS: Customization: the lock screen can be off; a tap, a key or Power goes straight back in.\n");
     }
-    {   /* the Cards home's apps and games, put in order by dragging (23 Nov) */
+    {   /* the Cards home's apps and games, put in order by dragging */
         while(npages>1){page_pop();frame(300);}
         int st0=global_settings.sloppy_home_style;global_settings.sloppy_home_style=0;appearance_reload(NULL);frame(600);
         while(npages>1){page_pop();frame(300);}
@@ -11727,9 +12388,9 @@ int main(void) {
         uint8_t x=ha_order[0];ha_order[0]=ha_order[5];ha_order[5]=x;ha_save();
         global_settings.sloppy_home_style=2;appearance_reload(NULL);frame(800);while(npages>1){page_pop();frame(300);}
         char low[64];
-        assert(has_text(pages[0],sl_lower(ha_defs[ha_order[0]].name,low,sizeof low))&&has_text(pages[0],"arrange apps"));
+        assert(has_text(pages[0],sl_lower(ha_defs[ha_order[0]].name,low,sizeof low))&&has_text(pages[0],"arrange"));
         shot("home-list-apps.ppm");
-        action(ACT_ARRANGE);frame(400);assert(find_label(pages[npages-1],"Arrange apps and games"));page_pop();frame(400);
+        action(ACT_ARRANGE);frame(400);assert(find_label(pages[npages-1],"Arrange the home"));page_pop();frame(400);
         global_settings.sloppy_home_style=1;appearance_reload(NULL);frame(800);while(npages>1){page_pop();frame(300);}
         assert(sl_home_tiles()&&has_text(pages[0],"apps"));
         lv_obj_scroll_to_y(mt.body,5000,LV_ANIM_OFF);frame(200);shot("home-tiles-apps.ppm");
@@ -11953,13 +12614,71 @@ int main(void) {
             while(npages>1){page_pop();for(int i=0;i<20;i++)pf_frame(16);}}
         pf_end();
         }
-        if(!only||!strcmp(only,"bt")){   /* the Bluetooth page, open and left alone (117 ms a slow pass on the R1, Nov) */
+        if(only&&!strcmp(only,"board")){   /* the Departures board's flaps: a new song clattering in, frame by frame */
+        lv_obj_t *pg=box(lv_screen_active());lv_obj_set_size(pg,W,H);lv_obj_set_style_bg_color(pg,lv_color_hex(0x050505),0);lv_obj_set_style_bg_opa(pg,LV_OPA_COVER,0);
+        int r[7];r[0]=bd_row(pg,24,150,13,30,46,3,&ss_bold_28,0xf5b32a,0x1c1c1e);r[1]=bd_row(pg,24,206,17,22,34,3,&ss_semibold_21,0xf5b32a,0x1c1c1e);
+        r[2]=bd_row(pg,24,246,17,22,34,3,&ss_semibold_21,0xa07a20,0x1c1c1e);
+        for(int k=0;k<4;k++)r[3+k]=bd_row(pg,112,368+k*46,15,22,34,2,&ss_semibold_21,0xf5b32a,0x1c1c1e);
+        bd_set(r[0],13,"Blue Hours",0);bd_set(r[1],17,"Mira Sol",4);bd_set(r[2],17,"Blue Hours Deluxe",8);
+        const char *nx[4]={"Paper Moon Motel","Slow Train West","After the Rain","Night Ferry"};for(int k=0;k<4;k++)bd_set(r[3+k],15,nx[k],12+k*3);
+        {const char *gd=getenv("SLOPPY_GIF_DIR");FILE *ts=NULL;char fn[512];int fi=0;
+         if(gd){snprintf(fn,sizeof fn,"%s/times.txt",gd);ts=fopen(fn,"w");}
+         for(int i=0;i<400&&!lv_timer_get_paused(bd_timer);i++){frame(15);if(ts&&i%3==2){snprintf(fn,sizeof fn,"%s/f%03d.ppm",gd,fi++);shot_now(fn);fprintf(ts,"45\n");}}
+         if(ts){snprintf(fn,sizeof fn,"%s/f%03d.ppm",gd,fi++);shot_now(fn);fprintf(ts,"1500\n");fclose(ts);}}
+        shot_now(getenv("SLOPPY_BOARD_SHOT")?getenv("SLOPPY_BOARD_SHOT"):"board.ppm");
+        bd_set(r[0],13,"Paper Moon Motel",0);bd_set(r[1],17,"Mira Sol",4);bd_set(r[2],17,"Night Roads",8);
+        for(int k=0;k<4;k++)bd_set(r[3+k],15,nx[(k+1)%4],12+k*3);
+        pf_begin("board flip");for(int i=0;i<300&&!lv_timer_get_paused(bd_timer);i++)pf_frame(15);pf_end();
+        printf("board: %u steps\n",(unsigned)bd_moves);
+        lv_obj_delete(pg);bd_free();
+        }
+        if(only&&!strcmp(only,"boardnp")){   /* the board in Now Playing, look SLOPPY_BOARD_LOOK: a new song clattering in */
+        test_status=AUDIO_STATUS_PLAY;test_track.elapsed=120000;test_track.length=240000;queued=6;started=0;for(int i=0;i<6;i++)queue_tracks[i]=i+1;
+        global_settings.sloppy_board_look=getenv("SLOPPY_BOARD_LOOK")?atoi(getenv("SLOPPY_BOARD_LOOK")):0;
+        global_settings.sloppy_np_button=3;global_settings.sloppy_np_vinyl=1;vnl_btn_icon();np_show();
+        for(int i=0;i<400&&!lv_timer_get_paused(bd_timer);i++)frame(15);for(int i=0;i<20;i++)frame(16);
+        int t=bd_look==2?bd_s_song[0]:bd_r_title;
+        bd_set(t,15,"Paper Moon Motel",0);bd_next_key=-1;started=1;
+        pf_begin("board in Now Playing, flipping");for(int i=0;i<300&&!lv_timer_get_paused(bd_timer);i++)pf_frame(15);pf_end();
+        pf_begin("board in Now Playing, still");for(int i=0;i<60;i++)pf_frame(16);pf_end();
+        global_settings.sloppy_np_vinyl=0;now_playing_retheme();np_hide(0);frame(500);test_status=0;
+        }
+        if(only&&!strcmp(only,"tape")){   /* the tape Now Playing: a shot, and its frames while the reels turn */
+        test_status=AUDIO_STATUS_PLAY;global_settings.sloppy_np_button=0;global_settings.sloppy_np_vinyl=1;np_show();for(int i=0;i<60;i++)frame(16);
+        if(!getenv("SLOPPY_TAPE_NOART")){   /* a cover on the label: the GabagoolOS logo stands in */
+            np_img.header.magic=LV_IMAGE_HEADER_MAGIC;np_img.header.cf=LV_COLOR_FORMAT_RGB565;
+            np_img.header.w=np_img.header.h=SL_GABAGOOL_LOGO_N;np_img.header.stride=SL_GABAGOOL_LOGO_N*2;
+            np_img.data=sl_gabagool_logo_px;np_img.data_size=sizeof sl_gabagool_logo_px;
+            lv_obj_remove_flag(np_art_img,LV_OBJ_FLAG_HIDDEN);
+            np_cover_ink=cover_ink((const uint16_t*)sl_gabagool_logo_px,SL_GABAGOOL_LOGO_N,SL_GABAGOOL_LOGO_N,SL_GABAGOOL_LOGO_N);
+            tape_compose();for(int i=0;i<10;i++)frame(16);
+        }
+        shot_now(getenv("SLOPPY_TAPE_SHOT")?getenv("SLOPPY_TAPE_SHOT"):"tape.ppm");
+        printf("tape: %s, hub turned to %d\n",tape?"built":"not built",(int)tape_angle);
+        pf_begin("tape turning");for(int i=0;i<120;i++){tape_last_ms=sl_ms()-50;pf_frame(50);}pf_end();
+        global_settings.sloppy_np_vinyl=0;now_playing_retheme();np_hide(0);frame(500);test_status=0;
+        }
+        if(only&&!strcmp(only,"sendoffgif")){   /* the send-off as the R1 would show it: each frame waits for the estimated draw of the last */
+        const char *dir=getenv("SLOPPY_GIF_DIR");assert(dir);char fn[512];FILE *ts;snprintf(fn,sizeof fn,"%s/times.txt",dir);ts=fopen(fn,"w");assert(ts);
+        while(npages>1){page_pop();for(int i=0;i<20;i++)frame(16);}
+        splash_build();frame(0);frame(0);snprintf(fn,sizeof fn,"%s/f000.ppm",dir);shot_now(fn);fprintf(ts,"400\n");
+        splash_fade_out();pf_begin("gif");unsigned dt=16;
+        for(int i=1;i<400&&splash;i++){pf_frame(dt);int k=pf.n-1;double ms=(pf.us[k]-pf.flush_us[k])*PF_K/1000.0+pf.px[k]*(3.5+3.6+1.7)/297600.0;
+            dt=(unsigned)(ceil((ms<1?1:ms)/16.667)*16.667);snprintf(fn,sizeof fn,"%s/f%03d.ppm",dir,i);shot_now(fn);fprintf(ts,"%u\n",dt);}
+        frame(16);snprintf(fn,sizeof fn,"%s/f999.ppm",dir);shot_now(fn);fprintf(ts,"800\n");fclose(ts);
+        }
+        if(only&&!strcmp(only,"sendoff")){   /* the boot poster's send-off over home, frame by frame */
+        pf_begin("boot send-off");
+        for(int r=0;r<reps;r++){splash_build();pf_frame(0);splash_fade_out();for(int i=0;i<200&&splash;i++)pf_frame(16);}
+        pf_end();
+        }
+        if(!only||!strcmp(only,"bt")){   /* the Bluetooth page, open and left alone */
         pf_begin("bt page");
         for(int r=0;r<reps;r++){sl_bt_page();for(int i=0;i<120;i++)pf_frame(16);
             while(npages>1){page_pop();for(int i=0;i<20;i++)pf_frame(16);}}
         pf_end();
         }
-        if(!only||!strcmp(only,"snake")){   /* a 40-long snake gliding along a clear row (it ran at 65-81 ms a frame on the R1, Nov 10) */
+        if(!only||!strcmp(only,"snake")){   /* a 40-long snake gliding along a clear row */
         pf_begin("snake 40 long");
         for(int r=0;r<reps;r++){snake_page();for(int i=0;i<10;i++)pf_frame(16);
             snake_reset(false);struct sl_snake_state *ss=&snake_state;int n=0;
@@ -11994,12 +12713,38 @@ int main(void) {
             while(npages>1){page_pop();for(int i=0;i<20;i++)pf_frame(16);}}
         pf_end();
         }
+        if(only&&!strcmp(only,"taps")){   /* what a tap itself costs before any frame of its slide: the page built, or Now Playing opened on a song, with the first frame after it (host CPU, x PF_K for the R1; card reads are not in it) */
+#define TAP_T(label,code) do{double best=1e9;for(int r=0;r<5;r++){struct timespec a,b;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&a);code;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&b);double ms=((b.tv_sec-a.tv_sec)*1e9+(b.tv_nsec-a.tv_nsec))/1e6;if(ms<best)best=ms;page_pop();for(int i=0;i<30;i++)frame(16);}printf("perf tap %-22s %6.2f ms host, R1 est %5.0f ms\n",label,best,best*PF_K);}while(0)
+        TAP_T("Music page",{sl_library_page();frame(16);});
+        TAP_T("Songs page",{songs_page();frame(16);});
+        TAP_T("Search page",{search_page();frame(16);});
+#undef TAP_T
+        bool ra=test_real_art;test_real_art=true;test_status=AUDIO_STATUS_PLAY;
+        for(int sty=0;sty<2;sty++){   /* Now Playing as the R1 ships (glass), and as the tape */
+            global_settings.sloppy_np_button=0;global_settings.sloppy_np_vinyl=sty;now_playing_retheme();
+            double best=1e9,bestf=1e9;
+            for(int r=0;r<5;r++){struct timespec a,b,c;np_last_path[0]=0;
+                clock_gettime(CLOCK_THREAD_CPUTIME_ID,&a);np_show();clock_gettime(CLOCK_THREAD_CPUTIME_ID,&b);frame(16);clock_gettime(CLOCK_THREAD_CPUTIME_ID,&c);
+                double ms=((b.tv_sec-a.tv_sec)*1e9+(b.tv_nsec-a.tv_nsec))/1e6,fm=((c.tv_sec-b.tv_sec)*1e9+(c.tv_nsec-b.tv_nsec))/1e6;
+                if(ms<best)best=ms;if(fm<bestf)bestf=fm;
+                for(int i=0;i<40;i++)frame(16);np_hide(0);for(int i=0;i<40;i++)frame(16);}
+            printf("perf tap %-22s %6.2f ms host, R1 est %5.0f ms; its first frame %6.2f ms, R1 est %5.0f ms\n",sty?"Now Playing, tape":"Now Playing, glass",best,best*PF_K,bestf,bestf*PF_K);
+        }
+        for(int sty=0;sty<2;sty++){   /* open on a song that has not sounded yet: what is still drawn once the slide is over, while the decoder needs the processor */
+            global_settings.sloppy_np_button=0;global_settings.sloppy_np_vinyl=sty;now_playing_retheme();
+            np_last_path[0]=0;unsigned long el=test_track.elapsed;test_track.elapsed=0;
+            np_show();for(int i=0;i<32;i++)frame(16);
+            pf_begin(sty?"np tape, waiting":"np glass, waiting");for(int i=0;i<125;i++)pf_frame(16);pf_end();
+            test_track.elapsed=el;np_hide(0);for(int i=0;i<40;i++)frame(16);
+        }
+        global_settings.sloppy_np_vinyl=0;now_playing_retheme();test_status=0;test_real_art=ra;
+        }
         if(!only||!strcmp(only,"page")){   /* a page pushed and popped: Zune's title glides in */
         pf_begin("page open");
         for(int r=0;r<5*reps;r++){sl_library_page();for(int i=0;i<35;i++)pf_frame(16);page_pop();for(int i=0;i<20;i++)pf_frame(16);}
         pf_end();
         }
-        if(!only||!strcmp(only,"back")){   /* back to home alone, with the R1's free memory (16 MB, Nov logs: 60-80 ms a frame) and with plenty */
+        if(!only||!strcmp(only,"back")){   /* back to home alone, with the R1's free memory (16 MB) and with plenty */
         for(int m=0;m<2;m++){
             sl_mem_test_kb=m?0:16384;
             for(int r=0;r<reps;r++){sl_library_page();for(int i=0;i<35;i++)frame(16);
@@ -12190,7 +12935,7 @@ int main(void) {
             t_down=false;pf_frame(16);for(int i=0;i<60;i++)pf_frame(16);
         }
         pf_end();}
-        /* ---- taste-swipe: the Your taste deck, dragged, flung and thrown by its buttons ---- */
+        /* taste-swipe: the Your taste deck, dragged, flung and thrown by its buttons */
         if(!only||!strcmp(only,"taste")){
         lib_state=SL_LIB_READY;int rated0=ts.n_rated;ts.n_rated=0;
         taste_page(false);for(int i=0;i<60;i++)frame(16);
@@ -12262,7 +13007,7 @@ int main(void) {
             ts.n_rated=nr0;ts.gen++;sl_lib=keep;free(bt);free(ba);free(btr);free(bp);
         }
         page_pop();for(int i=0;i<50;i++)frame(16);ts.n_rated=rated0;}
-        /* ---- end taste-swipe ---- */
+        /* end taste-swipe */
         if(!only||!strcmp(only,"magic")){
         magic_page();for(int i=0;i<50;i++)frame(16);
         pf_begin("magic 8 ball");
@@ -12314,6 +13059,44 @@ int main(void) {
             t_down=false;pf_frame(16);for(int i=0;i<60;i++)pf_frame(16);
         }
         pf_end();}
+        if(!only||!strcmp(only,"upnext")){   /* Up next left open over a 4,252-song shuffled list: what a skip, a queued
+                                              * song and a removed row cost to show */
+        while(npages>1){page_pop();for(int i=0;i<20;i++)frame(16);}
+        int was_q=queued,was_s=started,was_rep=global_settings.repeat_mode,was_first=first_index,was_st=test_status;
+        static int keep_t[10002];static bool keep_f[10002];memcpy(keep_t,queue_tracks,sizeof keep_t);memcpy(keep_f,queue_flags,sizeof keep_f);
+        int was_n=hist_recent_n,was_h[HIST_RECENT];uint32_t was_w[HIST_RECENT],hnow=hist_clock();
+        memcpy(was_h,hist_recent_t,sizeof was_h);memcpy(was_w,hist_recent_w,sizeof was_w);
+        hist_recent_n=0;for(int k=0;k<UQ_EARLIER;k++)hist_recent_push(300+k*7,hnow-60*(k+1));   /* Earlier, as on the R1 */
+        unsigned seed=4252;queued=4252;first_index=0;started=1000;global_settings.repeat_mode=REPEAT_ALL;
+        for(int i=0;i<queued;i++){seed=seed*1103515245u+12345u;queue_tracks[i]=(int)((seed>>8)%(unsigned)sl_lib.n_tracks);queue_flags[i]=false;}
+        for(int i=1;i<=3;i++)queue_flags[started+i]=true;   /* three queued */
+        test_status=AUDIO_STATUS_PLAY;uq_show();for(int i=0;i<200&&uq_next_count<60;i++)frame(100);   /* all 60 Next up rows made */
+        double ums[5]={0},uworst[5]={0};int un[5]={0},urows[5]={0};const char *uwhat[5]={"skip next","skip back","queue a song","remove a row","skip, scrolled"};
+        struct timespec ua,ub;
+        #define UQ_TIMED(kind) do{clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ua);uq_build();clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ub);\
+            double m=((ub.tv_sec-ua.tv_sec)*1e9+(ub.tv_nsec-ua.tv_nsec))/1e6*PF_K;ums[kind]+=m;un[kind]++;urows[kind]=uq_next_count;if(m>uworst[kind])uworst[kind]=m;\
+            for(int i=0;i<10;i++)frame(16);}while(0)
+        for(int r=0;r<5*reps;r++){
+            for(int i=0;i<3;i++){started=(started+1)%queued;UQ_TIMED(0);}
+            for(int i=0;i<3;i++){started=(started+queued-1)%queued;UQ_TIMED(1);}
+            char path[MAX_PATH];int idx=q_insert(sl_track_path(r*13%sl_lib.n_tracks,path,sizeof path),false,true);UQ_TIMED(2);
+            if(idx>=0){playlist_delete(NULL,idx);UQ_TIMED(3);}
+        }
+        for(int r=0;r<5*reps;r++){   /* scrolled down to the 30th row: a rebuild keeps the rows down to it */
+            lv_obj_scroll_to_y(uq_list,20*UQ_ROW_H,LV_ANIM_OFF);for(int i=0;i<20;i++)frame(16);
+            started=(started+1)%queued;UQ_TIMED(4);
+        }
+        lv_obj_scroll_to_y(uq_list,0,LV_ANIM_OFF);
+        #undef UQ_TIMED
+        for(int k=0;k<5;k++)printf("perf up next %-14s R1 est avg %6.1f ms max %6.1f ms (%d builds, %d next rows)\n",uwhat[k],un[k]?ums[k]/un[k]:0,uworst[k],un[k],urows[k]);
+        pf_begin("up next skips");   /* as it happens: the song changes, the sheet notices and rebuilds 100 ms later */
+        for(int r=0;r<5*reps;r++){started=(started+1)%queued;uq_refresh_if_changed();for(int i=0;i<12;i++)pf_frame(16);}
+        pf_end();
+        uq_close();for(int i=0;i<30;i++)frame(16);
+        queued=was_q;started=was_s;global_settings.repeat_mode=was_rep;first_index=was_first;test_status=was_st;
+        memcpy(queue_tracks,keep_t,sizeof keep_t);memcpy(queue_flags,keep_f,sizeof keep_f);
+        hist_recent_n=was_n;memcpy(hist_recent_t,was_h,sizeof was_h);memcpy(hist_recent_w,was_w,sizeof was_w);
+        }
         if(!only||!strcmp(only,"songs")){   /* the All list, 10,000 songs, flicked down and back */
         while(npages>1){page_pop();frame(400);}
         songs_page();for(int i=0;i<60;i++)pf_frame(16);
@@ -12447,7 +13230,11 @@ int main(void) {
             {"coin",coin_page},{"chess",chess_page},{"settings",system_page},{"quiz",quiz_page},
             {"crossfade",play_settings_page},{"magic",magic_page},{"spoon",spoon_page},{"ragdoll",ragdoll_page} };
         for(unsigned k=0;k<sizeof screens/sizeof screens[0];k++){
-            if(screens[k].open){screens[k].open();}
+            double built=0;
+            if(screens[k].open){struct timespec a0,b0;clock_gettime(CLOCK_MONOTONIC,&a0);screens[k].open();clock_gettime(CLOCK_MONOTONIC,&b0);
+                built=((b0.tv_sec-a0.tv_sec)*1e9+(b0.tv_nsec-a0.tv_nsec))/1e6;
+                lv_obj_invalidate(lv_screen_active());clock_gettime(CLOCK_MONOTONIC,&a0);lv_refr_now(disp);clock_gettime(CLOCK_MONOTONIC,&b0);
+                printf("bench %s: built in %.2f ms, its first full draw %.2f ms\n",screens[k].name,built,((b0.tv_sec-a0.tv_sec)*1e9+(b0.tv_nsec-a0.tv_nsec))/1e6);}
             frame(700);frame(700);
             struct timespec a,b;clock_gettime(CLOCK_MONOTONIC,&a);
             for(int i=0;i<20;i++){lv_obj_invalidate(lv_screen_active());lv_refr_now(disp);}
@@ -12514,7 +13301,7 @@ int main(void) {
             frame(700);flushed_px=0;clock_gettime(CLOCK_MONOTONIC,&a);for(int i=0;i<60;i++)frame(16);clock_gettime(CLOCK_MONOTONIC,&b);
             printf("bench %-10s idle frame %6.3f ms, %ld px/s flushed\n","graveyard",((b.tv_sec-a.tv_sec)*1e9+(b.tv_nsec-a.tv_nsec))/60/1e6,flushed_px);
             page_pop();frame(500);
-            test_status=AUDIO_STATUS_PLAY;global_settings.sloppy_np_vinyl=1;
+            test_status=AUDIO_STATUS_PLAY;global_settings.sloppy_np_button=1;global_settings.sloppy_np_vinyl=1;
             clock_gettime(CLOCK_MONOTONIC,&a);np_show();clock_gettime(CLOCK_MONOTONIC,&b);
             printf("bench %-10s open %6.2f ms\n","vinyl",((b.tv_sec-a.tv_sec)*1e9+(b.tv_nsec-a.tv_nsec))/1e6);
             for(int i=0;i<90;i++){vnl_last_ms=sl_ms()-33;frame(33);}flushed_px=0;for(int i=0;i<60;i++){vnl_last_ms=sl_ms()-16;frame(16);}
@@ -12522,7 +13309,7 @@ int main(void) {
             global_settings.sloppy_np_vinyl=0;vnl_apply(np,false);np_hide(0);frame(500);test_status=0;
         }
         {   /* vinyl: one frame of the spinning label and the arm */
-            test_status=AUDIO_STATUS_PLAY;global_settings.sloppy_np_vinyl=1;np_show();frame(700);
+            test_status=AUDIO_STATUS_PLAY;global_settings.sloppy_np_button=1;global_settings.sloppy_np_vinyl=1;np_show();frame(700);
             struct timespec a,b;clock_gettime(CLOCK_MONOTONIC,&a);
             for(int i=0;i<30;i++){vnl_last_ms=sl_ms()-33;frame(33);}
             clock_gettime(CLOCK_MONOTONIC,&b);
@@ -12598,8 +13385,8 @@ int main(void) {
         system_page();frame(500);shot("settings-root.ppm");
         {int nt=sl_lib.n_tracks,na=sl_lib.n_albums;sl_lib.n_tracks=12345;sl_lib.n_albums=1234;page_pop();frame(500);system_page();frame(500);for(lv_obj_t *o=find_label(pages[npages-1],"GabagoolOS");o;o=lv_obj_get_parent(o))lv_obj_scroll_to_y(o,0,LV_ANIM_OFF);frame(100);shot("settings-hero-big.ppm");sl_lib.n_tracks=nt;sl_lib.n_albums=na;page_pop();frame(500);system_page();frame(500);}
         lv_obj_scroll_to_y(lv_obj_get_child(pages[npages-1],1),4000,LV_ANIM_OFF);frame(300);shot("settings-root-end.ppm");
-        assert(!strcmp(sl_update_footer(),"GABAGOOLOS \xc2\xb7 SANTA\xe2\x80\x99S IN TOWN UPDATE"));
-        assert(find_label(pages[npages-1],"HiBy R1 \xc2\xb7 " SL_UPDATE_NAME) && !strcmp(SL_UPDATE_NAME,"Santa\xe2\x80\x99s In Town") && !strcmp(SL_VERSION,"1.5"));
+        assert(!strcmp(sl_update_footer(),"GABAGOOLOS \xc2\xb7 WOKE UP THIS MORNING UPDATE"));
+        assert(find_label(pages[npages-1],"HiBy R1 \xc2\xb7 " SL_UPDATE_NAME) && !strcmp(SL_UPDATE_NAME,"Woke up this morning") && !strcmp(SL_VERSION,"1.6.3"));
         assert(find_label(pages[npages-1],sl_update_footer()));page_pop();frame(500);
 
         /* shortcuts: up to 8 of 12, the control centre follows */
@@ -12646,6 +13433,12 @@ int main(void) {
             /* the order is the setting itself: what the config keeps across a restart is read back the same */
             strlcpy((char *)global_settings.sloppy_qp_tiles,"c5a01b3e7f4.",sizeof global_settings.sloppy_qp_tiles);quick_panel_rebuild();
             {int fn[QP_FNS],n;qp_fn_parse(fn,&n);assert(n==11&&fn[0]==12&&fn[1]==5&&fn[10]==4);}
+            {   /* a fixed list with every older shortcut gets Low Battery Mode at the end; a shorter one doesn't */
+                char was[sizeof global_settings.sloppy_qp_tiles];strlcpy(was,(char*)global_settings.sloppy_qp_tiles,sizeof was);
+                int fn[QP_FNS],n;strlcpy((char*)global_settings.sloppy_qp_tiles,"0192345678abcdefgh.",sizeof global_settings.sloppy_qp_tiles);
+                qp_fn_parse(fn,&n);assert(n==19&&fn[1]==1&&fn[2]==9&&fn[18]==18);
+                strlcpy((char*)global_settings.sloppy_qp_tiles,"0123.",sizeof global_settings.sloppy_qp_tiles);qp_fn_parse(fn,&n);assert(n==4);
+                strlcpy((char*)global_settings.sloppy_qp_tiles,was,sizeof global_settings.sloppy_qp_tiles); }
             page_pop();frame(400);shortcuts_page();frame(500);assert(scc.d.n==11&&scc.fn[0]==12&&scc.fn[10]==4);
             page_pop();frame(400);assert(!scc.d.in);
             global_settings.sloppy_qp_tiles[0]='\0';quick_panel_rebuild();
@@ -12719,7 +13512,7 @@ int main(void) {
             global_settings.sloppy_next_double=2;handle_button(BUTTON_RIGHT);handle_button(BUTTON_RIGHT|BUTTON_REL);
             handle_button(BUTTON_RIGHT);handle_button(BUTTON_RIGHT|BUTTON_REL);frame(300);assert(!is_playing()&&audio_nexts==n0);
             test_status=AUDIO_STATUS_PLAY;global_settings.sloppy_next_double=0;
-            /* a book: next and previous are 30 seconds, on every key; the next key can go back instead (#108) */
+            /* a book: next and previous are 30 seconds, on every key; the next key can go back instead */
             test_book_playing=true;test_track.elapsed=100000;
             handle_button(BUTTON_RIGHT);handle_button(BUTTON_RIGHT|BUTTON_REL);assert(test_track.elapsed==130000&&audio_nexts==n0);
             handle_button(BUTTON_PREV|BUTTON_REL);assert(test_track.elapsed==100000&&audio_prevs==p0+1);
@@ -12935,7 +13728,7 @@ int main(void) {
             pop_hide_now();while(npages>1){page_pop();frame(300);}
             printf("PASS: Set as wallpaper from a screenshot, home and lock, Your picture in the list.\n");
         }
-        {   /* below brightness 1 (PS24): the slider's last steps lay a black veil over
+        {   /* below brightness 1: the slider's last steps lay a black veil over
              * everything that takes no touches, and screenshots are taken without it */
             while(npages>1){page_pop();frame(300);}
             nbanner_hide_now();pop_hide_now();frame(600);
@@ -13155,7 +13948,7 @@ int main(void) {
             assert(!has_text(pages[npages-1],"newer wireless chip")&&find_label(pages[npages-1],"Scan for devices"));
             shot("bluetooth-aic-2.0.ppm");page_pop();frame(400);
             /* Wi-Fi or Bluetooth asked for again (the control centre, Now Playing's lyrics, a station)
-             * while its page is further down: back to it, where the tap used to do nothing */
+             * while its page is further down: back to it */
             sl_wifi_page();frame(500);wf_other_page();frame(500);
             {int n=npages;assert(pages[n-1]!=wf_page_obj&&pages[n-2]==wf_page_obj);
              sl_wifi_page();frame(600);assert(npages==n-1&&pages[npages-1]==wf_page_obj&&!lv_obj_has_flag(wf_page_obj,LV_OBJ_FLAG_HIDDEN));}
@@ -13198,10 +13991,9 @@ int main(void) {
         page_pop();frame(500);global_settings.hiby_charge_limit_voltage=0;
         tz_page();frame(500);shot("time-zones.ppm");page_pop();frame(500);
         global_settings.sloppy_timezone[0]='\0';tz_apply();
-        {   /* A zone picked over a clock the internet never set: the clock was keeping the
-             * local time its owner set, so the time shown stays and the clock is moved to
-             * true UTC under the new zone (Jerusalem showed two hours on). Once true, a
-             * zone change moves the time shown, not the clock. */
+        {   /* A zone picked over a clock the internet never set: the clock kept its owner's local
+                          * time, so the time shown stays and the clock moves to true UTC under the new zone.
+                          * Once true, a zone change moves the time shown, not the clock. */
             extern long sl_net_clock_shifted;
             bool ntp=wf_ntp_done;wf_ntp_done=false;tz_clock_marked=false;sim_remove(TZ_TRUE_MARK);
             int jer=-1,lon=-1;for(int i=0;i<(int)(sizeof tz_zones/sizeof tz_zones[0]);i++){if(!strcmp(tz_zones[i],"Asia/Jerusalem"))jer=i;if(!strcmp(tz_zones[i],"UTC"))lon=i;}
@@ -13263,7 +14055,7 @@ int main(void) {
             global_status.sloppy_bt_volume=1;global_status.volume=volume_from_pct(20);
             sl_bt_demo_index=0;sl_bt_volume_follow();assert(volume_pct()==20);   /* a quiet level is never raised */
             sl_bt_demo_index=-1;sl_bt_volume_follow();global_status.sloppy_bt_volume=global_status.sloppy_jack_volume=1;
-            /* the player as a computer's USB DAC (R11): a level of its own, the first
+            /* the player as a computer's USB DAC: a level of its own, the first
              * one no louder than -30 dB, and the jack's back when it ends */
             global_status.sloppy_dac_volume=1;global_status.volume=volume_from_pct(90);
             sl_usb_dac_demo=true;sl_bt_volume_follow();
@@ -13281,7 +14073,7 @@ int main(void) {
             global_status.volume=volume_from_pct(15);sl_usb_dac_demo=false;   /* powered off as a DAC: the jack's level at the next start */
             sl_bt_volume_startup();assert(!global_status.sloppy_volume_on_bt&&volume_pct()==90&&global_status.sloppy_dac_volume==volume_from_pct(15));
             global_settings.sloppy_dac_limit=100;global_status.sloppy_dac_volume=global_status.sloppy_bt_volume=global_status.sloppy_jack_volume=1;
-            {   /* each output its own sound (2 Dec): a pair met first keeps what is on;
+            {   /* each output its own sound: a pair met first keeps what is on;
                  * once tuned, the jack and the pair each get theirs back, after a
                  * restart too; switched off, one sound for all */
                 global_settings.sloppy_sound_by_output=1;
@@ -13357,7 +14149,7 @@ int main(void) {
             global_settings.dithering_enabled=was;test_status=0;test_track.frequency=0;
             page_pop();frame(500);
         }
-        {   /* Mono (R14): the DSP's mono mode; the width slider gets the custom
+        {   /* Mono: the DSP's mono mode; the width slider gets the custom
              * mode it needs (it did nothing in plain stereo) and hides in mono */
             sound_page();frame(500);lv_obj_t *pg=pages[npages-1];
             lv_obj_t *ml=find_label(pg,"Mono");assert(ml&&snd_width_row&&!lv_obj_has_flag(snd_width_row,LV_OBJ_FLAG_HIDDEN));
@@ -13369,7 +14161,7 @@ int main(void) {
             snd_width(150);assert(global_settings.channel_config==SOUND_CHAN_CUSTOM&&test_sound_value==SOUND_CHAN_CUSTOM);
             snd_mono(1);assert(global_settings.channel_config==SOUND_CHAN_MONO);
             snd_mono(0);assert(global_settings.channel_config==SOUND_CHAN_CUSTOM);   /* back to the width it had */
-            {   /* Swap left and right (2 Dec): its own switch, under Mono, kept as a setting */
+            {   /* Swap left and right: its own switch, under Mono, kept as a setting */
                 lv_obj_t *sw=find_label(pg,"Swap left and right");assert(sw);
                 lv_obj_scroll_to_view_recursive(sw,LV_ANIM_OFF);frame(100);lv_area_t b;lv_obj_get_coords(sw,&b);
                 touch_at(b.x1+10,(b.y1+b.y2)/2,true);touch_at(b.x1+10,(b.y1+b.y2)/2,false);frame(300);
@@ -13414,8 +14206,8 @@ int main(void) {
             assert(!snd_cf_kind_row&&!snd_cf_rows[0]&&!snd_cf_rows[3]);
             sound_page();frame(500);   /* opened again: Custom and its values as left */
             assert(!lv_obj_has_flag(snd_cf_rows[0],LV_OBJ_FLAG_HIDDEN)&&find_label(pages[npages-1],"-2.0 dB")&&find_label(pages[npages-1],"900 Hz"));
-            {   /* a page opened with a slider off its default: - and + sit beside the track (they sat at
-                 * the row's top edge), and Reset sits before the value's words, not over them or off the row */
+            {   /* a page opened with a slider off its default: - and + sit beside the track, and
+                                  * Reset sits before the value's words, not over them or off the row */
                 lv_obj_t *r=snd_cf_rows[0],*v=lv_obj_get_child(r,1),*sl=lv_obj_get_child(r,2),*rs=lv_obj_get_child(r,-1);
                 lv_obj_update_layout(r);lv_area_t ra,va,sa,ka,za;
                 lv_obj_get_coords(r,&ra);lv_obj_get_coords(v,&va);lv_obj_get_coords(sl,&sa);lv_obj_get_coords(rs,&za);
@@ -13494,11 +14286,9 @@ int main(void) {
         }
         printf("PASS: language, text size, Wi-Fi, time zones, output, signal path, dither.\n");
     }
-    {   /* Radio from this song: the seed first, a queued song kept right
-         * after it, no repeats, no artist twice running, more added near
-         * the end, Stop radio and playing anything else end it. Its own
-         * small library: two artists with two albums each, a compilation,
-         * two loners; small enough that the whole library tops it up. */
+    {   /* Radio from this song: the seed first, a queued song kept right after it, no
+                  * repeats, no artist twice running, more added near the end; Stop radio and
+                  * playing anything else end it. A small library, so all of it tops it up. */
         struct sl_lib saved_lib=sl_lib;
         queued=0;started=-1;   /* the queue held the big library's songs (the fuzz leaves some) */
         static struct sl_track rt[28];static struct sl_album ra[7];static int rtr[7][4],rby[7]={5,6,0,1,2,3,4},rlist[28];
@@ -13571,10 +14361,9 @@ int main(void) {
         test_status=0;
         printf("PASS: radio from a song, queue kept, no repeats, refills, stops.\n");
     }
-    {   /* Spotify playlists: an exported list is matched to the card in
-         * order, saved as a playlist, saved again in place (no second copy,
-         * even renamed), and a playlist of the same name that is someone's
-         * own is left alone */
+    {   /* Spotify playlists: an exported list is matched to the card in order, saved,
+                  * saved again in place (no second copy, even renamed), and a playlist of the
+                  * same name that is someone's own is left alone */
         struct sl_lib saved_lib=sl_lib;char saved_dir[sizeof global_settings.playlist_catalog_dir];
         strlcpy(saved_dir,global_settings.playlist_catalog_dir,sizeof saved_dir);
         static struct sl_track st[4];static struct sl_album sa[2];static int str0[2]={0,1},str1[2]={2,3};
@@ -13689,10 +14478,9 @@ int main(void) {
         global_settings.sloppy_theme=0;appearance_reload((void *)1);frame(500);
         sl_text_step=0;
     }
-    {   /* the visualizer: Now Playing's button, music through the hook, every
-         * look drawn, a tap and swipes, the looks moving on by themselves,
-         * paused it rests, Done; then open and shut over and over, and
-         * nothing is left behind */
+    {   /* the visualizer: Now Playing's button, music through the hook, every look drawn,
+                  * a tap and swipes, the looks moving on by themselves, paused it rests, Done;
+                  * then open and shut over and over, nothing left behind */
         while(npages>1){page_pop();frame(400);}
         home_scr=lv_screen_active();
         int saved_status=test_status;test_status=AUDIO_STATUS_PLAY;test_chan=CHANNEL_PLAYING;
@@ -13824,7 +14612,7 @@ int main(void) {
         lv_obj_send_event(vz_btn,LV_EVENT_CLICKED,NULL);frame(100);assert(vz.active);
         po_offer();frame(300);assert(!vz.active && test_hook==NULL);po_close_now();frame(200);
         {   /* the plain glass (no memory for the frost): a pill's rim is its round ends,
-             * not an arc of LV_RADIUS_CIRCLE (the R1 crashed holding power) */
+             * not an arc of LV_RADIUS_CIRCLE */
             lv_obj_t *g=sl_glass_pane(lv_layer_top(),300,76,38);lv_obj_center(g);
             lv_obj_invalidate(g);lv_refr_now(disp);frame(50);
             lv_obj_delete(g);frame(50);
@@ -13877,12 +14665,11 @@ int main(void) {
         test_status=saved_status;
     }
     /* ==== scrobbling (scrobble) ==================================== */
-    {   /* ListenBrainz and .scrobbler.log: found by Settings search, turned
-         * on, a token typed and checked, plays that count and plays that do
-         * not, offline, a server in trouble, a bad token; the token never in
-         * the log nor on screen */
-        assert(!system("rm -rf " SIM_ROOT "/.scrobbler.log " SIM_ROOT "/.rockbox/sloppy/scrobble.tsv "
-                       SIM_ROOT "/.rockbox/sloppy/listenbrainz.token && mkdir -p " SIM_ROOT "/.rockbox/sloppy"));
+    {   /* ListenBrainz and .scrobbler.log: found by search, turned on, a token typed and
+                  * checked, plays that count and not, offline, a server in trouble, a bad token;
+                  * the token never in the log nor on screen */
+        assert(!system("rm -rf " SIM_ROOT "/.scrobbler.log " SIM_ROOT "/.rockbox/gabagool/scrobble.tsv "
+                       SIM_ROOT "/.rockbox/gabagool/listenbrainz.token && mkdir -p " SIM_ROOT "/.rockbox/gabagool"));
         sl_net_scrobble_fake = lbf;
         while(npages>1){page_pop();frame(300);}
         int st0=test_status; struct mp3entry tt0=test_track; bool conn0=wf_st.connected;
@@ -13923,7 +14710,7 @@ int main(void) {
         lv_obj_scroll_to_y(lv_obj_get_child(scr_page_obj,1),2000,LV_ANIM_OFF);frame(100);shot("scrobble-page-end.ppm");
         assert(has_text(scr_page_obj,"Forget token"));
         lv_obj_scroll_to_y(lv_obj_get_child(scr_page_obj,1),0,LV_ANIM_OFF);frame(100);
-        {   FILE *tf=fopen(SIM_ROOT "/.rockbox/sloppy/listenbrainz.token","r");char tb[80]={0};
+        {   FILE *tf=fopen(SIM_ROOT "/.rockbox/gabagool/listenbrainz.token","r");char tb[80]={0};
             assert(tf && fgets(tb,sizeof tb,tf));fclose(tf);assert(!strcmp(tb,"good-6f1c2a9e-ui\n")); }
         /* plays: 110 s of 200 is a listen; 40 s is history's play but no listen */
         long hist0=fake_size(HIST_FILE)<0?4:fake_size(HIST_FILE);   /* a new log starts with its magic */
@@ -13970,9 +14757,9 @@ int main(void) {
         shot("scrobble-bad-token.ppm");
         /* forgotten: no file, nothing more is sent */
         lv_obj_send_event(scr_forget_row,LV_EVENT_CLICKED,NULL);scr_poll();frame(300);
-        assert(!scr_st.has_token && has_text(scr_page_obj,"Not set") && access(SIM_ROOT "/.rockbox/sloppy/listenbrainz.token",F_OK)!=0);
+        assert(!scr_st.has_token && has_text(scr_page_obj,"Not set") && access(SIM_ROOT "/.rockbox/gabagool/listenbrainz.token",F_OK)!=0);
         /* the log says what happened, and never the token */
-        assert(fake_find(ROCKBOX_DIR "/sloppy/sloppy.log")>=0);
+        assert(fake_find(ROCKBOX_DIR "/gabagool/sloppy.log")>=0);
         assert(!lbf_log_has("6f1c2a9e") && !lbf_log_has("1234-5678") && lbf_log_has("scrobble: batch sent"));
         lbf_log_print();
         /* off again, the harness as it was */
@@ -14097,10 +14884,8 @@ int main(void) {
         printf("receive from phone: failure, waiting, connect, audio 48k->44.1k, underrun, volume, pause, controls, disconnect, stop, timeout ok\n");
     }
     /* ==== end Receive from phone ==== */
-    /* ======== Clicker (clicker) ========
-     * taps, plus and minus, the volume keys (no volume change), counting
-     * locked and dark, Reset's sheet, the save, open/close cycles, every
-     * theme, the apps row and the live tile. */
+    /* ======== Clicker (clicker): taps, plus and minus, the volume keys, locked and
+         * dark, Reset, the save, open/close cycles, themes, the apps row and live tile ======== */
     {
         int theme0=global_settings.sloppy_theme,style0=global_settings.sloppy_home_style,st0=test_status;
         int lang0=global_settings.sloppy_language,step0=sl_text_step;
@@ -14264,11 +15049,9 @@ int main(void) {
     }
     /* ======== end Clicker ======== */
     /* ======== Spacey Lines ======== */
-    {   /* from the Playroom: black until touched; a swirl draws into the tunnel and
-         * stays on the page (no back from mid screen); each touch turns the tunnel;
-         * a finger held in a corner fades it all; the clear button lifts the pen and
-         * leaves black; swipe back from the edge and the back button both leave,
-         * freeing the pictures, the timer and every object */
+    {   /* from the Playroom: black until touched; a swirl draws into the tunnel; each touch
+                  * turns it; a held corner fades it all; clear leaves black; swipe back and the back
+                  * button both leave, freeing the pictures, the timer and every object */
         while(npages>1){page_pop();frame(400);}
         int st0=test_status;test_status=AUDIO_STATUS_PLAY;   /* the mini player would sit over the stage */
         sl_games_page();frame(500);
@@ -14381,8 +15164,7 @@ int main(void) {
         }
     }
     {   /* An app's memory goes when it closes (its pictures, the coin's faces, Your taste's
-         * model), and opens again drawn whole; a heavy app does not open without room for it
-         * (test R1s froze at 1.5 to 2.5 MB free, Nov) */
+                  * model), and opens again drawn whole; a heavy app does not open without room for it */
         #define GIVEN_BACK(b) given_back((b), sizeof (b))
         while(npages>1){page_pop();frame(500);}
         sl_mem_test_kb=0;
@@ -14427,7 +15209,7 @@ int main(void) {
     return 0;
 }
 void __assert(const char *file, int line, const char *expr) { fprintf(stderr,"%s:%d: %s\n",file,line,expr);abort(); }
-/* A tiny in-memory card for the app's save files under .rockbox/sloppy. */
+/* A tiny in-memory card for the app's save files under .rockbox/gabagool. */
 #define FAKE_FILES 800
 static struct { char path[MAX_PATH]; unsigned char *data; size_t size; bool used, dir; } fake_fs[FAKE_FILES];   /* as long as Rockbox's paths go */
 static struct { int file; size_t pos; bool open, append; } fake_fds[8];
@@ -14452,6 +15234,7 @@ static void fake_put(const char *p, const void *d, size_t n) {
     int f=fake_find(p); if (f<0) f=fake_new(p); assert(f>=0);
     fake_fs[f].data=realloc(fake_fs[f].data,n?n:1); memcpy(fake_fs[f].data,d,n); fake_fs[f].size=n;
 }
+static void fake_hide(int f, bool hide) { fake_fs[f].used=!hide; }
 static bool fake_has(const char *p, const char *needle) { int f=fake_find(p); return f>=0 && memmem(fake_fs[f].data,fake_fs[f].size,needle,strlen(needle))!=NULL; }
 static bool fake_any(const char *in_path) { for (int i=0;i<FAKE_FILES;i++) if (fake_fs[i].used && strstr(fake_fs[i].path,in_path)) return true; return false; }
 static void fake_card_reset(void) {
@@ -14468,8 +15251,8 @@ int sim_open(const char *p,int flags,...) {
         for (int k=0;k<8;k++) if (!fake_fds[k].open) { fake_fds[k].open=true; fake_fds[k].file=f; fake_fds[k].pos=0; fake_fds[k].append=(flags&O_APPEND)!=0; return 100+k; }
         return -1;
     }
-    if (!strstr(p,"sloppy/") && !strstr(p,"Playlists/") && !strstr(p,"playlist_data/") && !strstr(p,".lrc") && !strstr(p,".LRC") && !strstr(p,"AutoEq/") && !strstr(p,"Impulse responses/") && strncmp(p,"/peq/",5) && !strstr(p,".flac")
-        && !strstr(p,".bmark")) return -1;   /* a book's bookmarks */
+    if (!strstr(p,"gabagool/") && !strstr(p,"/wallpapers/") && !strstr(p,"/globe/") && !strstr(p,"Playlists/") && !strstr(p,"playlist_data/") && !strstr(p,".lrc") && !strstr(p,".LRC") && !strstr(p,"AutoEq/") && !strstr(p,"Impulse responses/") && strncmp(p,"/peq/",5) && !strstr(p,".flac")
+        && !strstr(p,".bmark") && !strstr(p,"/config.cfg")) return -1;   /* a book's bookmarks; the settings file */
     int f=fake_find(p);
     if (flags & (O_WRONLY|O_RDWR)) {
         if (f<0) { for (f=0;f<FAKE_FILES && fake_fs[f].used;f++); if (f==FAKE_FILES) return -1;
@@ -14548,24 +15331,29 @@ ssize_t sim_read(int fd,void *b,size_t n) {
 void probe_quiz_game(void){lib_state=SL_LIB_READY;quiz_page();frame(150);lv_obj_t *b=lv_obj_get_child(pages[npages-1],1);
     lv_obj_t *grid=lv_obj_get_child(b,lv_obj_get_child_count(b)-1);lv_obj_send_event(lv_obj_get_child(grid,1),LV_EVENT_CLICKED,NULL);frame(500);}
 
-/* ---- scrobbling (scrobble): the log on the fake card ---- */
+/* scrobbling (scrobble): the log on the fake card */
+static long lbf_log_size(void)
+{
+    int f=fake_find(ROCKBOX_DIR "/gabagool/sloppy.log");
+    return f>=0 ? (long)fake_fs[f].size : 0;
+}
 static bool lbf_log_has(const char *needle)
 {
-    int f=fake_find(ROCKBOX_DIR "/sloppy/sloppy.log");
+    int f=fake_find(ROCKBOX_DIR "/gabagool/sloppy.log");
     return f>=0 && memmem(fake_fs[f].data,fake_fs[f].size,needle,strlen(needle))!=NULL;
 }
 static void lbf_log_print(void)
 {
-    int f=fake_find(ROCKBOX_DIR "/sloppy/sloppy.log");
+    int f=fake_find(ROCKBOX_DIR "/gabagool/sloppy.log");
     const char *d=(const char *)fake_fs[f].data;size_t n=fake_fs[f].size;
     for(size_t i=0;i<n;){const char *e=memchr(d+i,'\n',n-i);size_t len=e?(size_t)(e-d-i):n-i;
         if(memmem(d+i,len,"scrobble:",9))printf("  %.*s\n",(int)len,d+i);i+=len+1;}
 }
-/* ---- end scrobbling ---- */
+/* end scrobbling */
 static void log_dump_atexit(void)
 {
     FILE *o=fopen(getenv("SLOPPY_LOG_DUMP"),"w");if(!o)return;
-    static const char *const logs[2]={ROCKBOX_DIR "/sloppy/sloppy.prev.log",ROCKBOX_DIR "/sloppy/sloppy.log"};
+    static const char *const logs[2]={ROCKBOX_DIR "/gabagool/sloppy.prev.log",ROCKBOX_DIR "/gabagool/sloppy.log"};
     for(int k=0;k<2;k++){int f=fake_find(logs[k]);if(f>=0)fwrite(fake_fs[f].data,1,fake_fs[f].size,o);}
     fclose(o);
 }

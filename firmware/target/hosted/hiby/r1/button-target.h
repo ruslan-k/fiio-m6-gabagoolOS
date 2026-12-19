@@ -51,6 +51,10 @@
 #define BUTTON_BOTTOMMIDDLE 0x00080000
 #define BUTTON_BOTTOMRIGHT  0x00100000
 
+/* GabagoolOS: a wired remote's click comes as press and release at once;
+ * its release is held back a moment so the press is seen (button-devinput.c) */
+#define BUTTON_DELAY_RELEASE 0x00200000
+
 /* Software power-off.
  *
  * This is counted in button-thread repeats, which start at 0.16 s and

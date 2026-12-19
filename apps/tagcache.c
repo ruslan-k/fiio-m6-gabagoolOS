@@ -424,6 +424,23 @@ static bool delete_entry(long idx_id);
 volatile int tagcache_updates_done;
 volatile int tagcache_entries_deleted;
 
+#if !defined(PLUGIN) && !defined(__PCTOOL__)
+static bool check_event_queue(void);
+/* GabagoolOS: an update waits while it is held (tagcache_hold_scan): all
+ * threads share one OS thread on a hosted target, so each of its card reads
+ * stops the screen, and a page opened during the start-up check drew in
+ * turns of 0.1 to 0.4 s (an R1, 17 Dec). It goes on from where it was. */
+static volatile bool scan_held;
+void tagcache_hold_scan(bool hold) { scan_held = hold; }
+static void scan_give_way(void)
+{
+    while (scan_held && !check_event_queue())
+        sleep(HZ / 20);
+}
+#else
+#define scan_give_way() do { } while(0)
+#endif
+
 static inline void str_setlen(char *buf, size_t len)
 {
     buf[len] = '\0';
@@ -3635,7 +3652,7 @@ static bool commit_inner(void)
 #if !defined(PLUGIN) && !defined(__PCTOOL__)
     /* Hosted builds have neither dircache nor a RAM tagcache to borrow
      * from, so the commit would wait for a reboot. Take a buffer from the
-     * core allocator instead (SloppyOS: a fresh card finishes its first
+     * core allocator instead (GabagoolOS: a fresh card finishes its first
      * scan without restarting). */
     bool own_tempbuf = false, heap_tempbuf = false;
 #if defined(APPLICATION) || defined(SIMULATOR)
@@ -4995,6 +5012,7 @@ static bool check_file_refs(bool auto_update)
         }
 
         do_timed_yield();
+        scan_give_way();
     }
 
 wend_finished:
@@ -5306,6 +5324,7 @@ static bool check_dir(const char *dirname, int add_files)
            of files that are not music (add_tagcache returns early and does
            not yield), keeps the UI from drawing until it is done. */
         do_timed_yield();
+        scan_give_way();
 
         size_t len = strlen(curpath);
         path_append(&curpath[len-1], PA_SEP_HARD, entry->d_name,

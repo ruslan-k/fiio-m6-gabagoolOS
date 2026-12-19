@@ -1,13 +1,6 @@
-/* Santa visits the lock screen in December: on a wake by a person (Power,
- * a key, a tap) his sleigh and two reindeer cross once, in about three
- * seconds, between the clock and the music, a few puffs of snow behind
- * them; the reindeer gallop out of step. Tap him and he flies back the
- * way he came, once. He flies from the right to the left, in every language. The
- * first wake of a day, then at most every half hour; 1 to 26 December,
- * and only when the clock is set. Customization > Happy Holiday mode
- * (on; listed in December) is his switch and the snow's. He has no words. Nothing is kept or
- * running before or after the flight; the art is in sloppy_santa_art.h
- * (an ink sketch, only the suit red: the owner's pick). */
+/* Santa crosses the lock screen once on a wake by a person, right to left in every language;
+ * tap him and he flies back once. 1 to 26 December with the clock set, first wake of a day then
+ * at most every half hour; Happy Holiday mode switches him. Nothing runs outside a flight. */
 #include "sloppy_santa_art.h"
 
 #define SANTA_W      (290 + 64)          /* the sleigh and the team ahead of it, and the snow behind */
@@ -182,12 +175,12 @@ static void santa_fly(bool left, bool back)
 static void santa_set_off(lv_timer_t *t)
 {
     lv_timer_delete(t);
-    if (sl_power.mode == SL_POWER_LOCKED && !wallpaper_screen_dark && !santa.obj) santa_fly(true, false);   /* from the right, to the left (the owner: "make santa from right to left") */
+    if (sl_power.mode == SL_POWER_LOCKED && !wallpaper_screen_dark && !santa.obj) santa_fly(true, false);   /* from the right, to the left */
 }
 /* the screen has just come on to the lock screen, woken by 'by' */
 static void santa_wake(const char *by)
 {
-    if (!global_settings.sloppy_holiday || santa.obj) return;
+    if (!global_settings.sloppy_holiday || santa.obj || sl_lowbat()) return;
     if (strcmp(by, "a tap") && strcmp(by, "the power key") && strcmp(by, "a key")) return;   /* a person, not the charger or the clock */
     if (sl_power.saver || cb.root || po_is_open()) return;
     int day = santa_day();

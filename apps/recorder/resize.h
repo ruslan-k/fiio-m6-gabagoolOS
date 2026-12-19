@@ -118,4 +118,11 @@ int resize_on_load(struct bitmap *bm, bool dither,
                    struct img_part* (*store_part)(void *args),
                    void *args);
 
+#if defined(HAVE_SLOPPY_UI) && !defined(PLUGIN)
+/* GabagoolOS (resize.c): a picture gives way every few ticks; the thread that
+   set fn gives its picture up when fn says so */
+bool img_give_way(void);
+void img_set_hurry(bool (*fn)(void));
+#endif
+
 #endif /* _RESIZE_H_ */

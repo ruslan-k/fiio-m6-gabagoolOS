@@ -36,5 +36,12 @@ void pcm_alsa_set_capture_device(const char *device);
 
 unsigned int pcm_alsa_get_rate(void);
 unsigned int pcm_alsa_get_xruns(void);
+#if defined(HIBY_LINUX)
+/* GabagoolOS: troubles with the output so far and the last one's words;
+ * the output's ALSA state (snd_pcm_state_t), -1 with none open, -2 while
+ * its lock is held */
+unsigned int pcm_alsa_trouble(char *buf, size_t size);
+int pcm_alsa_state(void);
+#endif
 
 #endif /* __PCM_ALSA_RB_H__ */

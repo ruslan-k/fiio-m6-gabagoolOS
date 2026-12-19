@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Arabic companions of the SloppyOS UI fonts.
+"""Generate the Arabic companions of the GabagoolOS UI fonts.
 
 Each ss_<style>_<size> font falls back to ss_arabic_<size>, which falls
 back to sl_xf_<size> (sloppy_xfont.inc: Cyrillic and Chinese, read from the

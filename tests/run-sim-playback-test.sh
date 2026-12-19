@@ -15,8 +15,9 @@ command -v curl >/dev/null 2>&1 || { echo "SKIP: curl is not installed"; exit 77
 
 root=$(mktemp -d "${TMPDIR:-/tmp}/m6-sim-playback.XXXXXX")
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root/Music" "$root/.rockbox/sloppy"
-printf '0123456789abcdef0123456789abcdef\n' >"$root/.rockbox/sloppy/remote-phones"
+mkdir -p "$root/Music" "$root/.rockbox/gabagool" "$root/.gabagoolos-m6/gabagool"
+printf '0123456789abcdef0123456789abcdef\n' >"$root/.rockbox/gabagool/remote-phones"
+printf '0123456789abcdef0123456789abcdef\n' >"$root/.gabagoolos-m6/gabagool/remote-phones"
 
 gen() { local name=$1 freq=$2 dur=$3; shift 3
     ffmpeg -hide_banner -loglevel error -f lavfi \

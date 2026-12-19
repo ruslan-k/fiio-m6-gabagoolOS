@@ -23,6 +23,6 @@
 
 void channel_mode_set_config(int value);
 void channel_mode_custom_set_width(int value);
-void channel_mode_set_swap(int swap); /* SloppyOS */
+void channel_mode_set_swap(int swap); /* GabagoolOS */
 
 #endif /* CHANNEL_MODE_H */

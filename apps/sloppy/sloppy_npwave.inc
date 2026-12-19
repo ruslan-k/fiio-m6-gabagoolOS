@@ -1,29 +1,13 @@
-/*
- *  Now Playing's waveform (Customization > Now Playing > Waveform, P19):
- *  the seek bar drawn as the song's own shape, the glass under it.
- *
- *  No second decoder runs beside playback, so the shape cannot be worked
- *  out ahead. The mixer hook the visualizer listens with keeps the loudest
- *  sample it has passed (sp_peak); four times a second (once with the
- *  screen dark) that peak goes into the columns the song moved through.
- *  The shape fills in as the song plays. A finished one (and one played in
- *  part, so a later play adds to it) is kept per song on the card, in 256
- *  small folders as the thumbnails are (a flat folder of thousands is slow
- *  on exFAT), so the next play shows all of it at once.
- *
- *  The slider stays the control: its own press, drag and release seek as
- *  before, its parts made clear and the bars drawn over its box. Only the
- *  columns that change, and the strip the played part moved across, are
- *  redrawn. One small block (WV_N bytes and the song's path) while the
- *  layout is chosen, given back when it is not.
- */
+/*  Now Playing's waveform: the seek bar drawn as the song's own shape. No
+ *  second decoder runs, so the mixer's peak fills it in as the song plays; it
+ *  is kept per song in 256 folders (a flat folder of thousands is slow on exFAT). */
 
 #define WV_N      86                     /* columns */
 #define WV_PITCH  5                      /* a bar and its gap */
 #define WV_BAR    3
 #define WV_MIN    4                      /* a column not heard yet: a short stub */
 #define WV_DB     36.0f                  /* the quietest a bar shows, under the loudest */
-#define WV_DIR    ROCKBOX_DIR "/sloppy/waves"
+#define WV_DIR    ROCKBOX_DIR "/gabagool/waves"
 #define WV_MAGIC  0x31565753u            /* "SWV1" */
 
 struct wv_file { uint32_t magic, check, len; uint16_t n, pad; };
@@ -60,7 +44,7 @@ static void wv_save(void)
     wv->changed = false;
     uint32_t key = wv_hash(wv->path, wv->cue, 2166136261u);
     char p[64];
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     mkdir(WV_DIR);
     snprintf(p, sizeof p, WV_DIR "/%02x", key >> 24);
     mkdir(p);

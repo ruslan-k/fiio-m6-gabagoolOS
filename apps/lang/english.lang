@@ -20191,7 +20191,7 @@
 
 <phrase>
   id: LANG_SLOPPY_SKULL_ICON
-  desc: optional skull icon for SloppyOS Settings
+  desc: optional skull icon for GabagoolOS Settings
   user: core
   <source>
     *: "Skull settings icon"

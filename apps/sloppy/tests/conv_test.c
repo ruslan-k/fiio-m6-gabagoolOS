@@ -1,7 +1,6 @@
-/* sloppy_conv.c against the plain sum it stands in for: every sample out
- * is the convolution of what went in, SL_CONV_BLOCK samples late, for one,
- * two and four channel responses of many lengths, fed in uneven pieces.
- * Then how long a minute of sound takes. Built alone: run-conv-test.sh. */
+/* sloppy_conv.c against the plain sum: every sample out is the convolution of what went in,
+ * SL_CONV_BLOCK samples late, for 1, 2 and 4 channel responses fed in uneven pieces; then the cost.
+ * Built alone: run-conv-test.sh. */
 #include "../sloppy_conv.h"
 
 #include <assert.h>

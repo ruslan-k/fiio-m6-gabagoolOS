@@ -1,31 +1,24 @@
-/* GabagoolOS and an Audiobookshelf server: its books and podcasts, brought
- * to the card to play as our own audiobooks, and where you are in each
- * kept the same on both sides. Plain POSIX, like sloppy_subsonic.h (whose
- * unit, sloppy_libjob.c, compiles it: sloppy_absjob.inc). The interface
- * asks and never waits: every request, download and picture is the
- * worker's, one thread of its own, a request at a time with timeouts.
- *
- * Audiobookshelf's REST API (2.x): POST /login (or an API token), then a
- * Bearer token on every request; /api/libraries, their items, an item
- * with its chapters and audio files, /api/me/items-in-progress, covers,
- * the files themselves, and PATCH /api/me/progress/<item>[/<episode>].
- *
- * On the card (paths as Rockbox names them, under sl_net_card_root()):
+/* GabagoolOS and an Audiobookshelf server. Plain POSIX, compiled in
+ * sloppy_libjob.c via sloppy_absjob.inc. The UI never waits: one worker thread
+ * does every request, one at a time with timeouts.
+ * API (2.x): POST /login (or an API token), then a Bearer token on every
+ * request; progress goes back as PATCH /api/me/progress/<item>[/<episode>].
+ * On the card (Rockbox paths, under sl_net_card_root()):
  *   <audiobook folder>/<author>/<title>/<nn file>   a book, metadata.json and cover.jpg beside
  *   <audiobook folder>/<podcast>/<episode>/<file>   an episode, a book of its own
- *   /.rockbox/sloppy/abs/server.tsv                 the server, its token and password (0600, never logged or shown)
- *   /.rockbox/sloppy/abs/books.tsv                  the books on the card: which item, where, what the server last said
- *   /.rockbox/sloppy/abs/queue.tsv                  files still to come down
- *   /.rockbox/sloppy/abs/progress.tsv               places not yet told to the server (the newest of each)
- *   /.rockbox/sloppy/abs/ch/<key>.txt               a book's chapters, for the place sync
- *   /.rockbox/sloppy/abs/art/<key>-<px>.bin         covers, LVGL RGB565 squares */
+ *   /.rockbox/gabagool/abs/server.tsv                 the server, its token and password (0600, never logged or shown)
+ *   /.rockbox/gabagool/abs/books.tsv                  the books on the card: which item, where, what the server last said
+ *   /.rockbox/gabagool/abs/queue.tsv                  files still to come down
+ *   /.rockbox/gabagool/abs/progress.tsv               places not yet told to the server (the newest of each)
+ *   /.rockbox/gabagool/abs/ch/<key>.txt               a book's chapters, for the place sync
+ *   /.rockbox/gabagool/abs/art/<key>-<px>.bin         covers, LVGL RGB565 squares */
 #ifndef SLOPPY_ABS_H
 #define SLOPPY_ABS_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define SL_ABS_STATE     "/.rockbox/sloppy/abs"
+#define SL_ABS_STATE     "/.rockbox/gabagool/abs"
 #define SL_ABS_LIST_MAX  1500             /* items in one answer */
 #define SL_ABS_PAGE_N    40               /* a library's items a page */
 #define SL_ABS_ART_BIG   219              /* a book's page, the grid (SL_ART_GRID) */

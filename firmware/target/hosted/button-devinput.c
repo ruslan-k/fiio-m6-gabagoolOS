@@ -54,7 +54,10 @@
    * Compute to angular velocity (degrees per second)
 
  */
-#define NR_POLL_DESC    5
+/* GabagoolOS: the four built-in devices, then room for the headphones'
+   remotes: BlueZ numbers a new one past the last, so a second pairing's
+   came up as event5 and was never read (apps/hiby_bluetooth.c) */
+#define NR_POLL_DESC    8
 
 static int num_devices = 0;
 static struct pollfd poll_fds[NR_POLL_DESC];

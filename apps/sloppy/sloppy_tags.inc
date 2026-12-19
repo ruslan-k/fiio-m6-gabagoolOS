@@ -1,14 +1,7 @@
-/* ------------------------------------------ artists and genres, one by one */
-/* Included by sloppy.c. A tag that names more than one artist ("A feat. B",
- * "A & B", "A, B", "A; B", "A / B", "A x B", "A vs. B") counts for each of
- * them, and a genre tag naming more than one ("Rock; Pop") for each genre.
- * Nothing about it is stored: the split is made from the library in memory
- * the first time a list needs it, and again when the library or a setting
- * changes, so turning a setting on or off needs no rescan. Band names that
- * only look like two artists stay whole: a list of the well known ones,
- * any "... & the ..." (Tom Petty & the Heartbreakers), a comma before "the"
- * (Tyler, the Creator), a slash between short halves (AC/DC), and the names
- * picked on Keep together (keep_together.txt on the card, a name a line). */
+/* artists and genres, one by one */
+/* Included by sloppy.c. A tag naming several artists ("A feat. B", "A & B", ...)
+ * or genres counts for each; split in memory when needed, never stored, so no rescan.
+ * Bands that only look like two stay whole (AC/DC, "& the", keep_together.txt). */
 
 /* the ways of naming several artists; a bit each in sloppy_split_off */
 enum { TG_FEAT = 1, TG_AMP = 2, TG_COMMA = 4, TG_SEMI = 8, TG_SLASH = 16, TG_X = 32, TG_VS = 64 };
@@ -22,7 +15,7 @@ static const struct { int bit; const char *name, *example, *note; } tg_seps[TG_S
     { TG_X, "x", "Artist x Artist", NULL },
     { TG_VS, "vs.", "Artist vs. Artist", NULL },
 };
-#define TG_KEEP_FILE ROCKBOX_DIR "/sloppy/keep_together.txt"
+#define TG_KEEP_FILE ROCKBOX_DIR "/gabagool/keep_together.txt"
 #define TG_KEEP_MAX 256
 #define TG_PIECES 12
 /* names that are one act, whatever they look like */
@@ -71,7 +64,7 @@ static void tg_keep_load(void)
 }
 static bool tg_keep_save(void)
 {
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(TG_KEEP_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return false;
     bool ok = true;
@@ -204,10 +197,8 @@ static int tg_sep_at(const char *s, const char *start, unsigned seps, bool genre
     return 0;
 }
 struct tg_piece { const char *p; int len; };
-/* The artists (or genres) one tag names, in order, each once. A tag that
- * names one is one piece, the whole of it. *ambiguous: it was split where
- * a band's own name could have looked the same (&, a comma, a slash, x or
- * vs.), so Keep together offers it. */
+/* The artists (or genres) one tag names, in order, each once. *ambiguous: split
+ * where a band's name could look the same (&, comma, slash, x, vs.), for Keep together. */
 static int tg_split(const char *s, bool genre, struct tg_piece *out, int max, bool *ambiguous)
 {
     unsigned seps = genre ? 0 : (unsigned)~global_settings.sloppy_split_off & 127;
@@ -257,11 +248,9 @@ static int tg_split(const char *s, bool genre, struct tg_piece *out, int max, bo
     return n;
 }
 
-/* ------------------------------------------------------------ the index */
-/* Artists by id, each with the albums they're on (theirs first) and how
- * many songs; listed A to Z through order[]. Genres renumbered A to Z,
- * each with its albums by title. Every album's own credit is kept, so a
- * song without an artist tag of its own counts for its album's artists. */
+/* the index */
+/* Artists by id with their albums and song counts, A to Z through order[]; genres
+ * A to Z. A song with no artist tag of its own counts for its album's artists. */
 struct tg_index {
     bool built, failed;
     const void *tracks, *albums;          /* what it was made from */

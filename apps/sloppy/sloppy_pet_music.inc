@@ -1,10 +1,6 @@
 /* The pet hears the music player: it dances on the beat in a style picked by
- * the song's genre at any hour (music beats bedtime), dozes off to it only
- * when its energy is spent, and wonders where the music went when it is
- * paused. It keeps what it heard in its save: minutes, songs, and a learned
- * favorite artist, and each species has a style it loves. Listening is banked
- * and paid out as Fun, or Energy while it dozed, when the pet is opened.
- * Times are LVGL ticks. GPLv2+. */
+ * genre, at any hour. Listening is banked and paid out as Fun (or Energy while
+ * it dozed) when the pet is opened. Times are LVGL ticks. GPLv2+. */
 enum pet_dance { PET_DANCE_NONE, PET_DANCE_BOP, PET_DANCE_HEADBANG, PET_DANCE_GROOVE,
                  PET_DANCE_SWAY, PET_DANCE_LULLED };
 
@@ -104,10 +100,8 @@ static void pet_music_learn(int gap)
     }
 }
 
-/* Poll the player about 20 times a second. Beat detection compares the
- * playback channel's peak against its running average and learns the tempo
- * from the gaps; silent or unreadable output (a muted simulator, a quiet
- * intro) falls back to a steady 120 BPM so the pet never freezes mid-song. */
+/* About 20 times a second: a beat is a peak over the running average, the tempo
+ * learned from the gaps; silent output falls back to 120 BPM so the pet never freezes. */
 static void pet_music_poll(void)
 {
     uint32_t now = lv_tick_get(), dt = now - pet_mus.last;

@@ -1,11 +1,6 @@
-/* "Set as wallpaper"'s maker (sl_wall_start in sloppy_art.c) on the Mac,
- * with the real stb_image: pictures of other shapes are cut from their
- * middle to exactly 480 x 800, a small one is enlarged, a bright one is
- * dimmed for the white words over it, a file that is no picture fails,
- * and the result lands in place whole. Build like art_miss_test.c (sim
- * include flags, no other sources), or run run-art-wall-test.sh. Run with
- * a folder of test pictures: wide.png tall.png small.png white.png
- * photo.jpg (the script makes them). */
+/* "Set as wallpaper"'s maker (sl_wall_start in sloppy_art.c) on the Mac, with the real
+ * stb_image. Build like art_miss_test.c, or run run-art-wall-test.sh, with a folder of
+ * test pictures: wide.png tall.png small.png white.png photo.jpg (the script makes them). */
 #include "sloppy_art.c"
 const char *volatile sl_at_where;   /* the hang watchdog's breadcrumb, in sloppy.c */
 #include <sys/time.h>
@@ -93,7 +88,7 @@ static int make(const char *name, const char *dest)
 static int logo(const char *name, int *w, int *h)
 {
     char in[600]; snprintf(in, sizeof in, "/pics/%s", name);
-    const char *dest = "/.rockbox/sloppy/bootlogo.rgb565";
+    const char *dest = "/.rockbox/gabagool/bootlogo.rgb565";
     assert(sl_bootlogo_start(in, dest, 480, 800) == SL_PIC_STARTED);
     int r;
     while (!(r = sl_wall_poll())) usleep(2000);
@@ -116,8 +111,8 @@ static unsigned blue(uint16_t c) { return c & 31; }
 int main(int argc, char **argv)
 {
     snprintf(root, sizeof root, "%s", argc > 1 ? argv[1] : ".");
-    char b[700]; snprintf(b, sizeof b, "%s/.rockbox/sloppy", root); mkdir(b, 0777);
-    const char *dest = "/.rockbox/sloppy/wallpaper.rgb565";
+    char b[700]; snprintf(b, sizeof b, "%s/.rockbox/gabagool", root); mkdir(b, 0777);
+    const char *dest = "/.rockbox/gabagool/wallpaper.rgb565";
     /* 1600 x 900, red in the middle 540 columns (the screen's shape at that
      * height), blue outside: only red may survive the cut */
     assert(make("wide.png", dest) == 1);

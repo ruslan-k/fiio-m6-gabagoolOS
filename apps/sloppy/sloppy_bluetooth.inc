@@ -7,6 +7,7 @@
 #define sl_bt_status hiby_bt_status
 #define sl_bt_devices hiby_bt_devices
 #define sl_bt_power hiby_bt_power
+#define sl_bt_rest hiby_bt_rest
 #define sl_bt_connect hiby_bt_connect
 #define sl_bt_disconnect hiby_bt_disconnect
 #define sl_bt_forget hiby_bt_forget
@@ -158,6 +159,7 @@ static bool sl_bt_power(bool on)
     m6_bt_stop();
     return true;
 }
+static bool sl_bt_rest(bool on) { return sl_bt_power(on); }
 static bool sl_bt_connect(const struct hiby_bt_device *d)
 {
     if (!d || !d->mac[0])
@@ -259,6 +261,7 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
     return n;
 }
 static bool sl_bt_power(bool on) { sl_bt_demo_on = on; if (!on) sl_bt_demo_index = -1; return true; }
+static bool sl_bt_rest(bool on) { return sl_bt_power(on); }
 static bool sl_bt_demo_answer_ok(void);
 static bool sl_bt_connect(const struct hiby_bt_device *d)
 {
@@ -436,12 +439,9 @@ static unsigned sl_btrx_idle_ms(void) { return sl_btrx_demo_last ? sl_ms() - sl_
 static bool sl_btrx_on;                  /* a session runs, or is putting Bluetooth back */
 static void sl_btrx_card_cb(lv_event_t *e);
 
-/* Bluetooth and the jack keep their own volume. How loud a Bluetooth level
- * is depends on the headphones' own amplifier, so one shared level was too
- * quiet on one and, after headphones dropped, far too loud in wired
- * earphones. Each output gets back the level it had; one never set starts
- * no louder than half, or the level now if that is lower. Checked every
- * loop pass: cheap, and the route itself sends no level (hiby_bt_volume_by_ui). */
+/* Bluetooth and the jack keep their own volume (a shared one was far too loud in
+ * earphones after headphones dropped); one never set starts at half or lower.
+ * Checked every loop pass: the route itself sends no level (hiby_bt_volume_by_ui). */
 #define SL_BT_FIRST_VOLUME_PCT 50
 static const char *sl_bt_routed_mac(void)
 {
@@ -461,11 +461,8 @@ static bool sl_volume_valid(int v)
 {
     return v >= sound_min(SOUND_VOLUME) && v <= sound_max(SOUND_VOLUME);
 }
-/* Each output keeps its own maximum and button step (Settings > Sound):
- * the jack's in sloppy_jack_limit and sloppy_volume_step, Bluetooth's in
- * sloppy_bt_limit and sloppy_bt_step, the USB DAC's in sloppy_dac_limit
- * and sloppy_dac_step. volume_limit, which Rockbox clamps every level
- * with, is the one of the output in use (sloppy_volume_on_bt). */
+/* Each output keeps its own maximum and button step (Settings > Sound).
+ * volume_limit, which Rockbox clamps every level with, is the output in use's. */
 enum { SL_OUT_JACK, SL_OUT_BT, SL_OUT_DAC };
 static int sl_out_limit_pct(int out)
 {
@@ -495,11 +492,9 @@ static void sl_out_volume_startup(void)
     }
     sl_out_limit_apply();
 }
-/* The player as a computer's USB DAC (Settings > Time and power > USB):
- * the computer sends its own full level, so that session keeps a level of
- * its own, and the first one ever starts no louder than -30 dB (R11, the
- * "deafening over USB-C" reports). One record: the gadget cannot tell one
- * computer from another. */
+/* As a computer's USB DAC the computer sends its own full level, so the DAC keeps
+ * a level of its own, first no louder than -30 dB. One record: the gadget cannot
+ * tell one computer from another. */
 #define SL_DAC_FIRST_DB (-30)
 static bool sl_usb_dac_demo;              /* the harness's USB DAC session */
 static bool sl_usb_dac_on(void)
@@ -591,8 +586,8 @@ static lv_timer_t *sl_bt_scan_timer, *sl_bt_refresh_timer;
 static struct hiby_bt_status sl_bt_state;
 static bool sl_bt_known;                 /* sl_bt_state came from the stack, not a guess */
 /* A job was let go with no answer. Until the stack answers again the page
- * stops asking every 4 s (each ask hung too, and the switch stayed grey
- * for good: a test R1 after a forced reset, 5 Nov) and a tap tries again. */
+ * stops asking every 4 s (each ask hangs too, and the switch stays grey)
+ * and a tap tries again. */
 static bool sl_bt_silent;
 static lv_obj_t *sl_bt_switch;
 static lv_timer_t *sl_bt_watch_timer;
@@ -617,6 +612,8 @@ static int sl_bt_job_sbc;
 static uint32_t sl_bt_job_started;
 static unsigned sl_bt_job_gen;
 static bool sl_bt_quiet_power;           /* the power-on at start: no toast */
+static volatile bool sl_bt_job_rest;     /* this power job is a rest or its end, not the switch */
+static bool sl_bt_resting;               /* off while the screen is dark; back on with it */
 /* why the last connect to a device failed, shown on its row */
 static char sl_bt_err_mac[18];
 static int sl_bt_err_code;
@@ -660,7 +657,7 @@ static void *sl_bt_worker(void *unused)
         case SL_BT_JOB_RENAME: result.ok = sl_bt_rename(sl_bt_job_mac, sl_bt_job_name); break;
         case SL_BT_JOB_NAME: result.ok = sl_bt_set_player_name(sl_bt_job_name); break;
         case SL_BT_JOB_SBC: result.ok = sl_bt_set_sbc_quality(sl_bt_job_sbc); break;
-        case SL_BT_JOB_POWER: result.ok = sl_bt_power(sl_bt_job_power); break;
+        case SL_BT_JOB_POWER: result.ok = sl_bt_job_rest ? sl_bt_rest(sl_bt_job_power) : sl_bt_power(sl_bt_job_power); break;
         case SL_BT_JOB_CONNECT: result.ok = sl_bt_connect(&sl_bt_job_device); break;
         case SL_BT_JOB_DISCONNECT: result.ok = sl_bt_disconnect(); break;
         case SL_BT_JOB_FORGET: result.ok = sl_bt_forget(sl_bt_job_mac); break;
@@ -762,11 +759,8 @@ static void sl_bt_demo_step(void);
  * with questions and two connect tries, a power-on with the AIC firmware */
 static uint32_t sl_bt_job_limit(int job)
 {
-    /* a power-on may run bt_resume, and if the controller still refuses,
-     * restart the whole stack as HiBy does (bt_suspend, then bt_resume):
-     * up to 40 + 15 + 20 + 40 + 15 s, about 50 when it works. A reconnect
-     * that finds BlueALSA gone starts it and connects again: up to about
-     * 12 + 6 + 8 + 12 + 6 s */
+    /* a power-on may restart the whole stack (bt_suspend, bt_resume): up to
+     * 40 + 15 + 20 + 40 + 15 s. A reconnect may restart BlueALSA: 12 + 6 + 8 + 12 + 6 s */
     return job == SL_BT_JOB_CONNECT ? 180000 : job == SL_BT_JOB_POWER ? 150000 :
            job == SL_BT_JOB_SBC || job == SL_BT_JOB_RECONNECT ? 60000 : 45000;
 }
@@ -859,10 +853,12 @@ static void sl_bt_job_cb(lv_timer_t *timer)
             message = result.ok ? (sl_bt_job_power ? "Bluetooth is on" : "Bluetooth is off") :
                 (sl_bt_job_power ? "Bluetooth radio did not start. Retry or reboot the player." :
                                    "Bluetooth did not turn off. Please retry.");
-            if (sl_bt_quiet_power && result.ok) message = NULL;   /* at start: nothing to say */
+            if (sl_bt_quiet_power && result.ok) message = NULL;   /* at start or a rest: nothing to say */
             sl_bt_quiet_power = false;
+            if (sl_bt_job_rest && !sl_bt_job_power && !result.ok) sl_bt_resting = false;   /* it stays on: no fuss */
+            sl_bt_job_rest = false;
             if (result.ok && sl_bt_job_power) sl_bt_rc_arm("Bluetooth on");
-            else if (result.ok) sl_bt_rc_disarm("Bluetooth off");
+            else if (result.ok) sl_bt_rc_disarm(sl_bt_resting ? "resting" : "Bluetooth off");
             break;
         case SL_BT_JOB_CONNECT:
             if (result.ok)
@@ -1028,19 +1024,16 @@ static void sl_bt_begin(int job, const char *message)
     lv_timer_resume(sl_bt_job_timer);
 }
 
-/* The button tick saw headphones the stack connected by itself. Routing to
- * them waits on BlueALSA for seconds, which on the UI thread (Rockbox's own
- * handler) froze the screen and starved the decoder: run it on the worker,
- * after whatever job is running. */
+/* Headphones the stack connected by itself: routing waits on BlueALSA for
+ * seconds, which freezes the UI thread and starves the decoder, so it runs on the worker. */
 static void sl_bt_auto_request(void)
 {
     if (sl_bt_busy || sl_bt_scanning) sl_bt_auto_wanted = true;
     else sl_bt_begin(SL_BT_JOB_AUTO, "Connecting audio…");
 }
 
-/* ------------------------------------------------------- honest errors */
-/* What went wrong, in words a listener can act on (R9: Sonix's most
- * repeated complaint is Bluetooth failing with no reason given). */
+/* honest errors */
+/* What went wrong, in words a listener can act on: a failure with no reason given helps nobody. */
 static const char *sl_bt_err_text(int err, const char *name)
 {
     static char said[200];
@@ -1072,7 +1065,7 @@ static const char *sl_bt_err_short(int err)
     }
 }
 
-/* ------------------------------------------------- the simulator's stack */
+/* the simulator's stack */
 #if !(defined(HIBY_LINUX) && !defined(SIMULATOR)) && !defined(FIIO_M6_LINUX)
 static uint32_t sl_bt_demo_ask_at;
 static bool sl_bt_demo_answer_ok(void)
@@ -1115,9 +1108,9 @@ static void sl_bt_demo_step(void)
 }
 #endif
 
-/* ------------------------------------------------------------ pairing */
+/* pairing */
 /* A passkey to compare, a PIN or passkey to type, or one to type on the
- * other device (#168): a page of its own while the pairing waits. */
+ * other device: a page of its own while the pairing waits. */
 static lv_obj_t *sl_bt_ask_page_obj, *sl_bt_ask_ta;
 static struct hiby_bt_ask sl_bt_ask_now;
 static unsigned sl_bt_ask_shown;
@@ -1228,12 +1221,10 @@ static void sl_bt_ask_poll(void)
         sl_bt_ask_close();               /* answered, or the pairing is over */
 }
 
-/* ------------------------------------------------------ reconnecting */
-/* The last headphones are asked for again after the player starts, after
- * the screen wakes, after Bluetooth comes on, and when they drop out of
- * range: at 2, 5, 10, 20, 40 and 60 s, then every 2 minutes, for 15
- * minutes. A disconnect asked for here, or turning Bluetooth off, stops
- * it. Each try is a job on the worker; nothing waits on the UI thread. */
+/* reconnecting */
+/* The last headphones are retried after start, wake, Bluetooth on or a dropout,
+ * then every 2 minutes for 15 minutes; a disconnect here or Bluetooth off stops it.
+ * Each try is a job on the worker; nothing waits on the UI thread. */
 static const uint16_t sl_bt_rc_wait_s[] = { 2, 5, 10, 20, 40, 60 };
 #define SL_BT_RC_LATER_S 120
 #define SL_BT_RC_GIVE_UP_MS (15 * 60 * 1000)
@@ -1255,10 +1246,8 @@ static void sl_bt_rc_arm(const char *why)
     lv_timer_resume(sl_bt_rc_timer);
     if (sl_bt_page_obj) sl_bt_refresh_soon();
 }
-/* Silent, Bluetooth may still come back on its own (BlueZ busy for
- * minutes, then answering): a quiet look after 30 s, then 60, 120 and
- * 240, at most every 5 minutes; only with no job and no let-go worker
- * still running, so looks never pile up on a hung stack. */
+/* Silent, BlueZ may come back after minutes: quiet looks back off from 30 s to
+ * every 5 minutes, only with no job or let-go worker running, so none pile up. */
 #define SL_BT_SILENT_FIRST_MS 30000
 #define SL_BT_SILENT_MAX_MS 300000
 static lv_timer_t *sl_bt_silent_timer;
@@ -1309,6 +1298,35 @@ static void sl_bt_rc_result(const struct sl_bt_result *r, bool was_routed)
     sl_bt_rc.next = lv_tick_get() + wait * 1000;
     sl_log("bluetooth: reconnect try %d missed, next in %d s", sl_bt_rc.tries, wait);
 }
+/* Screen dark, no headphones, nothing playing for two minutes: the radio goes off
+ * so the player can sleep (on, it keeps the R1 awake). It comes back with the
+ * screen and looks for the last headphones; the switch itself never changes. */
+#define SL_BT_REST_AFTER_MS (2u * 60u * 1000u)
+static void sl_bt_rest_tick(bool dark, uint32_t dark_ms, bool playing)
+{
+    if (sl_net_wireless_unsupported() || sl_bt_busy || sl_bt_scanning || sl_btrx_on) return;
+    if (dark)
+    {
+        if (sl_bt_resting || !sl_bt_known || !sl_bt_state.enabled || sl_bt_state.connected || sl_bt_state.routed ||
+            playing || dark_ms < SL_BT_REST_AFTER_MS)
+            return;
+        sl_bt_resting = true;
+        sl_bt_job_rest = true;
+        sl_bt_quiet_power = true;
+        sl_bt_job_power = false;
+        sl_bt_rc_disarm("resting");
+        sl_bt_begin(SL_BT_JOB_POWER, "");
+        sl_log("bluetooth: resting after %u s with the screen off and nothing on it", (unsigned)(dark_ms / 1000));
+        return;
+    }
+    if (!sl_bt_resting) return;
+    sl_bt_resting = false;
+    sl_bt_job_rest = true;
+    sl_bt_quiet_power = true;
+    sl_bt_job_power = true;
+    sl_bt_begin(SL_BT_JOB_POWER, "");
+    sl_log("bluetooth: back on with the screen");
+}
 /* the screen woke: headphones switched on meanwhile are looked for */
 static void sl_bt_on_wake(void)
 {
@@ -1327,7 +1345,7 @@ static void sl_bt_startup(void)
     sl_bt_begin(SL_BT_JOB_POWER, "");
 }
 
-/* ---------------------------------------------- a device, names, SBC */
+/* a device, names, SBC */
 static lv_obj_t *sl_bt_name_ta;
 static char sl_bt_name_mac[18];          /* "" for the player's own name */
 static void sl_bt_name_save_cb(lv_event_t *e)
@@ -1608,9 +1626,8 @@ static void sl_bt_rebuild(void)
 {
     if (!sl_bt_page_obj || !sl_bt_body) return;
     int previous_scroll = lv_obj_get_scroll_y(sl_bt_body);
-    /* what the AirPods said, as of this build, connected or not: kept only
-     * by their rows, it stayed empty with nothing connected and every look
-     * every 4 s found it "changed" and built the page again (19 Nov) */
+    /* what the AirPods said, connected or not: kept here, not only by their rows,
+     * or every 4 s look finds it "changed" and rebuilds the page */
     sl_bt_aap_status(&sl_bt_aap_shown);
     lv_obj_clean(sl_bt_body);
     sl_bt_busy_label = sl_bt_scan_label = NULL;
@@ -1752,7 +1769,7 @@ static void sl_bt_page(void)
     lv_timer_resume(sl_bt_watch_timer);
 }
 
-/* ------------------------------------------------ Receive from phone */
+/* Receive from phone */
 /* The phone's audio goes into the mixer's voice channel, as AirPlay's,
  * with the player's volume after it; resampled from the phone's rate to
  * whatever the mixer runs at. Local playback pauses while it plays. */
@@ -2046,7 +2063,7 @@ static void sl_btrx_rebuild(void)
                                i == 1 ? sl_accent_ink() : C_TEXT));
             on_click(b, sl_btrx_control_cb, (void *)methods[i]);
         }
-        /* the codec (#7): the phone picks it; asking it to switch is all a
+        /* the codec: the phone picks it; asking it to switch is all a
          * receiver can do, and the page says how that went */
         if (s->codec_count > 0)
         {

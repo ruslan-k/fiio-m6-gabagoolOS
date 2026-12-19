@@ -1,11 +1,6 @@
-/* App icons, drawn as vectors so one design serves every size: the cards
- * home, the Playroom list, live tiles, the apps list and the pin picker.
- * Each icon is laid out on a 48 x 48 grid and scaled to its box. Shapes are
- * in the ink colour; cut-outs (eyes, windows, buttons) are in the colour
- * behind the icon, so an icon reads on any tile or card.
- *
- * Fonts have no Tamagotchi, spoon or pawn, and the stand-ins (an eye, an
- * arrow, a GPS pointer) said nothing about the app they opened. */
+/* App icons as vectors on a 48 x 48 grid, scaled to their box, so one design serves every size.
+ * Shapes are in the ink colour; cut-outs (eyes, windows, buttons) in the colour behind the icon, so
+ * an icon reads on any tile or card. */
 
 enum sl_icon_id {
     IC_NONE, IC_PET, IC_RAGDOLL, IC_SNAKE, IC_RADIO, IC_SPOON, IC_QUIZ, IC_COIN,
@@ -14,6 +9,8 @@ enum sl_icon_id {
     IC_FORYOU, IC_SONGS, IC_WIFI, IC_BLUETOOTH, IC_SCREENSHOT, IC_STAR,
     IC_SHIFT, IC_SHIFT_ON, IC_CAPS, IC_GLOBE,
     IC_CARTRIDGE, IC_2048, IC_SUDOKU, IC_POINTS, IC_FLAPPY, IC_GRAVE, IC_HEADPHONES, IC_PODCAST, IC_SERVER,
+    /* Settings' tiles */
+    IC_SOUND, IC_BELL, IC_PLAYBACK, IC_SCROBBLE, IC_BUTTONS, IC_NOTES, IC_POWER, IC_UPDATE, IC_COG, IC_ABOUT, IC_MOON, IC_THEMES,
     /* symbols: the glyphs labels draw beside words (sl_sym_<px>), at the
      * words' stroke weight */
     IC_G_EQ, IC_G_XFADE,
@@ -214,7 +211,7 @@ static void sl_icon_paint(lv_layer_t *layer, const lv_area_t *box, int id, lv_co
 }
 static void ic_paint(const struct ic_pen *p, int id)
 {
-    if (id == IC_HEART && global_settings.sloppy_love_star) id = IC_STAR;   /* Customization: a favourite is a star (#142) */
+    if (id == IC_HEART && global_settings.sloppy_love_star) id = IC_STAR;   /* Customization: a favourite is a star */
     switch (id)
     {
     case IC_PET:          /* the egg-shaped handheld, a face on its screen */
@@ -333,6 +330,8 @@ static void ic_paint(const struct ic_pen *p, int id)
         ic_tri(p, 3, 14, 12, 37, 3, 34, false);
         ic_tri(p, 45, 14, 36, 11, 36, 37, false);
         ic_tri(p, 45, 14, 36, 37, 45, 34, false);
+        ic_line(p, 3.5f, 14.5f, 11.5f, 36.5f, 1.2f, false);   /* where each side's two halves meet: no seam */
+        ic_line(p, 44.5f, 14.5f, 36.5f, 36.5f, 1.2f, false);
         ic_rect(p, 13, 8, 22, 32, 2, true);
         ic_rect(p, 15, 10, 18, 28, 2, false);
         break;
@@ -349,6 +348,13 @@ static void ic_paint(const struct ic_pen *p, int id)
         ic_dot(p, 28, 32, 4, true);
         ic_dot(p, 13, 22, 3.5f, true); ic_dot(p, 20, 12, 3.5f, true);
         ic_dot(p, 31, 13, 3.5f, true); ic_dot(p, 14, 33, 3.5f, true);
+        break;
+    case IC_THEMES:       /* two screens, one over the other: the one in front with its home */
+        ic_frame(p, 5, 5, 24, 34, 4, 3);
+        ic_rect(p, 19, 10, 24, 34, 4, false);
+        ic_rect(p, 23, 15, 16, 6, 2, true);
+        ic_rect(p, 23, 24, 7, 7, 2, true); ic_rect(p, 32, 24, 7, 7, 2, true);
+        ic_rect(p, 23, 33, 7, 7, 2, true); ic_rect(p, 32, 33, 7, 7, 2, true);
         break;
     case IC_UPNEXT:       /* a queue with the next one coming up */
         ic_rect(p, 4, 10, 24, 4, 2, false);
@@ -560,6 +566,79 @@ static void ic_paint(const struct ic_pen *p, int id)
             ic_dot(p, 35, y + 5, 2, true);
             ic_rect(p, 11, y + 4, 13, 2, 1, true);
         }
+        break;
+
+    case IC_SOUND:        /* a speaker and its sound going out */
+        ic_rect(p, 5, 18, 10, 12, 2, false);
+        ic_tri_r(p, 11, 20, 24, 10, 24, 38, 1.5f, false);
+        ic_rect(p, 11, 20, 13, 8, 0, false);
+        ic_arc(p, 25, 24, 9, 315, 45, 4, false);
+        ic_arc(p, 25, 24, 17, 312, 48, 4, false);
+        break;
+    case IC_BELL:         /* a little bell, its clapper showing */
+        ic_dot(p, 24, 7, 3, false);
+        ic_dot(p, 24, 21, 12, false);
+        ic_rect(p, 12, 21, 24, 13, 0, false);
+        ic_rect(p, 7, 32, 34, 6, 3, false);
+        ic_dot(p, 24, 42, 4, false);
+        break;
+    case IC_PLAYBACK:     /* a round play button */
+        ic_dot(p, 24, 24, 20, false);
+        ic_tri_r(p, 20, 16, 33, 24, 20, 32, 1.5f, true);
+        break;
+    case IC_SCROBBLE:     /* a note, the song it plays sent on its way */
+        ic_dot(p, 13, 36, 7, false);
+        ic_line(p, 18, 36, 18, 8, 4, false);
+        ic_line(p, 18, 8, 27, 13, 4, false);
+        ic_arc(p, 28, 26, 7, 300, 60, 3.5f, false);
+        ic_arc(p, 28, 26, 14, 300, 60, 3.5f, false);
+        break;
+    case IC_BUTTONS:      /* a player seen from the side, its buttons standing out */
+        ic_rect(p, 9, 3, 25, 42, 7, false);
+        ic_rect(p, 14, 8, 15, 22, 3, true);
+        ic_rect(p, 32, 9, 8, 8, 3, false);
+        ic_rect(p, 32, 20, 8, 5, 2.5f, false);
+        ic_rect(p, 32, 28, 8, 5, 2.5f, false);
+        ic_dot(p, 21.5f, 37.5f, 3.5f, true);
+        break;
+    case IC_NOTES:        /* a notice come in, the one before it under it */
+        ic_rect(p, 10, 31, 28, 10, 4, false);
+        ic_rect(p, 6, 33, 36, 3, 0, true);
+        ic_rect(p, 3, 8, 42, 22, 7, false);
+        ic_dot(p, 12, 19, 4, true);
+        ic_rect(p, 20, 13.5f, 19, 4, 2, true);
+        ic_rect(p, 20, 20.5f, 12, 4, 2, true);
+        break;
+    case IC_POWER:        /* a battery with a bolt through it */
+        ic_rect(p, 3, 13, 37, 22, 5, false);
+        ic_rect(p, 39, 19, 6, 10, 2.5f, false);
+        ic_tri(p, 25, 15, 14, 26, 22, 26, true);
+        ic_tri(p, 18, 33, 29, 22, 21, 22, true);
+        break;
+    case IC_UPDATE:       /* an arrow coming down into a tray */
+        ic_line(p, 24, 5, 24, 26, 5, false);
+        ic_tri_r(p, 15, 22, 33, 22, 24, 32, 1.5f, false);
+        ic_poly(p, (const float[]){ 8, 31, 8, 41, 40, 41, 40, 31 }, 4, 4.5f, false);
+        break;
+    case IC_COG:          /* a cog: eight teeth round a hub */
+        for (int k = 0; k < 8; k++)
+        {
+            float a = k * 0.7853982f;
+            ic_line(p, 24 + 12 * cosf(a), 24 + 12 * sinf(a), 24 + 18 * cosf(a), 24 + 18 * sinf(a), 7, false);
+        }
+        ic_dot(p, 24, 24, 14, false);
+        ic_dot(p, 24, 24, 5.5f, true);
+        break;
+    case IC_ABOUT:        /* an i in a circle */
+        ic_dot(p, 24, 24, 20, false);
+        ic_dot(p, 24, 14, 3.2f, true);
+        ic_rect(p, 21.2f, 20, 5.6f, 16, 2.8f, true);
+        break;
+    case IC_MOON:         /* a crescent moon and a star beside it */
+        ic_dot(p, 21, 26, 17, false);
+        ic_dot(p, 30, 18, 14, true);
+        ic_dot(p, 38, 36, 2.5f, false);
+        ic_dot(p, 35, 9, 2, false);
         break;
 
     /* ---- symbols: line drawings at the words' weight (4.5 on the grid, a
@@ -855,13 +934,56 @@ static void ic_paint(const struct ic_pen *p, int id)
     default: break;
     }
 }
+/* An icon drawn once at a size and kept, as the symbols are: its coverage, which the ink colours at
+ * each draw (painted every frame, the icons were much of a scroll's drawing). A cut-out shows the
+ * colour it was cut in. */
+#define ICC_MAX 128
+#define ICC_BYTES (640 * 1024)
+static struct { int16_t id, n; lv_image_dsc_t img; } icc[ICC_MAX];
+static int icc_n;
+static unsigned long icc_bytes;
+static const lv_image_dsc_t *icc_get(int id, int n)
+{
+    if (id == IC_HEART && global_settings.sloppy_love_star) id = IC_STAR;   /* as ic_paint turns it */
+    for (int i = 0; i < icc_n; i++) if (icc[i].id == id && icc[i].n == n) return &icc[i].img;
+    uint32_t stride = lv_draw_buf_width_to_stride(n, LV_COLOR_FORMAT_A8);
+    if (icc_n >= ICC_MAX || n < 8 || n > 160 || icc_bytes + stride * n > ICC_BYTES) return NULL;
+    uint8_t *a8 = calloc(stride, n);
+    if (!a8) return NULL;
+    struct ic_pen pen = { NULL, 0, 0, n / 48.0f, lv_color_white(), lv_color_black(), a8, n, n, (int)stride, 1.0f };
+    ic_paint(&pen, id);
+    lv_image_dsc_t *d = &icc[icc_n].img;
+    memset(d, 0, sizeof *d);
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_A8;
+    d->header.w = (uint32_t)n;
+    d->header.h = (uint32_t)n;
+    d->header.stride = stride;
+    d->data = a8;
+    d->data_size = stride * n;
+    icc[icc_n].id = (int16_t)id;
+    icc[icc_n].n = (int16_t)n;
+    icc_bytes += stride * n;
+    return &icc[icc_n++].img;
+}
 static void sl_icon_draw(lv_event_t *e)
 {
     lv_obj_t *o = lv_event_get_current_target(e);
     lv_area_t a;
     lv_obj_get_coords(o, &a);
-    sl_icon_paint(lv_event_get_layer(e), &a, (int)(intptr_t)lv_event_get_user_data(e),
-                  lv_obj_get_style_text_color(o, 0), lv_obj_get_style_bg_color(o, 0));
+    int id = (int)(intptr_t)lv_event_get_user_data(e), n = lv_area_get_width(&a);
+    const lv_image_dsc_t *img = n == lv_area_get_height(&a) ? icc_get(id, n) : NULL;
+    if (img)
+    {
+        lv_draw_image_dsc_t d;
+        lv_draw_image_dsc_init(&d);
+        d.src = img;
+        d.recolor = lv_obj_get_style_text_color(o, 0);
+        d.recolor_opa = LV_OPA_COVER;
+        lv_draw_image(lv_event_get_layer(e), &d, &a);
+        return;
+    }
+    sl_icon_paint(lv_event_get_layer(e), &a, id, lv_obj_get_style_text_color(o, 0), lv_obj_get_style_bg_color(o, 0));
 }
 
 /* An icon 'size' pixels square, in 'ink' over 'bg' (the colour it sits on). */
@@ -875,14 +997,10 @@ static lv_obj_t *sl_icon(lv_obj_t *parent, int id, int size, uint32_t ink, uint3
     return o;
 }
 
-/* ------------------------------------------------------- symbol fonts */
-/* sl_sym_<px>: the symbols labels draw, in our own drawings. Every font a
- * label uses ends its fallback chain at one of these (sl_xf_<px> falls back
- * to it, and a label that is only a symbol names it), so a symbol beside
- * words in any language comes from here. Each sits where Montserrat's did:
- * the same advance, centred on the centre of Montserrat's glyph, so no row
- * moves; anything not drawn here falls back to Montserrat. A glyph is drawn
- * the first time it shows and kept (a few KB for the sizes in use). */
+/* symbol fonts */
+/* sl_sym_<px>: the symbols labels draw, in our own drawings. Every label font's fallback chain ends
+ * at one, so a symbol beside any language comes from here. Each keeps Montserrat's advance and
+ * centre so no row moves; anything not drawn falls back to Montserrat. */
 #define SYM_SIZES 10
 static const uint8_t sym_px[SYM_SIZES] = { 14, 16, 18, 20, 22, 24, 28, 32, 40, 48 };
 static const lv_font_t *const sym_mont[SYM_SIZES] = {

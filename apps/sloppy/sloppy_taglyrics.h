@@ -1,11 +1,6 @@
 /* GabagoolOS lyrics carried inside a song, no LVGL or Rockbox. GPLv2+.
- *
- * Taggers like Picard and Mp3tag write lyrics into the file: an ID3v2
- * USLT frame (ULT in v2.2) in MP3s, a Vorbis comment LYRICS= or
- * UNSYNCEDLYRICS= in FLAC. Only that frame is read: the rest are seeked
- * past, the cover picture often among them. The text comes out as the
- * .lrc converter takes it (sl_lrc_to_utf8): UTF-16 with its byte order
- * mark, UTF-8, or Latin-1. It may itself be timed LRC. */
+ * Reads an ID3v2 USLT frame (ULT in v2.2) or a FLAC LYRICS=/UNSYNCEDLYRICS= comment, seeking past
+ * the rest (the cover often among them); the text goes to sl_lrc_to_utf8 and may be timed LRC. */
 #ifndef SLOPPY_TAGLYRICS_H
 #define SLOPPY_TAGLYRICS_H
 #include <stdbool.h>

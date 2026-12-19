@@ -19,7 +19,7 @@
 
 #define HAVE_LCD_SLEEP
 /* The LCD's own sleep, after the backlight goes off, also powers the touch
- * panel down: SloppyOS keeps it awake while Tap to wake is on, so it has to
+ * panel down: GabagoolOS keeps it awake while Tap to wake is on, so it has to
  * be a setting rather than a fixed 2 s. */
 #define HAVE_LCD_SLEEP_SETTING
 
@@ -88,7 +88,7 @@
 #define HAVE_BUTTON_DATA
 #define HAVE_TOUCHSCREEN
 
-/* SloppyOS touch interface (apps/sloppy) */
+/* GabagoolOS touch interface (apps/sloppy) */
 #define HAVE_SLOPPY_UI
 
 /* A-B repeat: Now Playing's seek bar sets the markers */

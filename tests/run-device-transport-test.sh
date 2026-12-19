@@ -15,8 +15,8 @@ CARD=${CARD:-/data/local/tmp/long}
 # image ends before the pause/seek checks can run.
 TRACK=${TRACK:-t7-alac.flac}
 PLAYIDX=${PLAYIDX:-0}   # the card's index of TRACK in the library
-LOG=/data/m6-candidate-data/rb/sloppy/sloppy.log
-CMD=/data/m6-candidate-data/rb/sloppy/cmd
+LOG=/data/m6-candidate-data/rb/gabagool/sloppy.log
+CMD=/data/m6-candidate-data/rb/gabagool/cmd
 ADB="adb -s $serial"
 
 $ADB get-state >/dev/null 2>&1 || { echo "transport-test: no device $serial"; exit 77; }

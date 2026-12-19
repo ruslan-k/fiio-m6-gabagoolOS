@@ -1,7 +1,5 @@
-/* GabagoolOS screenshots, the plain-POSIX half: see sloppy_png.h. The PNG
- * encoder and decoder are lodepng, the copy already in LVGL's tree, built
- * here with its own allocators (LV_USE_LODEPNG stays 0: LVGL does not
- * decode PNGs anywhere else, and its image cache never sees these). */
+/* GabagoolOS screenshots, the plain-POSIX half: see sloppy_png.h. lodepng from
+ * LVGL's tree, built here with its own allocators (LV_USE_LODEPNG stays 0). */
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -288,7 +286,7 @@ bool sl_shot_delete(const char *path)
     return shot_real(real, sizeof real, path) && !unlink(real);
 }
 
-/* ------------------------------------------- a zip member, for the e-book reader */
+/* a zip member, for the e-book reader */
 int sl_inflate(const unsigned char *in, size_t n, size_t cap, unsigned char **out, size_t *outn)
 {
     LodePNGDecompressSettings s;
@@ -304,7 +302,7 @@ int sl_inflate(const unsigned char *in, size_t n, size_t cap, unsigned char **ou
     return err ? 1 : 0;
 }
 
-/* ------------------------------------------- a PNG of any picture (the remote's icons) */
+/* a PNG of any picture (the remote's icons) */
 size_t sl_png_encode_rgb(const unsigned char *rgb, int w, int h, unsigned char **out)
 {
     unsigned char *png = NULL;

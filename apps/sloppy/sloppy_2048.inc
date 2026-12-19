@@ -1,16 +1,8 @@
 /* 2048: slide every tile one way; two of a kind join and add up. GPLv2+.
- *
- * Swipe anywhere under the header, or use the keys the other games steer
- * with (volume up and down, Play for left, Next for right). Tiles slide in
- * 110 ms, then the joined ones pop and the new one grows in; a swipe in the
- * middle of a slide finishes it first, so fast play never drops a move.
- * One step of undo. The game in progress and the best score are kept on
- * the card (2048.txt), so leaving never loses a board.
- *
- * The tiles climb our own ramp: quiet surfaces for 2 and 4, then the
- * accent's family from teal to gold for 2048, and black with gold beyond. */
+ * A swipe mid-slide finishes that slide first, so fast play never drops a
+ * move. The game and best score are kept in 2048.txt. */
 
-#define T48_FILE  ROCKBOX_DIR "/sloppy/2048.txt"
+#define T48_FILE  ROCKBOX_DIR "/gabagool/2048.txt"
 #define T48_N     4
 #define T48_CELL  96
 #define T48_GAP   12
@@ -112,7 +104,7 @@ static bool t48_stuck(const struct t48 *g)
     return true;
 }
 
-/* ---- the card ---- */
+/* the card */
 static void t48_load(void)
 {
     if (t48_loaded) return;
@@ -147,7 +139,7 @@ static void t48_save(void)
     int n = snprintf(b, sizeof b, "T48A %u %u %u %u", (unsigned)t48_best, (unsigned)t48.score, t48.won, t48.kept);
     for (int i = 0; i < 16; i++) n += snprintf(b + n, sizeof b - n, " %u", t48.v[i]);
     n += snprintf(b + n, sizeof b - n, "\n");
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(T48_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, n) == n;
@@ -156,7 +148,7 @@ static void t48_save(void)
     t48_saved_at = sl_ms();
 }
 
-/* ---- looks ---- */
+/* looks */
 static uint32_t t48_tile_bg(int v)
 {
     static const uint32_t ramp[] = { 0, 0, 0, 0x2fa59a, 0x2a8fbf, 0x3f6fd6, 0x6a55d6, 0x9b4cc4, 0xc8458f,
@@ -371,7 +363,7 @@ static void t48_card_show(int which)
     anim_prop(t48_card, gm_opa_cb, 0, 255, SL_T_PAGE, NULL);
 }
 
-/* ---- input ---- */
+/* input */
 static bool t48_on_top(void) { return t48_page_obj && npages && pages[npages - 1] == t48_page_obj; }
 static lv_point_t t48_down;
 static bool t48_swiped;
@@ -397,7 +389,7 @@ static bool t48_key(int b, bool rel)
     return true;
 }
 
-/* ---- the page ---- */
+/* the page */
 static void t48_deleted(lv_event_t *e)
 {
     if (lv_event_get_current_target(e) != t48_page_obj) return;

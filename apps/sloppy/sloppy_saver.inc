@@ -1,20 +1,6 @@
-/* GabagoolOS screensaver (P64, R3). GPLv2+. Included by sloppy.c after
- * Now Playing and Settings.
- *
- * While music plays, the moment the screen would go to sleep it shows the
- * song instead: a floating cover, the cover square across the screen, or
- * a clock. It lies over the lock screen, on black, a little dimmer; a
- * touch or a key puts it away and leaves the lock screen, as waking a dark
- * screen does. When the music stops it waits 15 s, as the lock screen
- * does, and the screen goes dark.
- *
- * Nothing stays put long enough to mark the panel: the floating cover
- * drifts a pixel at a time and turns at the edges, the square cover
- * steps round a small ring every 30 s, the clock moves every minute.
- * Cheap while music plays: the floating cover moves a pixel a second and
- * only its own square is drawn again; the others draw every 30 s, once a
- * minute or on a new song. The floating cover is the Now Playing cover halved once,
- * 115 KB while it shows; nothing is kept when it is away. */
+/* GabagoolOS screensaver, over the lock screen while music plays. GPLv2+. Included by
+ * sloppy.c after Now Playing and Settings. Nothing stays put long enough to mark the
+ * panel. The floating cover is the Now Playing cover halved, 115 KB while it shows. */
 
 #define SV_FLOAT 240                      /* the floating cover's side */
 #define SV_TEXT_GAP SL_GUTTER             /* cover to words */
@@ -30,7 +16,160 @@ static struct {
 } sv;
 static uint32_t sv_steps;                 /* moves made, for the tests */
 
-static int sv_style(void) { int s = global_settings.sloppy_saver; return s >= 1 && s <= 3 ? s : 0; }
+/* ---- Your pictures: the Screensavers folder at the card's top, each picture cut
+ * to the screen and dimmed by the wallpaper worker while nothing else needs it,
+ * kept in .rockbox/gabagool/saver/ beside what it was made from. */
+#define SV_PICS 24
+#define SV_PIC_DIR ROCKBOX_DIR "/gabagool/saver"
+static const char *bootlogo_root;         /* sloppy.c: the card's top */
+static bool bootlogo_settled;             /* sloppy.c: the start picture's own fitting is done */
+static int sv_pic_job = -1;               /* the one being made */
+static char sv_pic_making[MAX_PATH + 64];
+static uint16_t *sv_pic_px;               /* the one showing, W x H */
+static lv_image_dsc_t sv_pic_dsc;
+static lv_obj_t *sv_pic;
+static int sv_pic_at;                     /* which comes next */
+static uint32_t sv_pic_since;
+/* the folder's pictures by name, up to SV_PICS: their paths and stamps */
+static int sv_pics(char (*path)[MAX_PATH], char (*stamp)[MAX_PATH + 64])
+{
+    char dir[MAX_PATH];
+    snprintf(dir, sizeof dir, "%s/Screensavers", bootlogo_root ? bootlogo_root : "");
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < SV_PICS)
+    {
+        const char *x = strrchr(e->d_name, '.');
+        if (e->d_name[0] == '.' || !x) continue;   /* hidden, and a Mac's ._ shadows */
+        if (strcasecmp(x, ".jpg") && strcasecmp(x, ".jpeg") && strcasecmp(x, ".png") && strcasecmp(x, ".bmp")) continue;
+        struct dirinfo info = dir_get_info(d, e);
+        if ((info.attribute & ATTR_DIRECTORY) || info.size <= 0) continue;
+        if (snprintf(path[n], MAX_PATH, "%s/%s", dir, e->d_name) >= MAX_PATH) continue;
+        snprintf(stamp[n], MAX_PATH + 64, "%s %lld %lld", path[n], (long long)info.size, (long long)info.mtime);
+        n++;
+    }
+    closedir(d);
+    for (int i = 1; i < n; i++)               /* by name, so the order stays put */
+        for (int j = i; j > 0 && strcasecmp(path[j - 1], path[j]) > 0; j--)
+        {
+            char t[MAX_PATH + 64];
+            strlcpy(t, path[j], MAX_PATH); strlcpy(path[j], path[j - 1], MAX_PATH); strlcpy(path[j - 1], t, MAX_PATH);
+            strlcpy(t, stamp[j], sizeof t); strlcpy(stamp[j], stamp[j - 1], sizeof t); strlcpy(stamp[j - 1], t, sizeof t);
+        }
+    return n;
+}
+static bool sv_pic_ready(int i, const char *stamp)
+{
+    char p[MAX_PATH], b[MAX_PATH + 64];
+    snprintf(p, sizeof p, SV_PIC_DIR "/%02d.src", i);
+    int fd = open(p, O_RDONLY);
+    if (fd < 0) return false;
+    ssize_t r = read(fd, b, sizeof b - 1);
+    close(fd);
+    if (r <= 0) return false;
+    b[r] = 0;
+    return !strcmp(b, stamp);
+}
+/* every 5 s while the style is picked: the next picture not made yet */
+static void sv_pic_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (global_settings.sloppy_saver != 4 || !bootlogo_settled) return;
+    static char (*path)[MAX_PATH];
+    static char (*stamp)[MAX_PATH + 64];
+    if (!path) { path = malloc(SV_PICS * sizeof *path); stamp = malloc(SV_PICS * sizeof *stamp); }
+    if (!path || !stamp) return;
+    char p[MAX_PATH];
+    if (sv_pic_job >= 0)
+    {
+        int r = sl_wall_poll();
+        if (!r) return;
+        if (r > 0)
+        {
+            snprintf(p, sizeof p, SV_PIC_DIR "/%02d.src", sv_pic_job);
+            int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (fd >= 0) { if (write(fd, sv_pic_making, strlen(sv_pic_making)) < 0) {} close(fd); }
+        }
+        sl_log("screensaver: %s %s", sv_pic_making, r > 0 ? "made" : "could not be used");
+        sv_pic_job = -1;
+        return;
+    }
+    if (!sl_wall_idle()) return;              /* a wallpaper or the start picture first */
+    int n = sv_pics(path, stamp);
+    for (int i = 0; i < n; i++)
+    {
+        if (sv_pic_ready(i, stamp[i])) continue;
+        mkdir(ROCKBOX_DIR "/gabagool");
+        mkdir(SV_PIC_DIR);
+        snprintf(p, sizeof p, SV_PIC_DIR "/%02d.src", i);
+        remove(p);                             /* the old one is not this one */
+        snprintf(p, sizeof p, SV_PIC_DIR "/%02d.rgb565", i);
+        if (sl_wall_start(path[i], p, W, H) != SL_PIC_STARTED) return;
+        strlcpy(sv_pic_making, stamp[i], sizeof sv_pic_making);
+        sv_pic_job = i;
+        return;
+    }
+}
+static void sv_pic_prep(void)
+{
+    static lv_timer_t *prep;
+    if (global_settings.sloppy_saver == 4 && !prep) prep = lv_timer_create(sv_pic_tick, 5000, NULL);
+}
+/* the next picture made, read in (768 KB, only while the screensaver shows) */
+static bool sv_pic_next(void)
+{
+    static char (*path)[MAX_PATH];
+    static char (*stamp)[MAX_PATH + 64];
+    if (!path) { path = malloc(SV_PICS * sizeof *path); stamp = malloc(SV_PICS * sizeof *stamp); }
+    if (!path || !stamp) return false;
+    int n = sv_pics(path, stamp);
+    for (int k = 0; k < n; k++)
+    {
+        int i = (sv_pic_at + k) % n;
+        if (!sv_pic_ready(i, stamp[i])) continue;
+        char p[MAX_PATH];
+        snprintf(p, sizeof p, SV_PIC_DIR "/%02d.rgb565", i);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) continue;
+        if (!sv_pic_px) sv_pic_px = malloc(W * H * 2);
+        size_t got = 0, size = W * H * 2;
+        while (sv_pic_px && got < size)
+        {
+            ssize_t r = read(fd, (char *)sv_pic_px + got, size - got);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        close(fd);
+        if (!sv_pic_px || got != size) continue;
+        sv_pic_at = i + 1;
+        sv_pic_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        sv_pic_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+        sv_pic_dsc.header.w = W;
+        sv_pic_dsc.header.h = H;
+        sv_pic_dsc.header.stride = W * 2;
+        sv_pic_dsc.data = (const uint8_t *)sv_pic_px;
+        sv_pic_dsc.data_size = size;
+        lv_image_cache_drop(&sv_pic_dsc);
+        lv_image_set_src(sv_pic, &sv_pic_dsc);
+        static const int8_t nudge[4][2] = { { 0, 0 }, { -3, 2 }, { 2, -3 }, { -2, -2 } };   /* a few pixels each time */
+        lv_obj_set_pos(sv_pic, nudge[sv_pic_at % 4][0], nudge[sv_pic_at % 4][1]);
+        lv_obj_remove_flag(sv_pic, LV_OBJ_FLAG_HIDDEN);
+        sv_pic_since = sl_ms();
+        return true;
+    }
+    return false;
+}
+static void sv_pic_free(void)
+{
+    if (sv_pic) { lv_image_set_src(sv_pic, NULL); lv_obj_add_flag(sv_pic, LV_OBJ_FLAG_HIDDEN); }
+    lv_image_cache_drop(&sv_pic_dsc);
+    free(sv_pic_px);
+    sv_pic_px = NULL;
+}
+
+static int sv_style(void) { int s = global_settings.sloppy_saver; return s >= 1 && s <= 4 ? s : 0; }
 static bool sv_shown(void) { return sv.root && !lv_obj_has_flag(sv.root, LV_OBJ_FLAG_HIDDEN); }
 static bool sv_has_art(void) { return np_img_buf && np_img.data && np_art_img && !lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN); }
 
@@ -121,7 +260,7 @@ static void sv_refresh(bool force)
         label_if_changed(sv.title, track_title(id3, name, sizeof name));
         label_if_changed(sv.artist, track_artist(id3));
     }
-    bool art = sv.style != 3 && sv_has_art();
+    bool art = sv.style < 3 && sv_has_art();   /* the clock, and Your pictures under it, have no cover */
     uint32_t sum = art ? sv_art_sum() : 0;
     if (force || sum != sv.art_sum)
     {
@@ -137,14 +276,14 @@ static void sv_refresh(bool force)
     if (!lv_obj_has_flag(sv.clock, LV_OBJ_FLAG_HIDDEN))
     {
         struct tm *tm = get_time();
-        char b[40];
+        char b[64];
         clock_text(b, sizeof b, tm);
         label_if_changed(sv.clock, b);
         static const char *const days[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
         static const char *const months[] = { "January", "February", "March", "April", "May", "June", "July",
                                               "August", "September", "October", "November", "December" };
         if (tm->tm_wday >= 0 && tm->tm_wday < 7 && tm->tm_mon >= 0 && tm->tm_mon < 12)
-            snprintf(b, sizeof b, "%s %d %s", sl_tr(days[tm->tm_wday]), tm->tm_mday, sl_tr(months[tm->tm_mon]));
+            sl_date_line(b, sizeof b, days[tm->tm_wday], tm->tm_mday, tm->tm_mon, months[tm->tm_mon]);
         else b[0] = '\0';
         label_if_changed(sv.date, sl_case(b));
     }
@@ -177,6 +316,7 @@ static void sv_timer_cb(lv_timer_t *t)
     else if (minute != sv.min)
     {
         sv.min = minute;
+        if (sv.style == 4) sv_pic_next();      /* a new picture with the minute */
         sv_clock_spot();
         sv_steps++;
     }
@@ -190,6 +330,9 @@ static void sv_build(void)
     lv_obj_set_style_bg_color(sv.root, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(sv.root, LV_OPA_COVER, 0);
     lv_obj_remove_flag(sv.root, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    sv_pic = lv_image_create(sv.root);        /* Your pictures, under everything */
+    lv_obj_remove_flag(sv_pic, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(sv_pic, LV_OBJ_FLAG_HIDDEN);
     sv.group = box(sv.root);
     lv_obj_set_size(sv.group, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(sv.group, LV_FLEX_FLOW_COLUMN);
@@ -241,7 +384,8 @@ static void sv_show(void)
     lv_obj_update_layout(sv.group);
     sv.x = (W - lv_obj_get_width(sv.group)) / 2;
     sv.y = (H - lv_obj_get_height(sv.group)) / 2;
-    if (sv.style == 3 || lv_obj_has_flag(sv.img, LV_OBJ_FLAG_HIDDEN)) sv_clock_spot();
+    if (sv.style == 4) sv_pic_next();         /* none made yet: the clock alone */
+    if (sv.style >= 3 || lv_obj_has_flag(sv.img, LV_OBJ_FLAG_HIDDEN)) sv_clock_spot();
     sv_place();
     lv_obj_remove_flag(sv.root, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(sv.root);
@@ -249,7 +393,7 @@ static void sv_show(void)
     lv_timer_set_period(sv.timer, 1000);
     lv_timer_resume(sv.timer);
     sv.stopped_at = 0;
-    sl_log("screensaver: %s", sv.style == 1 ? "floating cover" : sv.style == 2 ? "square cover" : "clock");
+    sl_log("screensaver: %s", sv.style == 1 ? "floating cover" : sv.style == 2 ? "square cover" : sv.style == 4 ? "your pictures" : "clock");
 }
 static void sv_hide(void)
 {
@@ -257,6 +401,7 @@ static void sv_hide(void)
     lv_obj_add_flag(sv.root, LV_OBJ_FLAG_HIDDEN);
     lv_timer_pause(sv.timer);
     if (sv.px) { lv_image_set_src(sv.img, NULL); lv_image_cache_drop(&sv.dsc); free(sv.px); sv.px = NULL; }
+    sv_pic_free();
     sv.art_sum = 0;
 }
 
@@ -296,8 +441,8 @@ static void sv_touch_down(void)
     sv_hide();
 }
 
-/* ------------------------------------------------------------ Settings */
-static const char *const sv_names[] = { "Off", "Floating cover", "Square cover", "Clock" };
+/* Settings */
+static const char *const sv_names[] = { "Off", "Floating cover", "Square cover", "Clock", "Your pictures" };
 static const char *set_v_saver(void) { return sv_names[sv_style()]; }
 static void sv_sketch(lv_obj_t *pic, int style)
 {
@@ -325,8 +470,14 @@ static void sv_sketch(lv_obj_t *pic, int style)
             lv_obj_set_style_bg_opa(l, i ? LV_OPA_50 : LV_OPA_80, 0);
         }
     }
-    else if (style == 3)
+    else if (style >= 3)
     {
+        if (style == 4)                       /* a photo, darkened, under the clock */
+        {
+            lv_obj_set_style_bg_color(s, lv_color_mix(accent, lv_color_black(), 90), 0);
+            lv_obj_set_style_bg_grad_color(s, lv_color_hex(0x3a2a1a), 0);
+            lv_obj_set_style_bg_grad_dir(s, LV_GRAD_DIR_VER, 0);
+        }
         lv_obj_t *t = text_light(s, "9:41", &ss_semibold_21);
         lv_obj_align(t, LV_ALIGN_CENTER, 4, -8);
         lv_obj_t *l = box(s);
@@ -341,6 +492,7 @@ static void sv_pick_cb(lv_event_t *e)
 {
     global_settings.sloppy_saver = (int)(intptr_t)lv_event_get_user_data(e);
     set_check_mark(lv_event_get_current_target(e));
+    sv_pic_prep();                            /* Your pictures: the folder's made now */
     if (settings_save() != 0) toast_warn("Could not save settings");
 }
 static void saver_page(void)
@@ -348,10 +500,11 @@ static void saver_page(void)
     static const char *const notes[] = { "The screen goes dark as usual",
                                          "Your cover drifts slowly round the screen",
                                          "Your cover across the screen, the song under it",
-                                         "The time, the date and the song" };
+                                         "The time, the date and the song",
+                                         "Pictures from a Screensavers folder on the card, a new one each minute, under the time" };
     lv_obj_t *p, *body = page_new("Screensaver", &p);
     lv_obj_t *g = set_group(body, "Style");
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         sv_sketch(lv_obj_get_child(set_pick(g, sv_names[i], notes[i], i == sv_style(), sv_pick_cb, (void *)(intptr_t)i), 2), i);
     opt_note(body, "While music plays, it shows when the screen would go to sleep, a little dimmer, and keeps moving so nothing marks the screen. A touch or a key brings back the lock screen.");
     page_push(p);

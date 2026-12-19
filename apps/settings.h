@@ -445,7 +445,12 @@ struct user_settings
     bool sloppy_skull_icon;
     bool sloppy_usb_classic;     /* USB mode: Rockbox's plug, not the dog */
     bool sloppy_lock_off;        /* no lock screen: a wake goes straight back in */
-    int sloppy_theme;            /* 0 dark, 1 light, 2 true dark, 3 Zune */
+    int sloppy_theme;            /* 0 dark, 1 light, 2 true dark, 3 Zune, 4-6 the comic ones */
+    int sloppy_theme_navy;       /* Dark in the navy it had before 1.6 (Theme > Navy): 0 (default) charcoal, 1 navy */
+    int sloppy_looks_kept;       /* 1 once a player that had a config kept its look past 1.6.1's new defaults (sl_looks_keep) */
+    int sloppy_crash_asked;      /* 1 once the start-up question about sending reports was put */
+    int sloppy_crash_send;       /* 1: a crash's report goes to the studio by itself over Wi-Fi (sloppy_report.inc) */
+    int sloppy_update_auto;      /* 1: once a day on Wi-Fi, a look for a new version, and a question if there is one (sloppy_update.inc) */
     int sloppy_home_style;       /* 0 cards, 1 tiles, 2 list */
     int sloppy_accent_color;
     int sloppy_wall_color;       /* the Colour wallpaper (home and lock) */
@@ -455,7 +460,9 @@ struct user_settings
     int sloppy_ui_sounds;        /* interface sounds: 0 off, 1 on */
     int sloppy_lock_player;      /* lock screen Now Playing art: 0 big, 1 small */
     int sloppy_sleep;            /* screen sleeps after 0: 30 s, 1: 1 min, 2: 2 min */
-    int sloppy_np_vinyl;         /* Now Playing shows a turntable: 0 off, 1 on */
+    int sloppy_np_vinyl;         /* Now Playing's round button is on (the tape or the turntable): 0 off, 1 on */
+    int sloppy_np_button;        /* that button over the cover: 0 the tape, 1 the turntable, 2 none, 3 the Departures board */
+    int sloppy_board_look;       /* the Departures board: 0 amber, 1 white flaps, 2 on its side */
     int sloppy_boot_volume;      /* volume at power-on, 0-100 %; -1 keeps the last level */
     int sloppy_album_through;    /* an album that ends goes on to the next one: 0 off, 1 on */
     int sloppy_shuffle_albums;   /* shuffle on mixes: 0 (default) songs, 1 whole albums, each in order */
@@ -464,6 +471,7 @@ struct user_settings
     int sloppy_play_key;         /* play key: 0 play/pause, 1 next, 2 previous, 3 Now Playing */
     int sloppy_remote_keys;      /* headset and Bluetooth play/next/previous: 0 off, 1 on */
     int sloppy_keys_dark;        /* player keys work while the screen is off: 0 off, 1 on */
+    int sloppy_apps_folder;      /* the home's apps and games: 0 on the home, 1 in one folder (Playroom becomes Apps) */
     int sloppy_lyrics_color;     /* current lyric line colour, index into the lyrics palette */
     int sloppy_db_auto;          /* update the database at start-up: 0 off, 1 on */
     unsigned char sloppy_qp_tiles[24]; /* control centre shortcuts in order, one letter each; a final "." when that is all of them */
@@ -492,13 +500,13 @@ struct user_settings
     int sloppy_swipe_typing;     /* glide across the search letters to type a word: 0 off, 1 on */
     int sloppy_kb_first;         /* the globe key's two keyboards: KB_* + 1 (sloppy_kb.inc, KB_T9 + 1 the phone keypad, KB_JA + 1 romaji to kana); 0 or -1 the language's */
     int sloppy_kb_second;        /* 0 or -1: English, or Hebrew when the language is English */
-    int sloppy_cf_vertical;      /* Cover Flow: 0 the player on its side, 1 upright, albums top to bottom */
+    int sloppy_cf_vertical;      /* Cover Flow: 0 the player on its side, 1 upright, albums top to bottom, 2 on its other side */
     int sloppy_holiday;          /* Happy Holiday mode: 1 (default) in December snow falls on the home screen and Santa crosses the lock screen; 0 neither */
     int sloppy_notifications;    /* 1 the Notification Center keeps a history and shows banners; 0 (default) little toasts only */
     int sloppy_songs_sort;       /* Songs: 0 A to Z, 1 Z to A, 2 recently added */
     int sloppy_albums_sort;      /* Albums: 0 by title, 1 by artist, 2 by year, 3 recently added */
     int sloppy_np_cover_ink;     /* Now Playing's seek bar, play button and heart: 0 the accent, 1 the cover's colour */
-    int sloppy_settings_tiles;   /* Settings: 0 (default) a grouped list, 1 tiles */
+    int sloppy_settings_tiles;   /* Settings: 0 a grouped list, 1 (default) tiles */
     int sloppy_play_hold;        /* holding the play key: 0 nothing, 1 seek back while held */
     int sloppy_play_double;      /* pressing the play key twice: 0 nothing, 1 next, 2 previous, 3 Now Playing */
     int sloppy_next_double;      /* pressing the next key twice: 0 nothing, 1 previous, 2 play/pause */
@@ -542,9 +550,12 @@ struct user_settings
     int sloppy_kb_t9;            /* the phone keypad: 1 (default) predictive, a press a letter of a dictionary word; 0 multi-tap */
     int sloppy_flip;             /* the screen turned 180 degrees, for the keys on the other side (P65): 0 (default) off, 1 on */
     int sloppy_car;              /* car mode (PS18): bit 0 on; bits 1-3 turn off playing on power, the big controls, turning off when it goes */
-    int sloppy_saver;            /* the screensaver while music plays (P64): 0 (default) off, 1 floating cover, 2 square cover, 3 clock */
+    int sloppy_saver;            /* the screensaver while music plays (P64): 0 (default) off, 1 floating cover, 2 square cover, 3 clock, 4 your pictures (the Screensavers folder) under the clock */
     int sloppy_battery_log;      /* a line on the card a minute: level, voltage, charging (PS22): 1 (default) on, 0 off */
     int sloppy_deep_sleep;       /* dark and silent, the system sleeps (suspend to RAM): 1 (default) on, 0 off */
+    int sloppy_lowbat;           /* Low Battery Mode: 0 (default) off, 1 on, 2 on by itself at 20 % (off again past 80 % on the cable) */
+    int sloppy_lowbat_auto;      /* Low Battery Mode turns on by itself at this %: 0 never, 10, 20 (default), 30 */
+    int sloppy_charge_light;     /* the light shows charging (red) and full (blue) with a cable in: 1 (default) on, 0 off */
     int sloppy_round_corners;    /* the screen's corners masked round: 0 (default) off, 1 on */
     int sloppy_clock_pos;        /* the status bar's clock: 0 (default) left, 1 centre, 2 right */
     int sloppy_np_album;         /* Now Playing: 0 (default) title and artist, 1 title, artist and album */

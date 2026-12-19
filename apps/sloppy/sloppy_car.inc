@@ -1,15 +1,6 @@
-/* GabagoolOS car mode (PS18). GPLv2+. Included by sloppy.c after the
- * screensaver, whose cover scaling it shares.
- *
- * For a player that lives on a car's USB port. Hiby-R1-Mod's car mode
- * resumes playback at boot and offers to shut down when the charger goes;
- * this does that and what it leaves out:
- *  - power comes (the car starts, or the player starts on the car's
- *    power): 3 s later, while the engine settles, the music plays where it
- *    stopped, and a screen of big controls comes up and stays lit;
- *  - power goes: the music pauses at once, and the player turns itself off
- *    30 s later unless "Stay on" is tapped (or the power comes back).
- * Each part can be turned off on its own (Time and power > Car mode). */
+/* GabagoolOS car mode, after Hiby-R1-Mod's. GPLv2+. Included by sloppy.c after the screensaver
+ * (shares its cover scaling). Power comes: 3 s later the music resumes and a big-control screen
+ * stays lit. Power goes: pause at once, off 30 s later unless "Stay on". Each part can be off alone. */
 
 #define CAR_ON      1                     /* sloppy_car: bit 0 car mode; the rest turn a part off */
 #define CAR_NO_PLAY 2
@@ -310,7 +301,7 @@ static bool car_keeps_lit(void)
 #endif
 }
 
-/* ------------------------------------------------------------ Settings */
+/* Settings */
 static const char *set_v_car(void) { return car_on() ? "On" : "Off"; }
 static lv_obj_t *car_parts_box;
 static void car_parts_deleted(lv_event_t *e) { (void)e; car_parts_box = NULL; }

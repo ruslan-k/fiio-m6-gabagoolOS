@@ -66,10 +66,8 @@ static void pet_spark(int x, int y, int r)
     pet_px(x-r,y,r*2+1,1,1); pet_px(x,y-r,1,r*2+1,1);
 }
 
-/* Body pose is articulated independently of scenery: leaning head, stepping
- * feet, reaching paws, closed eyelids, chewing jaw and species-specific tail.
- * `look` slides the eyes and mouth sideways (a head turn or a gaze), `happy`
- * draws closed smiling eyes with blush, and eggs wobble without limbs. */
+/* Body pose is articulated apart from the scenery. `look` slides the eyes and mouth
+ * sideways, `happy` draws closed smiling eyes with blush; eggs wobble without limbs. */
 static void pet_hab_ghost(int x, int y, unsigned t);
 static void pet_actor_ex(int x, int y, enum pet_motion motion, unsigned f,
                          int look, enum sl_pet_stage stage, bool happy)

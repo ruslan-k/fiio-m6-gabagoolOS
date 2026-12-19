@@ -489,15 +489,16 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
 
             int picframe_pos;
             int32_t pic_size = -1;
-            if(parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos)
-               && id3->albumart.type != AA_TYPE_UNKNOWN
-               && (size_t)(picframe_pos + 4) <= outlen)
+            if (parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos)
+                && id3->albumart.type != AA_TYPE_UNKNOWN
+                && (size_t)(picframe_pos + 4) <= outlen)
                 pic_size = (int32_t)get_long_be(buf + picframe_pos);
             /* A block that declares nothing, or a length that would run past
              * the comment it sits in, is not a cover.  `len` is now the
              * value's length without the tag name; the block, base64'd, is
              * four thirds of its size plus the header. */
             if (pic_size > 0
+                && before_block_pos + base64_encoded_size(picframe_pos + 4) < after_block_pos
                 && 4 * (((uint64_t)picframe_pos + 4 + (uint64_t)pic_size + 2) / 3)
                    <= (uint64_t)len)
             {

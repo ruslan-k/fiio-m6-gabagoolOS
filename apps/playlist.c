@@ -225,7 +225,7 @@ static const char dc_thread_playlist_name[] = "playlist cachectrl";
 #define playlist_write_unlock(p)    mutex_unlock(&(p)->mutex)
 
 /* A failed control file is logged with its errno, so the next report names
- * the cause: SloppyOS's breadcrumb log on the card, logf elsewhere. */
+ * the cause: GabagoolOS's breadcrumb log on the card, logf elsewhere. */
 #ifdef HAVE_SLOPPY_UI
 #include "sloppy/sloppy.h"
 #endif
@@ -253,7 +253,7 @@ static void control_error_log(const char *what, int err)
                             __func__, ID2P(LANG_PLAYLIST_CONTROL_ACCESS_ERROR)))
 #else
 #ifdef HAVE_SLOPPY_UI
-/* SloppyOS: logged, not splashed. A splash sleeps its 2 s on the thread
+/* GabagoolOS: logged, not splashed. A splash sleeps its 2 s on the thread
  * that hit the error, the UI's, and a song preview reads the queue a few
  * times: Your taste took 15 s a card and froze a thrown card on screen
  * (a test R1, 2026-11-08). The first few are logged; a broken queue
@@ -2576,7 +2576,7 @@ int playlist_get_track_info(struct playlist_info* playlist, int index,
 }
 
 /*
- * SloppyOS: the PLAYLIST_ATTR_* flags of one entry without reading its file
+ * GabagoolOS: the PLAYLIST_ATTR_* flags of one entry without reading its file
  * name, which costs a seek and read on the card when there is no dircache.
  * Returns -1 for an invalid index.
  */
@@ -2835,7 +2835,7 @@ int playlist_insert_playlist(struct playlist_info* playlist, const char *filenam
 }
 
 /*
- * As above, with the "Inserted N tracks" splash made optional. SloppyOS
+ * As above, with the "Inserted N tracks" splash made optional. GabagoolOS
  * draws its own UI and a Rockbox splash left over a big playlist start
  * stays on screen over it.
  */
@@ -3513,10 +3513,10 @@ bool playlist_reorder_step(void)
 
 /*
  * lay the currently playing playlist out in the order given: order[k] is
- * the index of the track to put at k (SloppyOS's album shuffle).  order is
+ * the index of the track to put at k (GabagoolOS's album shuffle).  order is
  * used up.  The current track keeps playing; first_index becomes first, or
  * stays as it is when first < 0.  The control file gets a shuffle line
- * with seed now (a resume replays the seed and SloppyOS lays the albums
+ * with seed now (a resume replays the seed and GabagoolOS lays the albums
  * out again), then playlist_reorder_step writes it afresh in the new
  * order, a part at a time, so a resume plays it as it is now.
  */
@@ -3580,7 +3580,7 @@ int playlist_reorder(struct playlist_info* playlist, int *order,
         seed = 1;
     playlist->seed = seed;
     /* until playlist_reorder_step has written it afresh in this order, a
-       resume replays the seed and SloppyOS lays the albums out again */
+       resume replays the seed and GabagoolOS lays the albums out again */
     update_control_unlocked(playlist, PLAYLIST_COMMAND_SHUFFLE, seed,
         playlist->first_index, NULL, NULL, NULL);
     pl_rewrite_stop();

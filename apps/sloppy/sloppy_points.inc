@@ -1,14 +1,8 @@
-/* 24 Points: make 24 from four cards with + - x and /. GPLv2+.
- *
- * Pick a card, an operation, then another card: the two become one card
- * holding the answer (a fraction when it is one) where the second was.
- * Down to one card: 24 wins the deal and the next one comes in. Every deal
- * can be made (each is checked before it is dealt). Undo goes back a step,
- * Start over goes back to the four, Hint shows a first step that leads to
- * 24, and New deal moves on (and ends the streak). Deals solved, the streak
- * and the best streak are kept on the card (points.txt). */
+/* 24 Points: make 24 from four cards with + - x and /. GPLv2+. Two cards and an
+ * operation become one card (a fraction when it is one). Every deal is checked
+ * solvable before it is dealt. Solved, streak and best are kept in points.txt. */
 
-#define PT_FILE  ROCKBOX_DIR "/sloppy/points.txt"
+#define PT_FILE  ROCKBOX_DIR "/gabagool/points.txt"
 #define PT_TOP   (SB_H + SL_HDR_H)
 #define PT_CW    206
 #define PT_CH    172
@@ -111,7 +105,7 @@ static void pt_save(void)
 {
     char b[64];
     int n = snprintf(b, sizeof b, "PTS1 %u %u %u\n", (unsigned)pt_solved, (unsigned)pt_streak, (unsigned)pt_best);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(PT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, n) == n;
@@ -119,7 +113,7 @@ static void pt_save(void)
     if (!ok || rename(PT_FILE ".tmp", PT_FILE) < 0) remove(PT_FILE ".tmp");
 }
 
-/* ---- looks ---- */
+/* looks */
 static uint32_t pt_face(void) { return sl_zune() ? 0x141414 : sl_theme() == 1 ? 0xffffff : sl_theme() == 2 ? 0x1c1c1e : 0x22303e; }
 static void pt_show(void)
 {

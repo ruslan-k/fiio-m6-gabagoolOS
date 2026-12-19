@@ -50,7 +50,7 @@ static void sig_handler(int sig, siginfo_t *siginfo, void *context)
               (unsigned)uc->uc_mcontext.arm_lr);
     /* The screen is unreadable to anyone who is not standing at the device:
      * put the same three numbers where a later run can read them. */
-    int fd = open(ROCKBOX_DIR "/sloppy/crash.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    int fd = open(ROCKBOX_DIR "/gabagool/crash.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (fd >= 0)
     {
         char b[96];

@@ -314,6 +314,21 @@ int hiby_get_outputs(void){
     return ps;
 }
 
+#ifdef HIBY_R1
+/* GabagoolOS: the wired in-line remote (earpods_adc) listens only while
+ * switched on: on while a plug is in and its keys are wanted, off again
+ * when not (off also lets go of the microphone's power). The value is
+ * written only when it changes. */
+void hiby_remote_apply(bool on)
+{
+    static int now = -1;
+    if (now == (int)on)
+        return;
+    now = on;
+    sysfs_set_string("/sys/devices/platform/earpods_adc/earpods_adc/earpods_adc_sw", on ? (char *)"on" : (char *)"off");
+}
+#endif
+
 void hiby_set_output(int ps)
 {
     if (!hw_init || muted) return;

@@ -1,14 +1,6 @@
-/* Sound effects for the GabagoolOS apps and games.
- *
- * Every sound is a few synthesised notes, not a sample: the beep channel
- * takes raw PCM with no decoder behind it, and a table of notes costs a few
- * bytes where a WAV would cost a card read on every tap. Notes are rendered
- * a chunk at a time from the mixer's callback, so a long sound needs no big
- * buffer. The channel is the one keyclicks use, and the music steps aside
- * for a sound when Sound > audio prioritisation is on (beep_duck).
- *
- * Settings > Sounds sets their volume with a slider (sloppy_sfx_volume);
- * it never touches the music. */
+/* Sound effects for the GabagoolOS apps and games: synthesised notes on the
+ * keyclick beep channel (raw PCM, no decoder; a WAV would cost a card read a tap),
+ * rendered a chunk at a time from the mixer's callback, so no big buffer. */
 #include <math.h>
 #include "pcm_mixer.h"
 static int sfx_volume_pct(void);
@@ -414,7 +406,7 @@ static const struct sfx_def { uint8_t prio; struct sfx_note n[SFX_NOTES]; } sfx_
                                        N(0, 300, 320, 900, W_SINE, E_SWELL, 6) } },
 };
 
-/* ------------------------------------------------------------- engine */
+/* engine */
 #define SFX_CHUNK 512                  /* frames per callback */
 struct sfx_voice {
     uint32_t start, len, k;            /* in samples */
@@ -625,10 +617,9 @@ static bool sfx_play_ex(enum sfx_id id, int pitch_pct, int vol_pct)
     if (!sfx_sine[256])
         for (int i = 0; i < 1024; i++)
             sfx_sine[i] = (int16_t)(sinf(i * 6.2831853f / 1024) * 32767);
-    /* A sound of ours still playing hands over without stopping the
-     * channel: the voices change under the PCM lock, never while the mixer
-     * is rendering them, and the old level fades out (sfx_declick). The
-     * channel is only restarted when it is idle or a keyclick has it. */
+    /* A sound of ours still playing hands over without stopping the channel:
+     * voices change under the PCM lock and the old level fades (sfx_declick).
+     * The channel restarts only when idle or a keyclick has it. */
     pcm_play_lock();
     int left_frames;
     const int16_t *cur = mixer_channel_get_buffer(PCM_MIXER_CHAN_BEEP, &left_frames);

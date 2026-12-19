@@ -12,11 +12,9 @@
 
 struct sl_conv;
 
-/* A response of taps samples for each of ch channels, ir[c][i]:
- *   1: the same one for the left and the right
- *   2: the left's own, the right's own
- *   4: left to left, left to right, right to left, right to right
- * NULL when there is no memory for it or the numbers make no sense. */
+/* A response of taps samples for each of ch channels, ir[c][i]: 1 the same for left and right; 2
+ * the left's own, the right's own; 4 L-L, L-R, R-L, R-R. NULL when there is no memory or the
+ * numbers make no sense. */
 struct sl_conv *sl_conv_new(const float *const *ir, int ch, int taps);
 void sl_conv_free(struct sl_conv *c);
 /* count samples of each side, in place. What comes out is what went in

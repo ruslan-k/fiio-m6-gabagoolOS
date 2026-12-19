@@ -1,15 +1,6 @@
 /* GabagoolOS synced lyrics in Now Playing. GPLv2+.
- * Included by sloppy.c before np_build. An .lrc file next to the song
- * ("song.mp3" -> "song.lrc") is read when the track changes; a Lyrics
- * button over the cover opens a panel that scrolls with the song, karaoke
- * style, and a tap on a timed line seeks there. Plain (untimed) lyrics
- * scroll freely.
- *
- * Timed lyrics read like Spotify's: the line being sung is bigger and lit,
- * held in the middle of the panel; the rest are smaller and dimmed. A line
- * lights at its own timestamp and stays lit until the next one: no timing
- * is made up between them. A finger scrolling the panel is left alone;
- * four seconds after it lets go the panel glides back to the line. */
+ * Reads the .lrc next to the song ("song.mp3" -> "song.lrc"). A line lights
+ * at its own timestamp and stays lit until the next: no timing is made up. */
 #include "sloppy_lyrics_state.h"
 #include "sloppy_taglyrics.h"
 
@@ -110,6 +101,11 @@ static const char *lyr_color_now(void)
 {
     int c = global_settings.sloppy_lyrics_color;
     return c >= 0 && c < 6 ? lyr_color_names[c] : lyr_color_names[0];
+}
+/* a colour's name on screen: White is a colour here, a side in chess */
+static const char *lyr_color_label(int c)
+{
+    return c > 0 && c < 6 ? sl_tr(lyr_color_names[c]) : sl_trk("White (colour)", "White");
 }
 static uint32_t lyr_color(int i)
 {
@@ -250,12 +246,9 @@ static void lyr_fill(void)
     lv_obj_scroll_to_y(lyr_list, 0, LV_ANIM_OFF);
 }
 
-/* Behind the lines: the cover, blurred and darkened, so nothing on it shows
- * through (the record placeholder and the title did, N4). Made once a
- * cover, only while the lyrics are open; with Centred, its own screen
- * backdrop already is that. The lines fade in and out at the lane's ends
- * through strips cut from the same picture, not black bands. Short of
- * memory: the old dark veil. */
+/* Behind the lines: the cover blurred and darkened so nothing on it shows
+ * through, made once a cover while lyrics are open; short of memory, a plain
+ * dark veil. */
 #define LYR_FADE 40
 /* On the glass the backdrop reaches a little past the cover's foot, over
  * the lake's bright waterline, and melts into the lake where it has
@@ -375,6 +368,7 @@ static void lyr_layout(int top, int bottom)
     if (lyr_visible()) { lyr_fill(); lyr_follow(true); lyr_bd_sync(false); }
 }
 
+static void tape_lyrics_changed(bool on);
 static void lyr_show(bool on)
 {
     if (!lyr_panel) return;
@@ -406,15 +400,12 @@ static void lyr_show(bool on)
     lv_obj_set_style_bg_color(lyr_btn, lv_color_hex(on ? C_ACCENT : 0x000000), 0);
     lv_obj_set_style_text_color(lv_obj_get_child(lyr_btn, 0), lv_color_hex(on ? sl_accent_ink() : 0xffffff), 0);   /* readable on any accent */
     lv_obj_set_style_bg_opa(lyr_btn, on ? LV_OPA_COVER : LV_OPA_30, 0);
+    if (!on) tape_lyrics_changed(false);   /* the words put away: the tape comes back */
 }
 
-/* No .lrc on the card: ask LRCLIB over Wi-Fi, by the song's tags. Every
- * version it knows comes back (the album cut, a live one, words without
- * timing); one that plainly matches is taken at once, otherwise a sheet
- * lists them, each marked Synced or Text only. Hold the Lyrics button to
- * choose again. The file lands next to the song, so it is there offline
- * from then on. With no Wi-Fi the button asks to turn it on, and looks
- * once it connects. */
+/* No .lrc on the card: ask LRCLIB by the song's tags. A plain match is taken
+ * at once, otherwise a sheet lists every version. The file lands next to the
+ * song so it works offline after. */
 static bool lyr_can_search(const struct mp3entry *id3)
 {
     return id3 && id3->title && id3->title[0] && id3->artist && id3->artist[0] && !sl_net_wireless_unsupported();

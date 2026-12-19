@@ -1,10 +1,6 @@
-/* Gate 1 batch E: online. The status bar's codec colour, radio sections and
- * its empty states, the transfer page's QR code and uploads, LocalSend,
- * Last.fm, batch lyrics and the cover fetcher. Included from ui_test.c
- * after ui_audit.inc, whose helpers it uses.
- *
- *   e_tests()                         in the suite
- *   SLOPPY_E_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after   the screenshots */
+/* Batch E: online (radio, transfer page, LocalSend, Last.fm, lyrics, covers).
+ * Included from ui_test.c after ui_audit.inc, whose helpers it uses. e_tests() in
+ * the suite; SLOPPY_E_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after the screenshots. */
 
 /* headphones on the line with codec, the volume on them or not */
 static void e_bt_connect(const char *codec, bool volume_on_bt) {
@@ -86,7 +82,7 @@ static void e_wifi(bool on) {
     global_settings.sloppy_wifi = on;
     wf_tick_update();
 }
-/* ---- radio: radio.txt's headings, lines written by hand, the empty states ---- */
+/* radio: radio.txt's headings, lines written by hand, the empty states */
 extern const char *sl_net_demo_fail;
 static const char e_radio_txt[] =
     "# my stations\n"
@@ -298,7 +294,7 @@ static void e_share_tests(void) {
     for (int i = 0; i < 40 && (wf_busy || wf_share_on); i++) frame(250);
     assert(!wf_share_on && !sl_share_bound_port(false));
 
-    /* ---- LocalSend: the switch, then discovery, an ask, the files ---- */
+    /* LocalSend: the switch, then discovery, an ask, the files */
     db_update_state = DBU_IDLE;
     global_settings.sloppy_localsend = 1; sl_bt_demo_name[0] = '\0';
     for (int i = 0; i < 40 && !rx_ls_up; i++) frame(250);
@@ -342,9 +338,18 @@ static void e_share_tests(void) {
     assert(rx_sheet && acts_open_now && rx_st.state == SL_RX_ASK && rx_st.files == 2 && rx_st.refused == 1);
     assert(find_label(acts, "Accept 2 songs from Sam\xe2\x80\x99s Phone?") && find_label(acts, "Accept") && find_label(acts, "Decline"));
     lv_obj_t *yes = find_label(acts, "Accept"); while (yes && !lv_obj_has_flag(yes, LV_OBJ_FLAG_CLICKABLE)) yes = lv_obj_get_parent(yes);
+    if (sl_power_running) {               /* on the lock screen, a tap on Accept reaches it; one elsewhere is still the lock screen's */
+        int m0 = sl_power.mode; sl_power_state_set(&sl_power, SL_POWER_LOCKED, sl_ms());
+        lv_area_t ya; lv_obj_get_coords(yes, &ya); int cx = (ya.x1 + ya.x2) / 2, cy = (ya.y1 + ya.y2) / 2;
+        assert(!sl_power_filter_touch(true, cx, cy) && !sl_power_filter_touch(false, cx, cy));
+        assert(sl_power_filter_touch(true, 240, 60)); sl_power_filter_touch(false, 240, 60);
+        sl_power_state_set(&sl_power, m0, sl_ms()); sl_power_apply(); e_rx_frames(1);
+        assert(rx_sheet && acts_open_now);
+    }
     lv_obj_send_event(yes, LV_EVENT_CLICKED, NULL);
     for (int i = 0; i < 200 && !bg.done; i++) usleep(10000);
     pthread_join(t, NULL);
+    assert(e_note_has("Receiving now"));   /* said at once: the bar is on a page that may be far away */
     char sid[40], tok1[40], tok2[40], q[256];
     assert(bg.status == 200 && e_json_str(bg.out, "sessionId", sid, sizeof sid) && e_json_str(bg.out, "a1", tok1, sizeof tok1) && e_json_str(bg.out, "b2", tok2, sizeof tok2));
     assert(!strstr(bg.out, "\"c3\""));   /* the text file was not taken */
@@ -374,6 +379,27 @@ static void e_share_tests(void) {
     e_bg_start(&bg, &t); for (int i = 0; i < 100 && !rx_sheet; i++) e_rx_frames(1);
     { lv_obj_t *n = find_label(acts, "Decline"); while (n && !lv_obj_has_flag(n, LV_OBJ_FLAG_CLICKABLE)) n = lv_obj_get_parent(n); lv_obj_send_event(n, LV_EVENT_CLICKED, NULL); }
     pthread_join(t, NULL); assert(bg.status == 403); e_rx_frames(4); assert(rx_st.state == SL_RX_IDLE && !rx_sheet);
+    /* another sheet over the ask: asked again once it's gone, not a silent no (LocalSend sat waiting) */
+    e_bg_start(&bg, &t); for (int i = 0; i < 100 && !rx_sheet; i++) e_rx_frames(1);
+    acts_begin(); acts_row(LV_SYMBOL_LIST, "Something else", 0); acts_show(); e_rx_frames(2);
+    assert(!rx_sheet && rx_reask && !find_label(acts, "Decline") && !bg.done);
+    acts_close(); e_rx_frames(4);
+    assert(rx_sheet && find_label(acts, "Decline"));
+    { lv_obj_t *n = find_label(acts, "Decline"); while (n && !lv_obj_has_flag(n, LV_OBJ_FLAG_CLICKABLE)) n = lv_obj_get_parent(n); lv_obj_send_event(n, LV_EVENT_CLICKED, NULL); }
+    pthread_join(t, NULL); assert(bg.status == 403); e_rx_frames(4); assert(!rx_sheet && !rx_reask);
+    {   /* a sender gone quiet mid-send (app killed, Wi-Fi lost): a new send is refused at once, taken after 20 s */
+        extern unsigned sl_share_stale_ms;
+        bg.len = (size_t)snprintf(bg.body, sizeof bg.body, "{\"info\":{\"alias\":\"Laptop\"},\"files\":{\"g\":{\"id\":\"g\",\"fileName\":\"08 Gone.flac\",\"size\":100}}}");
+        e_bg_start(&bg, &t); for (int i = 0; i < 100 && !rx_sheet; i++) e_rx_frames(1);
+        sl_share_answer(true); pthread_join(t, NULL); assert(bg.status == 200);
+        e_rx_frames(2); assert(rx_st.state == SL_RX_RECEIVING);
+        assert(e_req(lp, "POST", bg.path, bg.body, bg.len, out, sizeof out) == 409);
+        sl_share_stale_ms = 0; usleep(3000);
+        e_bg_start(&bg, &t); for (int i = 0; i < 100 && !rx_sheet; i++) e_rx_frames(1);
+        assert(rx_sheet && find_label(acts, "Accept 1 song from Laptop?"));
+        sl_share_answer(false); pthread_join(t, NULL); assert(bg.status == 403);
+        sl_share_stale_ms = 20000; e_rx_frames(4); assert(rx_st.state == SL_RX_IDLE && !rx_sheet);
+    }
     /* the sheet sent away by a tap beside it is a no too */
     e_bg_start(&bg, &t); for (int i = 0; i < 100 && !rx_sheet; i++) e_rx_frames(1);
     acts_scrim_cb(NULL); e_rx_frames(4); pthread_join(t, NULL); assert(bg.status == 403 && !rx_sheet);
@@ -436,9 +462,9 @@ static void e_share_tests(void) {
            "and LocalSend (discovery, ask, accept, decline, checksum, cancel, USB mode, one at a time), the library updated after.\n");
 }
 
-/* ---- Last.fm direct: a fake Last.fm that checks every signature ---- */
+/* Last.fm direct: a fake Last.fm that checks every signature */
 #include "../sloppy_lastfm_state.h"
-static int lff_req, lff_scrobbled, lff_now, lff_polls, lff_approve_after = 2, lff_lost, lff_bad_sig;
+static int lff_req, lff_scrobbled, lff_now, lff_polls, lff_approve_after = 2, lff_lost, lff_bad_sig, lff_long;
 static char lff_last[8192], lff_method[40];
 static int lff_param(const char *body, const char *key, char *out, size_t cap) {
     char k[48]; snprintf(k, sizeof k, "%s=", key);
@@ -486,6 +512,14 @@ static int lff(const char *url, const char *auth, const char *body, char *out, s
     if (!strcmp(lff_method, "track.scrobble")) {
         int k = 0; char key[16]; for (;; k++) { snprintf(key, sizeof key, "artist%%5B%d%%5D", k); if (!lff_param(body, key, v, sizeof v)) break; }
         lff_scrobbled += k;
+        if (lff_long) {   /* Last.fm echoes every scrobble back, corrections and all: a big batch answers past 4 KB */
+            static char big[64 * 1024];   /* the whole answer, then as much as the caller's buffer holds */
+            size_t o = (size_t)snprintf(big, sizeof big, "{\"scrobbles\":{\"scrobble\":[");
+            for (int i = 0; i < k && o + 1200 < sizeof big; i++)
+                o += (size_t)snprintf(big + o, sizeof big - o, "%s{\"artist\":{\"corrected\":\"0\",\"#text\":\"%0900d\"}}", i ? "," : "", i);
+            snprintf(big + o, sizeof big - o, "],\"@attr\":{\"ignored\":0,\"accepted\":%d}}}", k);
+            strlcpy(out, big, cap); return 200;
+        }
         snprintf(out, cap, "{\"scrobbles\":{\"scrobble\":[],\"@attr\":{\"ignored\":0,\"accepted\":%d}}}", k); return 200;
     }
     snprintf(out, cap, "{\"error\":3,\"message\":\"Invalid Method\"}"); return 400;
@@ -493,8 +527,8 @@ static int lff(const char *url, const char *auth, const char *body, char *out, s
 static void e_lfm_play(const char *path, const char *title, unsigned long ms) { lbf_play(path, title, ms); scr_poll(); frame(100); }
 
 static void e_lastfm_tests(void) {
-    assert(!system("rm -f " SIM_ROOT "/.rockbox/sloppy/lastfm.tsv " SIM_ROOT "/.rockbox/sloppy/lastfm.session"
-                   " && mkdir -p " SIM_ROOT "/.rockbox/sloppy"));
+    assert(!system("rm -f " SIM_ROOT "/.rockbox/gabagool/lastfm.tsv " SIM_ROOT "/.rockbox/gabagool/lastfm.session"
+                   " && mkdir -p " SIM_ROOT "/.rockbox/gabagool"));
     const char *k0 = sl_lastfm_key, *s0 = sl_lastfm_secret; unsigned poll0 = sl_lastfm_poll_ms;
     sl_lastfm_key = "testkey"; sl_lastfm_secret = "testsecret"; sl_lastfm_poll_ms = 0;
     sl_net_scrobble_fake = lff;
@@ -529,10 +563,10 @@ static void e_lastfm_tests(void) {
     scr_poll(); frame(100);
     assert(lff_scrobbled == 1 && strstr(lff_last, "track%5B0%5D=Harbor%20Lights") && strstr(lff_last, "trackNumber%5B0%5D=4") && !lff_bad_sig);
     assert(scr_st.lfm_queued == 0);
-    {   FILE *f = fopen(SIM_ROOT "/.rockbox/sloppy/lastfm.session", "r"); char b[128] = ""; assert(f && fgets(b, sizeof b, f)); fclose(f);
+    {   FILE *f = fopen(SIM_ROOT "/.rockbox/gabagool/lastfm.session", "r"); char b[128] = ""; assert(f && fgets(b, sizeof b, f)); fclose(f);
         assert(!strcmp(b, "tai\tsk0123456789secretSESSION\n"));
-        struct stat sb; assert(!stat(SIM_ROOT "/.rockbox/sloppy/lastfm.session", &sb) && (sb.st_mode & 077) == 0);
-        assert(access(SIM_ROOT "/.rockbox/sloppy/lastfm.session.tmp", F_OK)); }   /* written aside and renamed: none left */
+        struct stat sb; assert(!stat(SIM_ROOT "/.rockbox/gabagool/lastfm.session", &sb) && (sb.st_mode & 077) == 0);
+        assert(access(SIM_ROOT "/.rockbox/gabagool/lastfm.session.tmp", F_OK)); }   /* written aside and renamed: none left */
     page_pop(); frame(400);
     assert(has_text(scr_page_obj, "tai") && !lv_obj_has_flag(scr_lfm_out_row, LV_OBJ_FLAG_HIDDEN));
     /* what plays now goes as it starts, then as it counts */
@@ -563,12 +597,14 @@ static void e_lastfm_tests(void) {
     assert(pages[npages - 1] == lfm_page_obj && has_text(lfm_page_obj, "Last.fm did not accept that name and password"));
     lfm_pw_page_open(NULL); frame(400);
     lv_textarea_set_text(lfm_user_ta, "tai"); lv_textarea_set_text(lfm_pass_ta, "right pass");
+    lff_long = 1;                         /* an answer past 4 KB: plays must still go */
     lfm_pw_go_cb(NULL); scr_poll(); frame(300); scr_poll(); frame(300);
-    assert(scr_st.lfm == SL_LFM_IN && scr_st.lfm_queued == 0 && lff_scrobbled == 5 && !lff_bad_sig);
+    lff_long = 0;
+    assert(scr_st.lfm == SL_LFM_IN && scr_st.lfm_queued == 0 && lff_scrobbled == 5 && !lff_bad_sig && !scr_st.lfm_error[0]);
     while (npages > 1 && pages[npages - 1] != scr_page_obj) { page_pop(); frame(300); }
     /* signed out: the file goes */
     lv_obj_send_event(scr_lfm_out_row, LV_EVENT_CLICKED, NULL); scr_poll(); frame(300);
-    assert(scr_st.lfm == SL_LFM_OUT && access(SIM_ROOT "/.rockbox/sloppy/lastfm.session", F_OK) != 0);
+    assert(scr_st.lfm == SL_LFM_OUT && access(SIM_ROOT "/.rockbox/gabagool/lastfm.session", F_OK) != 0);
     assert(has_text(scr_page_obj, "Not signed in") && lv_obj_has_flag(scr_lfm_out_row, LV_OBJ_FLAG_HIDDEN));
     /* never in the log, never on screen */
     assert(!lbf_log_has("sk0123456789secretSESSION") && !lbf_log_has("right pass") && !lbf_log_has("tok0123456789") && lbf_log_has("Last.fm: 1 scrobbled"));
@@ -580,7 +616,7 @@ static void e_lastfm_tests(void) {
     /* a release carries the key in the card's keys file, scrambled as make-keys.py writes it;
      * a file that is not one is left alone */
     {
-        const char *kf = SIM_ROOT "/.rockbox/sloppy/keys.bin";
+        const char *kf = SIM_ROOT "/.rockbox/gabagool/keys.bin";
         for (int bad = 0; bad < 2; bad++) {
             unsigned char b[64] = "GBK1lastfm\tfilekey123\tfilesecret456\n";
             size_t n = strlen((char *)b);
@@ -607,7 +643,7 @@ static void e_lastfm_tests(void) {
            "a queue kept while signed out and when Last.fm ends the session (said loudly), sign out; no session in the log.\n");
 }
 
-/* ---- lyrics and covers for the library: a fake LRCLIB, MusicBrainz and Cover Art Archive ---- */
+/* lyrics and covers for the library: a fake LRCLIB, MusicBrainz and Cover Art Archive */
 #define E_LIB_ROOT SIM_ROOT "/Music/E-Lib"
 static pthread_mutex_t ljf_lock = PTHREAD_MUTEX_INITIALIZER;
 static int ljf_n, ljf_slow_ms;
@@ -687,9 +723,9 @@ static void e_libjob_tests(void) {
     assert(sl_libjob_lrc_path("/Music/a.b/noext", b, sizeof b, ".lrc") && !strcmp(b, "/Music/a.b/noext.lrc"));
     assert(sl_libjob_json_str("{\"x\":\"a\\\"b\\u00e9\\ud83d\\ude00\"}", "x", b, sizeof b) && !strcmp(b, "a\"b\xc3\xa9\xf0\x9f\x98\x80"));
     assert(!sl_libjob_json_str("{\"x\":null}", "x", b, sizeof b));
-    assert(!system("rm -f " SIM_ROOT "/.rockbox/sloppy/lyrics.miss " SIM_ROOT "/.rockbox/sloppy/covers.miss "
-                   SIM_ROOT "/.rockbox/sloppy/lyrics.pos " SIM_ROOT "/.rockbox/sloppy/covers.pos"));
-    int ps = fake_find(ROCKBOX_DIR "/sloppy/lyrics.pos"); (void)ps;
+    assert(!system("rm -f " SIM_ROOT "/.rockbox/gabagool/lyrics.miss " SIM_ROOT "/.rockbox/gabagool/covers.miss "
+                   SIM_ROOT "/.rockbox/gabagool/lyrics.pos " SIM_ROOT "/.rockbox/gabagool/covers.pos"));
+    int ps = fake_find(ROCKBOX_DIR "/gabagool/lyrics.pos"); (void)ps;
     bool conn0 = wf_st.connected;
     e_lib_make();
     sl_net_http_fake = ljf;
@@ -718,7 +754,7 @@ static void e_libjob_tests(void) {
     lb_start(SL_LIBJOB_LYRICS); e_job_wait(10000);
     assert(lb_st.state == SL_LIBJOB_DONE && ljf_n == 0 && lb_st.had == 3 && lb_st.missing == 5 && lb_st.found == 0);
     /* stopped half way, then carried on from there */
-    assert(!system("rm -f " SIM_ROOT "/.rockbox/sloppy/lyrics.miss '" E_LIB_ROOT "/Blue Hours/01 Night Drive.lrc' '" E_LIB_ROOT "/Blue Hours/02 Harbor.lrc'"));
+    assert(!system("rm -f " SIM_ROOT "/.rockbox/gabagool/lyrics.miss '" E_LIB_ROOT "/Blue Hours/01 Night Drive.lrc' '" E_LIB_ROOT "/Blue Hours/02 Harbor.lrc'"));
     ljf_n = 0; sl_libjob_lrclib_ms = 300;
     lb_start(SL_LIBJOB_LYRICS);
     for (int i = 0; i < 400 && lb_st.fed < 3; i++) { lb_poll(); frame(20); usleep(5000); }
@@ -731,7 +767,7 @@ static void e_libjob_tests(void) {
     lb_start(SL_LIBJOB_LYRICS); e_job_wait(10000);
     assert(lb_st.state == SL_LIBJOB_DONE && lb_st.fed == 8 && ljf_n - asked == 8 - stopped_at - (stopped_at <= 4 ? 1 : 0) && lb_pos_load(SL_LIBJOB_LYRICS) == 0);
     /* a server that does not answer for seconds: the player goes on, and Stop is at once */
-    assert(!system("rm -f " SIM_ROOT "/.rockbox/sloppy/lyrics.miss " SIM_ROOT "/.rockbox/sloppy/lyrics.pos '" E_LIB_ROOT "/Blue Hours/01 Night Drive.lrc'"));
+    assert(!system("rm -f " SIM_ROOT "/.rockbox/gabagool/lyrics.miss " SIM_ROOT "/.rockbox/gabagool/lyrics.pos '" E_LIB_ROOT "/Blue Hours/01 Night Drive.lrc'"));
     ljf_slow_ms = 3000; ljf_n = 0; sl_libjob_lrclib_ms = 20;
     lb_start(SL_LIBJOB_LYRICS);
     uint64_t worst = 0, t0 = e_ms();
@@ -744,7 +780,7 @@ static void e_libjob_tests(void) {
     assert(worst < 100 && stop_ms < 20 && lb_kind < 0 && lb_st.state == SL_LIBJOB_STOPPED);
     ljf_slow_ms = 0;
     /* no Wi-Fi: it waits, and goes on when it is back; USB mode the same */
-    assert(!system("rm -f " SIM_ROOT "/.rockbox/sloppy/lyrics.pos"));
+    assert(!system("rm -f " SIM_ROOT "/.rockbox/gabagool/lyrics.pos"));
     wf_st.connected = false; ljf_n = 0;
     lb_start(SL_LIBJOB_LYRICS);
     for (int i = 0; i < 40; i++) { lb_poll(); frame(20); usleep(5000); }
@@ -778,7 +814,7 @@ static void e_libjob_tests(void) {
            "an unresponsive server never holds the UI, waits for Wi-Fi and USB mode; covers via MusicBrainz at its pace, cover.jpg in the folder.\n");
 }
 
-/* ---- radio: FLAC (native and Ogg), Ogg Vorbis, Ogg Opus, HLS ---- */
+/* radio: FLAC (native and Ogg), Ogg Vorbis, Ogg Opus, HLS */
 static void e_copy(const char *from, const char *to) {
     FILE *in = fopen(from, "rb"), *out = fopen(to, "wb"); assert(in && out);
     char b[8192]; size_t n; while ((n = fread(b, 1, sizeof b, in)) > 0) fwrite(b, 1, n, out); fclose(in); fclose(out);
@@ -966,10 +1002,8 @@ static void e_radio_format_tests(void) {
            snr_tone, snr_apple, vs ? ", an Ogg Vorbis sample decoded" : "");
 }
 
-/* An app's big buffers go back to the system when its page closes (on the
- * R1 they stayed the player's: Spoon, Snake and the coin took 1.8 MB for
- * good and the player froze out of memory, a device log of 2 Nov), and each
- * app draws them again when it opens, before it slides in. */
+/* An app's big buffers go back to the system when its page closes (kept, they
+ * froze the R1 out of memory), and are drawn again when it opens. */
 static size_t e_nonzero(const void *p, size_t n) {
     const uint8_t *b = p; size_t k = 0;
     for (size_t i = 4096; i + 4096 < n; i++) k += b[i] != 0;   /* the whole pages inside */
@@ -1026,8 +1060,8 @@ static void e_bt_redraw_tests(void) {
     sl_bt_begin(SL_BT_JOB_REFRESH, ""); for (int i = 0; i < 10; i++) frame(100);
     assert(e_first_gone && lbf_log_has("page redrawn after a look: the state"));
     sl_bt_demo_aap = (struct hiby_bt_aap){ .left = -1, .right = -1, .box = -1 };
-    /* nothing connected, the AirPods' state unknown: opened that way, the page
-     * was built again at every look, its shown state never set (19 Nov) */
+    /* nothing connected, the AirPods' state unknown: the page must not be
+     * built again at every look */
     while (npages > 1) { page_pop(); frame(300); }
     sl_bt_page(); for (int i = 0; i < 20; i++) frame(100);
     e_watch_first();
@@ -1047,7 +1081,7 @@ static void e_tests(void) {
     e_radio_format_tests();
 }
 
-/* ---- the audit's screens ---- */
+/* the audit's screens */
 static bool e_au_dirty, e_au_conn0;
 static void e_au_radio(int which) {
 #ifdef ST_GROUPS
@@ -1089,7 +1123,7 @@ static void e_au_receive(int which) {
 static bool e_lfm_dirty;
 static void e_lfm_begin(void) {
     e_lfm_dirty = true;
-    assert(!system("rm -f " SIM_ROOT "/.rockbox/sloppy/lastfm.tsv " SIM_ROOT "/.rockbox/sloppy/lastfm.session"));
+    assert(!system("rm -f " SIM_ROOT "/.rockbox/gabagool/lastfm.tsv " SIM_ROOT "/.rockbox/gabagool/lastfm.session"));
     sl_lastfm_key = "testkey"; sl_lastfm_secret = "testsecret"; sl_lastfm_poll_ms = 0;
     sl_net_scrobble_fake = lff; lff_lost = 0; lff_polls = 0;
     wf_st.connected = true; sl_net_scrobble_online(true); sl_net_scrobble_hold(false);
@@ -1100,7 +1134,7 @@ static void e_lfm_end(void) {
     e_lfm_dirty = false;
     sl_net_lastfm_signout(); global_settings.sloppy_lastfm = 0; scr_apply(); scr_poll();
     sl_net_scrobble_fake = NULL; sl_lastfm_key = ""; sl_lastfm_secret = ""; sl_lastfm_poll_ms = 4000; lff_approve_after = 2; lff_lost = 0;
-    assert(!system("rm -f " SIM_ROOT "/.rockbox/sloppy/lastfm.tsv " SIM_ROOT "/.rockbox/sloppy/lastfm.session"));
+    assert(!system("rm -f " SIM_ROOT "/.rockbox/gabagool/lastfm.tsv " SIM_ROOT "/.rockbox/gabagool/lastfm.session"));
 }
 static void e_au_lastfm(int which) {
     if (!e_au_dirty) e_au_conn0 = wf_st.connected;
@@ -1149,7 +1183,7 @@ static void e_au_reset(void) {
     remove(ST_SAVED); st_saved_read = false; st_nsaved = 0;
 }
 
-/* ---- the screenshots ---- */
+/* the screenshots */
 /* the page's body scrolled so l is near its top */
 static void e_scroll_to(lv_obj_t *l) {
     if (!l) return;

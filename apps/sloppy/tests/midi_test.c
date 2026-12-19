@@ -1,13 +1,6 @@
-/* The MIDI codec (lib/rbcodec/codecs/midi.c) and its metadata parser
- * (lib/rbcodec/metadata/midi.c) on files gen_midi.py makes:
- *   1. lengths: tempo changes, SMPTE time, RIFF RMID, the track name;
- *   2. the pitch: an A is 440 Hz, bent a semitone up 466 Hz;
- *   3. every file plays to its length and rings out, then ends;
- *   4. drums sound, a note-off ends a note, a seek lands where it is asked;
- *   5. damaged files (bytes changed, cut short) never read out of bounds,
- *      hang or play for ever;
- *   6. speed on a dense file (sixteen channels, every family, drums).
- * usage: midi_test <dir> */
+/* The MIDI codec and its metadata parser on files gen_midi.py makes: lengths,
+ * pitch (A 440 Hz), endings, seeks, damaged files never out of bounds or endless,
+ * and speed on a dense file. usage: midi_test <dir> */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

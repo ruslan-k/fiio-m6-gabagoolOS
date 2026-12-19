@@ -1,14 +1,11 @@
-/* Chess for GabagoolOS: play the computer at five strengths or pass the
- * player to a friend. The board takes its colour from the accent, the
- * pieces are an ivory and ebony set drawn from distance fields, and every
- * move glides. Drag a piece or tap it and tap where it goes; the game is
- * saved after every move. GPLv2+. */
+/* Chess for GabagoolOS: the computer at five strengths or two players, pieces drawn
+ * from distance fields, the game saved after every move. GPLv2+. */
 #include <pthread.h>
 #include "sloppy_chess_state.h"
 #include "sloppy_chess_art.h"
 
-#define CHESS_FILE ROCKBOX_DIR "/sloppy/chess.dat"
-#define CHESS_TEMP ROCKBOX_DIR "/sloppy/chess.tmp"
+#define CHESS_FILE ROCKBOX_DIR "/gabagool/chess.dat"
+#define CHESS_TEMP ROCKBOX_DIR "/gabagool/chess.tmp"
 #define CHESS_SQ 58
 #define CHESS_PX (CHESS_SQ * 8)
 #define CHESS_BX ((W - CHESS_PX) / 2)
@@ -42,7 +39,7 @@ static struct sl_chess_game chess;
 static bool chess_loaded;
 static char chess_san[CH_MAX_PLIES][8];
 
-/* ---------------------------------------------------------------- art */
+/* art */
 /* RGB565A8 sprites: [0..5] white pawn..king, [6..11] black */
 static uint8_t chess_spr[12][CHESS_SQ * CHESS_SQ * 3] __attribute__((aligned(4)));
 static uint8_t chess_small[12][CHESS_SMALL * CHESS_SMALL * 3] __attribute__((aligned(4)));
@@ -63,13 +60,10 @@ static void chess_dsc(lv_image_dsc_t *d, uint8_t *data, int s)
     d->data_size = (uint32_t)s * (uint32_t)s * 3;
 }
 
-/* The pieces are the same for a build, and drawing them is the slow part
- * of opening Chess: 0.66 s on the R1 each time, as they are given back
- * when it closes (a test R1's log, Nov 12). Drawn once, they are kept on
- * the card and read back after: the build's name and a sum of the bytes
- * head the file, and anything else in it (another build's, a file cut
- * short, a bad byte) has them drawn and kept again. */
-#define CHESS_ART_FILE ROCKBOX_DIR "/sloppy/chess-art.bin"
+/* Drawing the pieces is the slow part of opening Chess, so once drawn they are kept
+ * on the card: the build's name and a byte sum head the file, and anything else
+ * (another build's, a file cut short, a bad byte) has them drawn and kept again. */
+#define CHESS_ART_FILE ROCKBOX_DIR "/gabagool/chess-art.bin"
 extern const char rbversion[];
 struct chess_art_head { char magic[8]; char build[40]; uint32_t sum; };
 static const struct { uint8_t *at; size_t n; } chess_art_parts[4] = {
@@ -103,7 +97,7 @@ static void chess_art_save(void)
 {
     struct chess_art_head h;
     chess_art_head_now(&h);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(CHESS_ART_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, &h, sizeof h) == (ssize_t)sizeof h;
@@ -135,7 +129,7 @@ static void chess_art_init(void)
     sl_log("chess: pieces %s in %lu ms", kept ? "read from the card" : "drawn", (unsigned long)(sl_ms() - t0));
 }
 
-/* -------------------------------------------------------------- board */
+/* board */
 static uint16_t chess_buf[CHESS_PX * CHESS_PX] __attribute__((aligned(4)));
 static uint16_t chess_cell[64];          /* each screen cell's colour, lit from the top left */
 static uint32_t chess_ink_light, chess_ink_dark;   /* coordinates on light / dark cells */
@@ -444,7 +438,7 @@ static void chess_redraw(void)
     chess_flush();
 }
 
-/* ------------------------------------------------------- the position */
+/* the position */
 static struct sl_chess_game chess_scratch;   /* for replaying the record */
 
 static void chess_show(int view)
@@ -473,7 +467,7 @@ static bool chess_live(void) { return chess_view == chess.plies; }
 
 static bool chess_save(void)
 {
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     chess.checksum = sl_chess_game_checksum(&chess);
     int fd = open(CHESS_TEMP, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return false;
@@ -509,7 +503,7 @@ static bool chess_in_progress(void)
     return sl_chess_game_valid(&chess) && chess.plies && sl_chess_game_status(&chess) == CH_PLAYING;
 }
 
-/* ----------------------------------------------------- bars and strip */
+/* bars and strip */
 static lv_obj_t *chess_bar[2], *chess_bar_avatar[2], *chess_bar_name[2], *chess_bar_sub[2];
 static lv_obj_t *chess_bar_cap[2], *chess_bar_adv[2], *chess_bar_pill[2], *chess_bar_pill_text[2];
 static uint16_t chess_cap_buf[2][200 * CHESS_SMALL] __attribute__((aligned(4)));
@@ -710,14 +704,10 @@ static void chess_ui_update(void)
     chess_buttons_update();
 }
 
-/* --------------------------------------------------------- the opponent */
-/* The computer thinks on a thread of its own, on a copy of the board: on
- * the UI thread a Hard move froze the whole player for up to 1.3 s on the
- * R1 (the watchdog logged each one), taps and music keys included. The
- * search touches nothing but its copy, its table and the clock; the page
- * polls for the answer and plays it only if the board is still the one
- * it asked about. A search the page no longer wants (undo, left, new
- * game) is told to stop and is dropped. */
+/* the opponent */
+/* The computer thinks on its own thread, on a copy of the board (on the UI thread a
+ * Hard move froze the player). The search touches only its copy, its table and the
+ * clock; the page plays an answer only for an unchanged board, else stops and drops it. */
 static struct
 {
     struct sl_chess_pos pos;             /* the worker's own copy */
@@ -793,7 +783,7 @@ static void chess_think_end(void)
     if (sl_chess_play(&chess, &chess_job.best)) chess_after_move(true, &before, false);
 }
 
-/* ---------------------------------------------------------- animation */
+/* animation */
 static uint32_t chess_settled_at;     /* when the last flight landed */
 
 static void chess_fly_exec(void *var, int32_t v)
@@ -902,7 +892,7 @@ static void chess_animate(const struct sl_chess_pos *before, const struct sl_che
     chess_fly_start(150 + 14 * dist);
 }
 
-/* ------------------------------------------------------------ moving */
+/* moving */
 static int chess_pieces;
 static bool chess_promoted;
 
@@ -1069,7 +1059,7 @@ static void chess_tap_square(int sq)
     chess_flush();
 }
 
-/* -------------------------------------------------- touch on the board */
+/* touch on the board */
 static int chess_press_sq = -1, chess_press_x, chess_press_y;
 static bool chess_press_was_selected, chess_press_drag_ok;
 
@@ -1171,7 +1161,7 @@ static void chess_board_cb(lv_event_t *e)
     }
 }
 
-/* ----------------------------------------------------------- toolbar */
+/* toolbar */
 static void chess_sheet_open(void);
 
 static void chess_view_step(int to)
@@ -1233,7 +1223,7 @@ static void chess_tool_cb(lv_event_t *e)
     }
 }
 
-/* ------------------------------------------------------- game over */
+/* game over */
 static lv_obj_t *chess_over, *chess_over_scrim, *chess_over_title, *chess_over_sub, *chess_over_king[2];
 
 static void chess_over_hide(void)
@@ -1268,16 +1258,15 @@ static void chess_over_show(void)
                                            "The game ran out of moves" };
     int loser = chess.pos.side;
     const char *title, *sub;
-    char who[48];
     if (st == CH_CHECKMATE)
     {
         title = "Checkmate";
         if (chess.mode) sub = loser == chess.human ? "The computer wins" : "You win!";
-        else { snprintf(who, sizeof who, "%s %s", sl_tr(loser > 0 ? "Black" : "White"), sl_tr("wins")); sub = who; }
+        else sub = loser > 0 ? "Black wins" : "White wins";
     }
     else { title = st == CH_STALEMATE ? "Stalemate" : "Draw"; sub = reasons[st]; }
     lv_label_set_text(chess_over_title, sl_tr(title));
-    lv_label_set_text(chess_over_sub, sub == who ? who : sl_tr(sub));
+    lv_label_set_text(chess_over_sub, sl_tr(sub));
     /* the winner stands, the loser's king lies on its side */
     for (int i = 0; i < 2; i++)
     {
@@ -1307,7 +1296,7 @@ static void chess_over_maybe(void)
     if (!chess_over_seen) chess_over_show();
 }
 
-/* ------------------------------------------------------------- sheet */
+/* sheet */
 static lv_obj_t *chess_sheet, *chess_sheet_scrim, *chess_sheet_close, *chess_seg_thumb, *chess_seg_lbl[2];
 static lv_obj_t *chess_lvl_chip[CH_LEVELS], *chess_side_chip[3], *chess_sheet_blurb, *chess_sheet_cpu;
 static int chess_setup_mode = 1, chess_setup_level = 2, chess_setup_side = 1;   /* side: 0 white 1 random 2 black */
@@ -1444,7 +1433,7 @@ static void chess_go_cb(lv_event_t *e)
     if (!chess.mode && !chess_setup_turn) { chess.flip = 0; chess_save(); }
 }
 
-/* ------------------------------------------------------------- the tick */
+/* the tick */
 static lv_timer_t *chess_timer;
 static uint32_t chess_dots_at;
 
@@ -1476,7 +1465,7 @@ static void chess_tick(lv_timer_t *timer)
     }
 }
 
-/* -------------------------------------------------------------- page */
+/* page */
 static bool chess_on_top(void)
 {
     return chess_page_obj && npages && pages[npages - 1] == chess_page_obj;

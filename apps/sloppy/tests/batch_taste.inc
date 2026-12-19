@@ -1,11 +1,6 @@
-/* Your taste's swipe deck under stress (sloppy_taste.inc). Included from
- * ui_test.c after the taste shots, whose helpers it uses.
- *   SLOPPY_TASTE_FUZZ=<rounds> [SLOPPY_FUZZ_SEED=<n>] [SLOPPY_FUZZ_LOG=1]
- * Each round opens the deck on one of three libraries (the test one, the
- * audit's, none) and throws random events at it: slow drags and fast
- * flicks every way, the four buttons, More and Done at the end of a deck,
- * leaving mid-throw, the library read again under it, a taste.txt full to
- * its cap. Run the ASan build. */
+/* Your taste's swipe deck under random events (sloppy_taste.inc). Included from
+ * ui_test.c after the taste shots, whose helpers it uses. Run the ASan build:
+ *   SLOPPY_TASTE_FUZZ=<rounds> [SLOPPY_FUZZ_SEED=<n>] [SLOPPY_FUZZ_LOG=1] */
 static void tsf_drag(int cx, int cy, int dx, int dy, int steps, bool lift)
 {
     t_x = cx; t_y = cy; t_down = true; frame(16);

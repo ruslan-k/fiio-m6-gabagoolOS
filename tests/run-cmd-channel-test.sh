@@ -9,9 +9,9 @@ bin=${SIM:-$repo/../sim-build/rockboxui}
 
 root=$(mktemp -d "${TMPDIR:-/tmp}/m6-cmd.XXXXXX")
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root/.rockbox/sloppy" "$root/.gabagoolos-m6/sloppy"
-log=$root/.gabagoolos-m6/sloppy/sloppy.log
-cmd=$root/.gabagoolos-m6/sloppy/cmd
+mkdir -p "$root/.rockbox/gabagool" "$root/.gabagoolos-m6/gabagool"
+log=$root/.gabagoolos-m6/gabagool/sloppy.log
+cmd=$root/.gabagoolos-m6/gabagool/cmd
 
 ( cd "$(dirname "$bin")" && exec env SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
     M6_CMD=1 "$bin" --root "$root" >/tmp/m6-sim-cmd.log 2>&1 </dev/null ) &

@@ -1,27 +1,13 @@
-/*
- *  Gabagool tile: a man at a home bar, pointing at the counter (the photo
- *  in art/gabagool.jpg, embedded by art/make_gabagool.py), captioned
- *  "Gabagool? Ova haaaa!". A tap squishes the photo, which wobbles back,
- *  and someone at the table says something about it.
- *
- *  The voice: a 16-bit PCM WAV at .rockbox/sloppy/gabagool.wav (mono or
- *  stereo, any rate, up to 2 MB) is played on the sound effects channel at
- *  the sound effects volume, and the music dips for it the way it does for
- *  a game's sounds. GabagoolOS ships no such recording, so without the file a
- *  tap just gets a chomp. A tap while the clip is talking only wobbles the
- *  photo: one voice at a time, never a pile of them.
- *
- *  The picture: with .rockbox/sloppy/gabagool.vid beside it, the tap also
- *  opens a small theater over Start: the page dims and the clip plays in a
- *  card, in step with its voice. The file is raw RGB565 frames after a 12
- *  byte header ("SLV1", width, height, frames per second x 100, frames, all
- *  u16), so a frame is one read and one copy: no decoder on the player.
- *  Frames are read one at a time as they are due, never all at once.
- */
+/* Gabagool tile: the photo (art/gabagool.jpg, embedded by art/make_gabagool.py) squishes on a tap
+ * and someone says something. Voice: a 16-bit PCM WAV at .rockbox/gabagool/gabagool.wav (any rate, up
+ * to 2 MB) on the sound effects channel, the music dipping; without it a chomp, and one voice at a
+ * time. Picture: .rockbox/gabagool/gabagool.vid is raw RGB565 frames after a 12-byte header ("SLV1",
+ * width, height, fps x 100, frames, all u16), read one frame at a time as due: no decoder on the
+ * player. */
 
-#define GB_CLIP     ROCKBOX_DIR "/sloppy/gabagool.wav"
+#define GB_CLIP     ROCKBOX_DIR "/gabagool/gabagool.wav"
 #define GB_CLIP_MAX (2 * 1024 * 1024)
-#define GB_VIDEO    ROCKBOX_DIR "/sloppy/gabagool.vid"
+#define GB_VIDEO    ROCKBOX_DIR "/gabagool/gabagool.vid"
 #define GB_VIDEO_W  448                  /* the most the card holds */
 #define GB_VIDEO_H  300
 #define GB_CHUNK    512
@@ -164,7 +150,7 @@ static void gb_clip_free(void)
     memset(&gb_clip, 0, sizeof gb_clip);
 }
 
-/* ------------------------------------------------------------- the art */
+/* the art */
 static void gb_gingham_draw(lv_event_t *e)
 {
     lv_obj_t *o = lv_event_get_current_target(e);
@@ -212,7 +198,7 @@ static lv_obj_t *gb_photo(lv_obj_t *parent, int size)
     return img;
 }
 
-/* ------------------------------------------------------------- the tap */
+/* the tap */
 static void gb_set_squish(void *o, int32_t v)
 {
     /* a squash that springs back: down to 78 %, then a fading wobble */
@@ -229,7 +215,7 @@ static void gb_set_bubble(void *o, int32_t v)
     lv_obj_set_style_translate_y(o, -(v / 60), 0);
 }
 
-/* ---------------------------------------------------------- the theater */
+/* the theater */
 #define GB_RADIUS 18
 static struct
 {

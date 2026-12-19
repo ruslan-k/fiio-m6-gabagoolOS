@@ -25,6 +25,13 @@ void sl_ota_upload_end(bool complete) { (void)complete; }
 void sl_ota_check_online(void) { }
 bool sl_ota_download(void) { return false; }
 void sl_ota_net_cancel(void) { }
+int sl_ota_bootmenu_go(void) { return SL_OTA_E_NOKEY; }
+bool sl_ota_feed_notes(const char *t, const char *lang, char *out, size_t n)
+{
+    (void)t; (void)lang;
+    if (out && n) out[0] = '\0';
+    return false;
+}
 bool sl_ota_feed_parse(const char *t, char *ver, size_t vn, char *file, size_t fn, uint64_t *size)
 {
     (void)t; (void)ver; (void)vn; (void)file; (void)fn; (void)size;

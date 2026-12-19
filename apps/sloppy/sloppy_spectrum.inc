@@ -1,33 +1,12 @@
 /*
- *  Spectrum analyzer tile: the music that is playing, three ways. The
- *  edit control that resizes other tiles cycles them here:
- *
- *    bars   an LED analyzer: lit segments, the top one glowing by how far
- *           into it the level is, and a cap floating at each peak;
- *    peaks  the caps alone, each hanging a thin stem of light down to
- *           the level now;
- *    curve  a smooth line over a soft fill, as a mixing plugin draws it,
- *           with a peak-hold line, a grid and the frequencies marked.
- *
- *  The samples are the playback channel's own, after the DSP: the mixer
- *  hands each new buffer to a hook, which folds it to mono into a ring.
- *  Nothing is played, paused or rerouted; the hook is only set while the
- *  tile is on screen and is cleared when it scrolls away, Start is covered
- *  or the tile goes. A 2048 point real FFT (21.5 Hz bins at 44.1 kHz, done
- *  as a 1024 point complex one) is summed into log-spaced bands from 40 Hz
- *  to 14 kHz, so bass gets real resolution and the highs are not a forest
- *  of empty bars.
- *
- *  Levels are in dB. The scale follows the record: its top tracks the
- *  loudest band (straight up, back down at 1.5 dB a second) and starts
- *  over with each song, so a quiet master fills the meter while a quiet
- *  passage in a loud song still looks quiet. Colour is by height, which is
- *  level, the way LED meters are built: green, then yellow, red at the
- *  top. Levels rise at once and fall smoothly; peaks hold, then drop with
- *  gravity. With no music everything settles and the tile stops drawing.
- *
- *  The mode is kept in the slot's live field, above its on/off bit, so a
- *  tiles.txt read by an older build still just means "live".
+ *  Spectrum analyzer tile: bars, peaks or curve, cycled by the resize control.
+ *  The samples are the playback channel's own, after the DSP: the mixer hands each
+ *  buffer to a hook that folds it to mono into a ring, set only while the tile is on
+ *  screen. A 2048 point real FFT (21.5 Hz bins at 44.1 kHz, done as a 1024 point
+ *  complex one) is summed into log-spaced bands from 40 Hz to 14 kHz.
+ *  The scale's top tracks the loudest band (down at 1.5 dB a second) and starts over
+ *  with each song. The mode is kept in the slot's live field, above its on/off bit,
+ *  so a tiles.txt read by an older build still just means "live".
  */
 
 #define SP_N      2048
@@ -412,10 +391,9 @@ static float sp_spline(const float *v, int x)
     float r = p1 + 0.5f * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
     return r < 0 ? 0 : r > 1 ? 1 : r;
 }
-/* Curve: per column, the background with its grid, the fill under the
- * line, the peak-hold line, and the line itself, two pixels wide and
- * antialiased. Only a column whose curve moved is redrawn, and only the
- * rows from where its lines were to where they are now. */
+/* Curve: per column, the background and grid, the fill, the peak-hold line and the
+ * line, two pixels wide and antialiased. Only a column whose curve moved is redrawn,
+ * and only the rows from where its lines were to where they are now. */
 static bool sp_draw_curve(bool all)
 {
     float y[SP_COLS + 2], py[SP_COLS + 2];
@@ -757,7 +735,7 @@ static void mt_spectrum_fill(struct mt_slot *s)
     }
 }
 
-/* ------------------------------------------------------------ the app */
+/* the app */
 #define SPA_W 800
 #define SPA_H 480
 
@@ -834,7 +812,8 @@ static void spa_open(void)
     spa.active = true;
     spa.home = lv_screen_active();
     statusbar_show(false);
-    sl_set_rotation(LV_DISPLAY_ROTATION_90);
+    /* on its side the way Cover Flow is set to turn: one choice for both */
+    sl_set_rotation(global_settings.sloppy_cf_vertical == 2 ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90);
     spa.scr = lv_obj_create(NULL);
     lv_obj_remove_style_all(spa.scr);
     lv_obj_set_style_bg_opa(spa.scr, LV_OPA_COVER, 0);

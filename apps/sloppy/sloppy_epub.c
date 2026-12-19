@@ -25,7 +25,7 @@ const char *sl_net_card_root(void);          /* sloppy_net.c */
 unsigned char *sl_art_rgb_load(const unsigned char *bytes, int len, int *w, int *h);   /* sloppy_art.c */
 void sl_art_rgb_free(unsigned char *rgb);
 
-/* ---------------------------------------------------------------- memory, counted */
+/* memory, counted */
 static pthread_mutex_t ep_mem_lock = PTHREAD_MUTEX_INITIALIZER;
 static size_t ep_mem, ep_mem_top;
 struct ep_hd { size_t n; size_t pad; };
@@ -76,7 +76,7 @@ size_t sl_epub_mem_now(void) { pthread_mutex_lock(&ep_mem_lock); size_t n = ep_m
 size_t sl_epub_mem_peak(void) { pthread_mutex_lock(&ep_mem_lock); size_t n = ep_mem_top; pthread_mutex_unlock(&ep_mem_lock); return n; }
 void sl_epub_mem_reset_peak(void) { pthread_mutex_lock(&ep_mem_lock); ep_mem_top = ep_mem; pthread_mutex_unlock(&ep_mem_lock); }
 
-/* ---------------------------------------------------------------- small helpers */
+/* small helpers */
 static volatile bool ep_held;                /* USB mode */
 uint32_t sl_epub_hash(const char *s)
 {
@@ -176,7 +176,7 @@ static void ep_text(char *out, size_t n, const char *s, const char *end)
     if (n) out[o] = '\0';
 }
 
-/* ---------------------------------------------------------------- XML, roughly */
+/* XML, roughly */
 struct xt { const char *name; int nlen; const char *at; int alen; bool close, empty; };
 /* The next tag from *pp: the words before it end at the return; *pp moves past it.
  * Comments, <? ?> and <! > are passed over. NULL at the end. */
@@ -281,7 +281,7 @@ static void x_inner(const char **pp, const char *end, const char *name, char *ou
     *pp = s;
 }
 
-/* ---------------------------------------------------------------- the zip */
+/* the zip */
 static int ep_find(const struct sl_epub *b, const char *name)
 {
     uint32_t h = sl_epub_hash(name);
@@ -412,7 +412,7 @@ static char *ep_member(const struct sl_epub *b, int fd, int k, size_t cap, size_
     return o;
 }
 
-/* ---------------------------------------------------------------- paths inside the book */
+/* paths inside the book */
 static void ep_dir_of(char *out, size_t n, const char *path)
 {
     const char *sl = strrchr(path, '/');
@@ -467,7 +467,7 @@ static void ep_resolve(char *out, size_t n, const char *dir, const char *href, u
     }
 }
 
-/* ---------------------------------------------------------------- the book */
+/* the book */
 struct ep_item { uint32_t id; int ent; uint8_t flags; };
 enum { MI_XHTML = 1, MI_IMAGE = 2, MI_NAV = 4, MI_NCX = 8, MI_COVER = 16 };
 static void ep_toc_add(struct sl_epub *b, size_t *cap, const char *title, const char *dir, const char *href, int depth)
@@ -780,7 +780,7 @@ int sl_epub_toc_at(const struct sl_epub *b, int spine)
     return best;
 }
 
-/* ---------------------------------------------------------------- a chapter, as paragraphs */
+/* a chapter, as paragraphs */
 struct cp {
     struct sl_epub_chap *c;
     size_t cap;
@@ -1100,7 +1100,7 @@ int sl_epub_anchor(const struct sl_epub_chap *c, uint32_t frag)
     return 0;
 }
 
-/* ---------------------------------------------------------------- files we keep */
+/* files we keep */
 static bool ep_write(const char *rb, const void *d, size_t n)
 {
     char real[600], tmp[620];
@@ -1118,7 +1118,7 @@ static void ep_mkdirs(void)
 {
     char real[600];
     if (ep_held) return;   /* USB mode: the card is the computer's */
-    if (ep_real(real, sizeof real, "/.rockbox/sloppy")) mkdir(real, 0777);
+    if (ep_real(real, sizeof real, "/.rockbox/gabagool")) mkdir(real, 0777);
     if (ep_real(real, sizeof real, SL_EPUB_STATE)) mkdir(real, 0777);
 }
 static char *ep_slurp(const char *rb, size_t cap, size_t *outn)
@@ -1137,7 +1137,7 @@ static char *ep_slurp(const char *rb, size_t cap, size_t *outn)
     return b;
 }
 
-/* ---------------------------------------------------------------- where each book was left */
+/* where each book was left */
 #define POS_FILE SL_EPUB_STATE "/reading.txt"
 #define POS_MAX 256
 struct ep_posrec { uint32_t hash; struct sl_epub_pos p; char path[256]; };
@@ -1275,7 +1275,7 @@ void sl_epub_prefs_set(int theme, int size)
     pthread_mutex_unlock(&pos_lock);
 }
 
-/* ---------------------------------------------------------------- the shelf */
+/* the shelf */
 #define SHELF_FILE SL_EPUB_STATE "/shelf.txt"
 static pthread_mutex_t shelf_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct sl_epub_book *shelf;
@@ -1537,7 +1537,7 @@ int sl_epub_shelf(struct sl_epub_book **out)
     return n;
 }
 
-/* ---------------------------------------------------------------- the worker */
+/* the worker */
 static pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t job_thread;
 static bool job_running, job_joinable;

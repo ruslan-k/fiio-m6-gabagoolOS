@@ -1,7 +1,5 @@
-/* Fake libraries for the tests: a song's path kept as the player keeps it
- * (sloppy_lib.c), its folder once in th_dirs, which every fake library
- * shares as sl_lib.dirs, and its file's name, which points into path (so
- * path must outlive the song). GPLv2+. */
+/* Test song paths split as sloppy_lib.c keeps them: folder once in th_dirs (shared as
+ * sl_lib.dirs), file name pointing into path, so path must outlive the song. GPLv2+. */
 #ifndef SLOPPY_TEST_PATHS_H
 #define SLOPPY_TEST_PATHS_H
 #include <stdlib.h>

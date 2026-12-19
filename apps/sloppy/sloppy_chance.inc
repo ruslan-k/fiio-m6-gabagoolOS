@@ -18,17 +18,10 @@ static void chance_page_skin(lv_obj_t *page, uint32_t bg, uint32_t ink)
     }
 }
 
-/* ------------------------------------------------------------ Flip a Coin
- * A clean white table in the spirit of Tiny Decisions, and one thick gold
- * coin. Swipe up (or tap, or press Flip) and it is thrown almost to the
- * status bar, tumbling end over end, then drops, bounces twice and rocks
- * itself flat. Heads is a tabby cat on pink, tails is the dog on gold.
- *
- * The coin is drawn by hand into one small ARGB canvas every frame. It only
- * ever turns about the horizontal axis, so the visible face is its texture
- * squeezed vertically (one row lookup per line) and the reeded rim is the
- * union of the face ellipses between the two faces. Everything is
- * anti-aliased analytically, and the page costs ~50k pixels a frame. */
+/* Flip a Coin, in the spirit of Tiny Decisions: one gold coin, heads a tabby cat on pink, tails the
+ * dog on gold. It only turns about the horizontal axis, so a face is its texture squeezed
+ * vertically and the rim the union of the face ellipses between; one ARGB canvas, ~50k pixels a
+ * frame. */
 
 #define COIN_TEX 224                          /* face texture and diameter */
 #define COIN_R (COIN_TEX / 2)
@@ -85,7 +78,7 @@ static uint8_t coin_bit_w[COIN_BITS], coin_bit_h[COIN_BITS];
 
 /* The tally and the last flips outlive the page and a reboot: "SLC1 flips
  * heads HTTH..." with the newest flip last. */
-#define COIN_FILE ROCKBOX_DIR "/sloppy/coin.txt"
+#define COIN_FILE ROCKBOX_DIR "/gabagool/coin.txt"
 static char coin_hist[COIN_HISTORY + 1];
 static bool coin_loaded;
 static void coin_load(void)
@@ -114,7 +107,7 @@ static void coin_save(void)
     char b[64];
     int len = snprintf(b, sizeof b, "SLC1 %lu %lu %s\n", (unsigned long)coin_flips,
                        (unsigned long)coin_head_count, coin_hist);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(COIN_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, len) == len;
@@ -131,7 +124,7 @@ static uint32_t coin_rand(void)
     return coin_seed >> 8;
 }
 
-/* ---- the art: signed distance shapes, painted once per page ---------- */
+/* the art: signed distance shapes, painted once per page */
 static float cf_len(float x, float y) { return sqrtf(x * x + y * y); }
 static float cf_circle(float x, float y, float cx, float cy, float r)
 {
@@ -365,10 +358,8 @@ static void coin_paint_row(lv_color32_t *out, bool heads, int j)
     }
 }
 
-/* Both faces took 1.4 s to paint on the R1 (float shading of 100k
- * pixels), all at once on the first open: the watchdog caught it. They
- * are painted a few rows at a time while the player sits idle, so the
- * page opens at once; whatever is left is finished on open, as before. */
+/* Both faces take 1.4 s to paint (float shading of 100k pixels), enough to trip the watchdog in one
+ * go: they are painted a few rows at a time while idle, and whatever is left is finished on open. */
 static int coin_rows;                    /* of 2 * COIN_TEX painted */
 static bool coin_paint(int ms)           /* 0: all that is left */
 {
@@ -383,10 +374,8 @@ static bool coin_paint(int ms)           /* 0: all that is left */
     coin_art_ready = coin_rows == 2 * COIN_TEX;
     return coin_art_ready;
 }
-/* The faces (392 KB) are given back when the coin closes or memory runs
- * low, and painted again in idle moments only while memory is plentiful:
- * kept for good, they were part of what left the R1 short (Nov). Short
- * of memory, an open paints them, as before the warm-up. */
+/* The faces (392 KB) are given back on close or low memory, and painted again in idle moments only
+ * while memory is plentiful. Short of memory, an open paints them. */
 #define COIN_WARM_MIN_KB (12 * 1024)
 static void coin_faces_release(void)
 {
@@ -395,11 +384,10 @@ static void coin_faces_release(void)
     coin_rows = 0;
     coin_art_ready = false;
 }
-/* Painted once, the faces are also kept on the card (as Chess keeps its
- * pieces: the build's name and a sum of the bytes head the file): opened
- * before the warm-up is through, which is every time it was closed a
- * moment ago, the coin reads them back and does not paint for 1.4 s. */
-#define COIN_ART_FILE ROCKBOX_DIR "/sloppy/coin-art.bin"
+/* Painted once, the faces are kept on the card too (as Chess's pieces: the build's name and a byte
+ * sum head the file), so an open before the idle paint is through reads them back instead of
+ * painting for 1.4 s. */
+#define COIN_ART_FILE ROCKBOX_DIR "/gabagool/coin-art.bin"
 extern const char rbversion[];
 struct coin_art_head { char magic[8]; char build[40]; uint32_t sum; };
 static void coin_art_head_now(struct coin_art_head *h)
@@ -429,7 +417,7 @@ static void coin_art_save(void)
 {
     struct coin_art_head h;
     coin_art_head_now(&h);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(COIN_ART_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, &h, sizeof h) == (ssize_t)sizeof h && write(fd, coin_tex, sizeof coin_tex) == (ssize_t)sizeof coin_tex;
@@ -479,7 +467,7 @@ static void coin_warm(lv_timer_t *t)
     }
 }
 
-/* ---- one frame of the coin ------------------------------------------- */
+/* one frame of the coin */
 static void coin_render(void)
 {
     float c = cosf(coin_theta), s = sinf(coin_theta), ac = fabsf(c);
@@ -572,7 +560,7 @@ static void coin_render(void)
     lv_obj_set_style_image_opa(coin_shadow, (lv_opa_t)(255 - 190 * up), 0);
 }
 
-/* ---- the page around it ---------------------------------------------- */
+/* the page around it */
 static void coin_set_tally(void)
 {
     char b[80];
@@ -839,7 +827,7 @@ static void coin_tick(lv_timer_t *timer)
     coin_arm(busy ? 16 : 250);
 }
 
-/* ---- touch: drag the coin up and let go to throw it ------------------ */
+/* touch: drag the coin up and let go to throw it */
 static void coin_touch_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -1121,15 +1109,9 @@ static uint32_t magic_tone_color(int choice)
     return 0xcbb8ff;
 }
 
-/* The sky behind the ball: the scene's own background, the purple glow and
- * the three pulsing halos, painted by hand into one opaque RGB565 canvas,
- * the way Freaky Spoon draws its scene. As LVGL objects the halos alone were
- * ~30 ms of a ~70 ms shake frame on the R1 (a round border is masked and
- * blended row by row across its whole box, and the halos change size every
- * frame), and the glow was blended over all 420x420 of its picture. Here a
- * frame restores only the ring the glow and halos can reach from a still
- * copy of the background and paints them back in, with LVGL's own blend
- * formulas; LVGL then just copies the canvas. */
+/* The sky behind the ball (background, glow, three halos) is painted by hand into one opaque RGB565
+ * canvas: as LVGL objects the halos alone were ~30 ms of a ~70 ms frame. A frame restores only the
+ * ring they reach from a still copy and repaints it with LVGL's blend formulas. */
 #define MAGIC_GLOW 420
 #define MAGIC_SKY_W 412
 #define MAGIC_SKY_H 416
@@ -1275,10 +1257,8 @@ static void magic_sky_paint(void)
     lv_obj_invalidate(magic_sky);
 }
 
-/* The ball's body (its gradient, rim and shine) as one picture, made by
- * LVGL itself: drawn live it was two full-size circles of row-by-row masks,
- * ~25 ms of every frame the halos and glow redraw around it. The window and
- * the answer stay live objects on top: their colour and text change. */
+/* The ball's body (gradient, rim, shine) as one picture made by LVGL: drawn live it cost ~25 ms a
+ * frame. The window and the answer stay live objects on top: their colour and text change. */
 static void magic_ball_flatten(lv_obj_t *shine)
 {
     lv_obj_update_layout(magic_ball);
@@ -1440,14 +1420,9 @@ static void magic_tick(lv_timer_t *timer)
         lv_obj_set_style_transform_scale(magic_answer, 228 + fade * 28 / 255, 0);
     }
 }
-/* While it shakes, the ball does not change inside ("?" in the thinking
- * colours, on every question), and the tilt only depends on the sway, a
- * whole number from -5 to 5. So each tilt is turned once by LVGL and kept
- * as a picture (RGB565 plus alpha, ~330 KB, 3.4 MB for all ten while the
- * page is open); a frame of the shake is then a copy, not a layer render and
- * a bilinear transform (~17 ms a frame on the R1). They are made in idle time
- * after the page opens, or on first use. A wider sway (the first few ms) is
- * still turned live. */
+/* While it shakes the ball's inside is fixed and the tilt is a whole number from -5 to 5, so each
+ * tilt is turned once and kept (~330 KB, 3.4 MB for all ten while open): a frame is a copy, not a
+ * ~17 ms render. Made in idle time after open or on first use; a wider sway is turned live. */
 #define MAGIC_TILT 5
 static lv_draw_buf_t *magic_tilt[2 * MAGIC_TILT + 1];
 static bool magic_tilt_short;            /* the budget said no: no more asking until the page opens again */
@@ -1605,10 +1580,8 @@ static void magic_page(void)
     lv_obj_set_style_bg_opa(scene, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(scene, 1, 0);
     lv_obj_set_style_border_color(scene, lv_color_hex(0x453969), 0);
-    /* the sky, its still copy and the glow are ~0.9 MB, and making the copy
-     * borrows 0.7 MB more: with Bluetooth playing a test R1 had 2.5 MB, and
-     * the 8 Ball froze it for good (2026-11-08). Without room, the scene's
-     * own gradient. */
+    /* the sky, its still copy and the glow are ~0.9 MB, and making the copy borrows 0.7 MB more:
+     * with 2.5 MB free it froze the player. Without room, the scene's own gradient. */
     if (sl_mem_room(1600, "the 8-ball's sky"))
     {
         magic_sky_px = malloc((size_t)MAGIC_SKY_W * MAGIC_SKY_H * 2);

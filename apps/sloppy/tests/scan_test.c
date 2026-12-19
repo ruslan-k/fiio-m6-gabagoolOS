@@ -1,14 +1,6 @@
-/* The library scan, end to end, on the Mac: Rockbox's own tag database
- * (apps/tagcache.c, built as the database tool builds it) scans a card the
- * generator filled (gen_library.py), then GabagoolOS's loader
- * (sloppy_lib.c) reads that database as it does on the player. Every
- * audio file on the card must come out as a song, none twice. Then the
- * card changes (songs added, songs deleted, a song retagged) and an
- * update, not a rebuild, must find exactly that. A database of the old
- * format (another magic) is not read, and the rebuild the player then
- * makes reads the card again. run-scan-test.sh builds and runs it; it
- * prints the times and the memory the loader holds.
- *
+/* The library scan end to end: apps/tagcache.c scans a gen_library.py card and
+ * sloppy_lib.c loads it; every file must be one song, and an update must find
+ * exactly what changed. Built by run-scan-test.sh.
  *   scan-test <card dir> [--update|--same|--old-db]   (run from inside the card dir) */
 #include <stdbool.h>
 #include <stdio.h>

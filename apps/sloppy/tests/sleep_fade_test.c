@@ -1,19 +1,9 @@
-/* The sleep timer's fade on the Mac, at the PCM level: the real
- * firmware/pcm_mixer.c (its gliding amplitude and its C mixing loop) plays a
- * steady full-scale-ish signal on the playback channel while a 100 Hz tick
- * steps apps/sleep_fade.h's curve into the channel's amplitude, exactly as
- * pcmbuf_sleep_tick does (pcmbuf_update_volume multiplies it in at full
- * precision). Every output sample is kept, and the test checks:
- *   - the level only ever goes down, and ends at exactly 0;
- *   - no sample-to-sample step is larger than 1/250 of the signal
- *     (-48 dB; a click needs a step near the signal itself). The mixer
- *     takes a new amplitude once a mix frame (1024 frames, 23 ms, so the
- *     two or three ticks between frames land as one step);
- *   - every step is several times smaller than the pause fade's;
- *   - the curve: about -18 dB halfway, -60 dB 3 s before the end.
- * For comparison it measures what the timer did before: a radio stream cut
- * by mixer_channel_stop, and music paused by the 1/3 s fade_on_stop fade.
- * Run by run-sleep-fade-test.sh [envelope.csv]. */
+/* The sleep timer's fade at the PCM level: the real firmware/pcm_mixer.c plays a steady signal
+ * while a 100 Hz tick steps apps/sleep_fade.h's curve into the channel's amplitude, as
+ * pcmbuf_sleep_tick does. Checks: the level only falls and ends at 0; no step exceeds 1/250 of the
+ * signal (-48 dB; the mixer takes a new amplitude once per 1024-frame mix); each step is far
+ * smaller than the pause fade's; about -18 dB halfway, -60 dB 3 s before the end. Run by
+ * run-sleep-fade-test.sh [envelope.csv]. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,11 +1,6 @@
 /* GabagoolOS scrobbling: when a play counts, and the text it becomes.
- * No LVGL, no Rockbox, no I/O. GPLv2+.
- *
- * Listening history (sloppy_history_state.h) counts a play after 30 s.
- * Last.fm and ListenBrainz want more: a song of 30 s or longer, heard for
- * half its length or for four minutes. A play that passes becomes a
- * listen: a line in the ListenBrainz queue, a line in the Audioscrobbler
- * log, and JSON on its way to api.listenbrainz.org. */
+ * No LVGL, no Rockbox, no I/O. GPLv2+. Last.fm and ListenBrainz count a song
+ * of 30 s or longer heard for half its length or four minutes. */
 #ifndef SLOPPY_SCROBBLE_STATE_H
 #define SLOPPY_SCROBBLE_STATE_H
 #include <stdbool.h>
@@ -126,7 +121,7 @@ static inline int sl_scrob_log_line(char *b, size_t n, const struct sl_listen *l
     return len > 0 && (size_t)len < n ? len : 0;
 }
 
-/* ------------------------------------------------------------ JSON */
+/* JSON */
 struct sl_jbuf { char *b; size_t n, len; bool full; };
 
 static inline void sl_jput(struct sl_jbuf *j, const char *s)

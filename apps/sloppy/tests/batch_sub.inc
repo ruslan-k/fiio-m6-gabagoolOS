@@ -1,13 +1,6 @@
-/* F5 (#52, #120, #151): a music server, Subsonic / OpenSubsonic / Navidrome,
- * with the offline cache (sloppy_subjob.inc, sloppy_subsonic.inc). Included
- * from ui_test.c after batch_h.inc, whose helpers it uses.
- *   sb_tests()               in the suite
- *   SLOPPY_SUB_TESTS=1       the tests alone
- *   audit screens subsonic-*, shot with
- *   SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=subsonic ./ui-test
- * A Subsonic server of our own answers on 127.0.0.1, on a thread here, over
- * a real socket: the simulator's network (sl_net_http_fake, sl_net_dl_fake)
- * is a little HTTP client that goes to it, Range headers and all. */
+/* A music server (Subsonic / OpenSubsonic / Navidrome) with the offline cache; included from
+ * ui_test.c after batch_h.inc (uses its helpers). A Subsonic server of our own answers on
+ * 127.0.0.1 over a real socket, reached by the simulator's HTTP client (Range headers and all). */
 #include <errno.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -622,7 +615,7 @@ static void sb_tests(void)
         char p[600];
         snprintf(p, sizeof p, H_ROOT "%s", SL_SUB_STATE "/servers.tsv");
         assert(!stat(p, &st) && (st.st_mode & 077) == 0);
-        assert(!h_has(SL_SUB_STATE "/servers.tsv", "s3cret") && !h_has("/.rockbox/sloppy/sloppy.log", "s3cret"));
+        assert(!h_has(SL_SUB_STATE "/servers.tsv", "s3cret") && !h_has("/.rockbox/gabagool/sloppy.log", "s3cret"));
         assert(sbv.nsalt >= salts0 + 1 && !sbv.plain_pw_seen);
         for (int i = salts0; i < sbv.nsalt; i++) for (int k = 0; k < i; k++) assert(strcmp(sbv.salts[i], sbv.salts[k]));
         /* read again from the card, the same */
@@ -721,9 +714,8 @@ static void sb_tests(void)
         struct playlist_track_info inf;
         assert(playlist_get_track_info(NULL, 0, &inf) >= 0 && !strcmp(inf.filename, rb));
     }
-    /* idle alone is not enough: between two songs the worker rests until
-     * the next tick asks for the next one. Then hold on: none further may
-     * come (the whole album once did, after the few ahead were in) */
+    /* idle alone is not enough: between two songs the worker rests until the next
+     * tick asks for the next one. Then hold on: none further may come */
     sb_wait(sb_ahead_done, 8000);
     sb_wait(sb_never, 1500);
     /* read ahead: the one playing and three more, no further */

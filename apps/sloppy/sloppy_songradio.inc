@@ -1,30 +1,8 @@
-/*
- *  Radio from this song: the song, then an endless run of songs from the
- *  card picked around it. No audio analysis and nothing from the internet:
- *  only tags and the listening log, so it is as good as both are.
- *
- *  What counts as "around" a song, per album:
- *   - the same artist (album artist; Various Artists and blanks never match)
- *   - artists heard in the same sittings as this one (sloppy_history.inc's
- *     log: plays within an hour of a play of this artist), more the more often
- *   - a year within two of the song's
- *  A library too small or too untagged for that to give a few dozen songs
- *  is topped up with everything else, lightly, so radio still plays.
- *
- *  Picks never repeat a song in one radio session (until every song in the
- *  pool has played), the same artist does not play twice running, and the
- *  seed's own artist gets at most one pick in three. The pool is worked out
- *  once, when radio starts; while it plays, a pick is a walk over the
- *  album weights, nothing more.
- *
- *  The queue: radio starts like playing any song (sloppy_queue.h carries
- *  the songs you queued over, and they play first, straight after the
- *  seed). Up next shows what radio picked under its own heading, with
- *  Stop radio: that stops new picks; the ones already listed stay. Playing
- *  anything else ends radio too.
- */
+/*  Radio from this song: only tags and the listening log, no analysis or
+ *  internet. The pool is worked out once when radio starts; a pick is then a
+ *  walk over album weights, never repeating a song or the same artist running. */
 
-#define SR_TOP_FILE ROCKBOX_DIR "/sloppy/spotify/top-artists.txt"
+#define SR_TOP_FILE ROCKBOX_DIR "/gabagool/spotify/top-artists.txt"
 #define SR_TOP_MAX 50
 #define SR_START 10                     /* the seed and the first picks */
 #define SR_MORE 5                       /* added when two are left */
@@ -69,7 +47,7 @@ static void sr_free(void)
 /* Radio outlives a power-off: the seed's path is kept here while it runs,
  * and the first playback after start-up carries on from it (sr_resume).
  * Not radio.txt: that is internet radio's saved stations */
-#define SR_SAVE ROCKBOX_DIR "/sloppy/songradio.txt"
+#define SR_SAVE ROCKBOX_DIR "/gabagool/songradio.txt"
 static bool sr_resume_checked;
 
 static void sr_stop(void)

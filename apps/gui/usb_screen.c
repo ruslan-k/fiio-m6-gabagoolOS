@@ -49,6 +49,10 @@
 #include "bitmaps/usbclassic.h"
 /* the photo, or (Customization) Rockbox's plug in the middle */
 #define USB_CLASSIC (global_settings.sloppy_usb_classic)
+/* Your own USB picture (sloppy.c, the USBlogo folder): read off the card
+ * before the computer takes it, drawn in the middle of the screen on black */
+extern const void *sl_usb_picture;
+extern int sl_usb_picture_w, sl_usb_picture_h;
 #endif
 
 #ifdef HAVE_REMOTE_LCD
@@ -304,6 +308,18 @@ static void usb_screens_draw(struct usb_screen_vps_t *usb_screen_vps_ar)
         screen->backlight_on();
 #endif
 
+#ifdef HIBY_R1
+        if (i == SCREEN_MAIN && sl_usb_picture)
+        {
+            screen->set_viewport(NULL);
+            screen->clear_display();
+            screen->bitmap(sl_usb_picture, (LCD_WIDTH - sl_usb_picture_w) / 2, (LCD_HEIGHT - sl_usb_picture_h) / 2,
+                           sl_usb_picture_w, sl_usb_picture_h);
+            screen->update();
+            screen->set_viewport(last_vp);
+            continue;
+        }
+#endif
         screen->set_viewport(logo);
 #ifdef HIBY_R1
         /* The full-screen photo: when a status bar takes the top of the

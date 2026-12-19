@@ -23,8 +23,9 @@ check()
 {
     vol=$1 lim=$2 want=$3 label=$4
     root=$(mktemp -d "${TMPDIR:-/tmp}/m6-savedvol.XXXXXX")
-    mkdir -p "$root/.gabagoolos-m6" "$root/.rockbox/sloppy"
-    printf '%s\n' "$TOK" > "$root/.rockbox/sloppy/remote-phones"
+    mkdir -p "$root/.gabagoolos-m6/gabagool" "$root/.rockbox/gabagool"
+    printf '%s\n' "$TOK" > "$root/.gabagoolos-m6/gabagool/remote-phones"
+    printf '%s\n' "$TOK" > "$root/.rockbox/gabagool/remote-phones"
     printf 'volume: %s\nvolume limit: %s\n' "$vol" "$lim" \
         > "$root/.gabagoolos-m6/config.cfg"
 

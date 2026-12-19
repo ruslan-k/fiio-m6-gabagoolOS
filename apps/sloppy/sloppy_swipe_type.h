@@ -1,21 +1,9 @@
-/* Swipe typing: a finger's path across the keys, read as a word. No LVGL
- * or Rockbox: tests/swipetype_test.c runs it on the desk. GPLv2+.
- *
- * The way glide keyboards do it (Kristensson and Zhai's SHARK2): every word
- * in the vocabulary has an ideal path, the line through the centres of its
- * letters' keys. The finger's path and each candidate's ideal path are both
- * resampled to the same number of evenly spaced points. A word scores on
- * four things: how far its path lies from the finger's, point by point
- * (shape and place); how close the finger came to each of its keys (a word
- * whose letters the finger never went near is out, whatever its shape); how
- * long its path is beside the finger's; and how common it is. Two cheap
- * checks first throw out almost every word: it has to start near where the
- * finger went down and end near where it lifted.
- *
- * Letters are Unicode code points, so Hebrew, Arabic and Cyrillic glide as
- * English does. A letter with no key of its own is typed on its plain
- * letter's key (é on e, ё on е, أ on ا), so "café" glides as c-a-f-e and
- * comes out with its accent. */
+/* Swipe typing: a finger's path across the keys, read as a word. No LVGL or Rockbox:
+ * tests/swipetype_test.c runs it on the desk. GPLv2+. Kristensson and Zhai's SHARK2: each word's
+ * ideal path through its keys and the finger's path are resampled to the same points; a word scores
+ * on distance point by point, how near the finger came to each key (never near one: out), path
+ * length and frequency, after cheap start and end checks. Letters are code points; an accented
+ * letter is typed on its plain letter's key (é on e, ё on е, أ on ا). */
 #ifndef SLOPPY_SWIPE_TYPE_H
 #define SLOPPY_SWIPE_TYPE_H
 #include <math.h>

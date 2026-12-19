@@ -1,32 +1,23 @@
-/* GabagoolOS and a music server: Subsonic, OpenSubsonic, Navidrome and the
- * rest that speak the Subsonic API, and Jellyfin and Emby (their own API,
- * found when the Subsonic one is not there). Plain POSIX, like sloppy_podcast.h
- * (whose unit, sloppy_libjob.c, compiles it: sloppy_subjob.inc). The
- * interface asks and never waits: every request, download and picture is
- * the worker's, one thread of its own, a request at a time with timeouts.
- *
- * Rockbox plays files, so a server's song plays from the card: Play
- * downloads the first (as the server sends it, or made smaller: MP3 320 or
- * Opus 128), starts it and fetches the next few while it plays. What comes
- * down stays as a cache with a size limit; the least recently played go
- * first, except albums and playlists kept offline.
- *
- * On the card (paths as Rockbox names them, under sl_net_card_root()):
+/* GabagoolOS and a music server: the Subsonic API, or Jellyfin and Emby's own when
+ * that is not there. Plain POSIX, compiled in sloppy_libjob.c (sloppy_subjob.inc).
+ * Every request is the worker's, on its own thread with timeouts. Rockbox plays files,
+ * so a song is downloaded to a size-limited cache (least recently played go first,
+ * except what is kept offline). On the card (as Rockbox names it, under sl_net_card_root()):
  *   /Subsonic/<artist>/<album>/<nn title>.<ext>     the songs, tags as the server sent them, cover.jpg beside
- *   /.rockbox/sloppy/subsonic/servers.tsv           the servers; their passwords, or Jellyfin's and Emby's keys (0600, never logged or shown)
- *   /.rockbox/sloppy/subsonic/prefs.txt             quality and the cache's size
- *   /.rockbox/sloppy/subsonic/cache.tsv             every song on the card: which server's, when played, kept or not
- *   /.rockbox/sloppy/subsonic/pins.tsv              the albums and playlists kept offline
- *   /.rockbox/sloppy/subsonic/queue.tsv             kept songs still to come
- *   /.rockbox/sloppy/subsonic/scrobbles.tsv         plays not yet told to the server
- *   /.rockbox/sloppy/subsonic/art/<key>-<px>.bin    covers, LVGL RGB565 squares */
+ *   /.rockbox/gabagool/subsonic/servers.tsv           the servers; their passwords, or Jellyfin's and Emby's keys (0600, never logged or shown)
+ *   /.rockbox/gabagool/subsonic/prefs.txt             quality and the cache's size
+ *   /.rockbox/gabagool/subsonic/cache.tsv             every song on the card: which server's, when played, kept or not
+ *   /.rockbox/gabagool/subsonic/pins.tsv              the albums and playlists kept offline
+ *   /.rockbox/gabagool/subsonic/queue.tsv             kept songs still to come
+ *   /.rockbox/gabagool/subsonic/scrobbles.tsv         plays not yet told to the server
+ *   /.rockbox/gabagool/subsonic/art/<key>-<px>.bin    covers, LVGL RGB565 squares */
 #ifndef SLOPPY_SUBSONIC_H
 #define SLOPPY_SUBSONIC_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define SL_SUB_STATE     "/.rockbox/sloppy/subsonic"
+#define SL_SUB_STATE     "/.rockbox/gabagool/subsonic"
 #define SL_SUB_SERVERS   4
 #define SL_SUB_LIST_MAX  1500             /* items in one answer (a playlist of more stops there) */
 #define SL_SUB_PAGE_N    40               /* albums a page */

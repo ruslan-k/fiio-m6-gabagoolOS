@@ -1,17 +1,6 @@
-/* Falling snow on Home, in December with Happy Holiday mode on (Customization;
- * one switch with Santa's visits, sloppy_santa.inc): soft flakes drift down in front of the home screen,
- * and snow lies along the top of each tile. A layer over the home page
- * draws both; it takes no touches. Each flake redraws only its own small
- * patch, a few a tick, so a frame is never a whole screen (LVGL keeps 32
- * patches and redraws everything past that). Nothing runs while the
- * screen is dark or locked, another page or a panel is up, or the battery
- * is at 15% or less. Integer steps only; the art is in sloppy_snow_art.h.
- * On the R1 every patch costs about 1.5 ms (the wallpaper and a see-through
- * card under it), and 20 ticks a second of 14 patches took 46% of the
- * processor against 3% for a still page (4 Dec, the owner's player). So:
- * ten ticks a second, and it snows for half a minute after the home screen
- * appears or is touched, then the last flakes fall out and nothing moves
- * (the snow on the tiles stays) until the next touch. */
+/* Snow on Home in December (Happy Holiday mode). Each flake redraws only its own
+ * patch (LVGL keeps 32, then redraws everything); a patch costs about 1.5 ms on the
+ * R1, so ten ticks a second, and only for half a minute after Home is shown or touched. */
 #include "sloppy_snow_art.h"
 
 #define SNOW_N       18
@@ -31,6 +20,22 @@ static uint32_t snow_laid;               /* when the layer was made: the tiles' 
 static int snow_wind, snow_wind_to, snow_wind_left;
 static unsigned snow_ticks;
 static int snow_falling;                 /* flakes on their way down */
+/* The tiles' places, kept: walking the home page for every patch made Home lag.
+ * Found again once a second, and when the page scrolls. */
+#define SNOW_TILES_MAX 48
+static lv_area_t snow_tile_at[SNOW_TILES_MAX];
+static int snow_n_tiles;
+static bool snow_tiles_stale = true;
+/* Flakes and tiles are kept in home-page places, not screen ones: the page slides
+ * aside under every page opened over it, and the snow must stay put on the tiles. */
+static void snow_org(int *ox, int *oy)
+{
+    lv_area_t o;
+    lv_obj_get_coords(snow_obj, &o);
+    *ox = o.x1;
+    *oy = o.y1 - SB_H;
+}
+static void snow_shift(lv_area_t *a, int dx, int dy) { a->x1 += dx; a->x2 += dx; a->y1 += dy; a->y2 += dy; }
 
 static unsigned snow_rand(void) { snow_rand_state = snow_rand_state * 1664525u + 1013904223u; return snow_rand_state >> 8; }
 static uint32_t snow_ink(void) { return sl_theme() == 1 ? 0xa3b6c5 : 0xe8f1f7; }   /* a pale cool blue on the light theme, where white would vanish (a darker grey-blue lay on the cards like dust) */
@@ -70,10 +75,8 @@ static bool snow_is_tile(lv_obj_t *o)
     int w = lv_obj_get_width(o), h = lv_obj_get_height(o);
     if (w < 56 || w >= W - 8 || h < 40 || !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE)) return false;
     if (lv_obj_get_style_bg_opa(o, 0) >= 20) return true;
-    /* a row of a bordered panel (the home's Apps & games): it has no colour
-     * of its own until a finger is on it, and its snow came and went with
-     * the press (the owner: "it shows snow for a second when my finger is
-     * on the app ... probably should always show"). Always, then. */
+    /* a row of a bordered panel (Apps & games) has no colour until pressed:
+     * snow it always, or the snow comes and goes with the press */
     lv_obj_t *panel = lv_obj_get_parent(o);
     return panel && lv_obj_get_width(panel) < W - 8 && lv_obj_get_style_border_width(panel, 0) > 0;
 }
@@ -83,7 +86,15 @@ static void snow_tiles(lv_obj_t *o, int depth, void (*each)(const lv_area_t *, v
     {
         lv_obj_t *c = lv_obj_get_child(o, i);
         if (c == snow_obj || lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) continue;
-        if (snow_is_tile(c)) { lv_area_t a; lv_obj_get_coords(c, &a); each(&a, ud); }
+        if (snow_is_tile(c))
+        {
+            lv_area_t a;
+            int ox = 0, oy = 0;
+            lv_obj_get_coords(c, &a);
+            if (snow_obj) snow_org(&ox, &oy);
+            snow_shift(&a, -ox, -oy);                           /* on the page */
+            each(&a, ud);
+        }
         else if (depth < 4) snow_tiles(c, depth + 1, each, ud);
     }
 }
@@ -157,30 +168,51 @@ static void snow_image(lv_layer_t *layer, const lv_image_dsc_t *src, int x, int 
     lv_area_t at = { x, y, x + src->header.w - 1, y + src->header.h - 1 };
     lv_draw_image(layer, &d, &at);
 }
-static void snow_tile_draw(const lv_area_t *a, void *ud)
+static void snow_tile_draw(const lv_area_t *on_page, void *ud)
 {
     lv_layer_t *layer = ud;
-    int i = snow_cap_get(lv_area_get_width(a), snow_cap_kind(a));
-    if (i < 0 || a->y1 - SNOW_CAP_UP > layer->_clip_area.y2 || a->y1 + SNOW_CAP_H < layer->_clip_area.y1) return;
-    /* it settles in over half a second once the home screen is back */
-    uint32_t age = lv_tick_get() - snow_laid;
-    snow_image(layer, &snow_cap[i].dsc, a->x1, a->y1 - SNOW_CAP_UP, age >= 900 ? LV_OPA_COVER : age <= 400 ? LV_OPA_TRANSP : (lv_opa_t)((age - 400) * 255 / 500));
+    lv_area_t at = *on_page;
+    int ox, oy;
+    snow_org(&ox, &oy);
+    snow_shift(&at, ox, oy);
+    const lv_area_t *a = &at;
+    if (a->y1 - SNOW_CAP_UP > layer->_clip_area.y2 || a->y1 + SNOW_CAP_H < layer->_clip_area.y1 ||
+        a->x1 > layer->_clip_area.x2 || a->x2 < layer->_clip_area.x1) return;
+    int i = snow_cap_get(lv_area_get_width(a), snow_cap_kind(on_page));
+    if (i < 0) return;
+    /* there at once, as the tiles are, not settling in each time Home comes back */
+    snow_image(layer, &snow_cap[i].dsc, a->x1, a->y1 - SNOW_CAP_UP, LV_OPA_COVER);
+}
+static void snow_tile_keep(const lv_area_t *a, void *ud)
+{
+    (void)ud;
+    if (snow_n_tiles < SNOW_TILES_MAX) snow_tile_at[snow_n_tiles++] = *a;
+}
+static void snow_tiles_find(void)
+{
+    snow_n_tiles = 0;
+    if (npages > 0) snow_tiles(pages[0], 0, snow_tile_keep, NULL);
+    snow_tiles_stale = false;
 }
 static void snow_draw(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
-    if (npages > 0) snow_tiles(pages[0], 0, snow_tile_draw, layer);
+    int ox, oy;
+    snow_org(&ox, &oy);
+    if (snow_tiles_stale) snow_tiles_find();
+    for (int i = 0; i < snow_n_tiles; i++) snow_tile_draw(&snow_tile_at[i], layer);
     for (int i = 0; i < SNOW_N; i++)
     {
         lv_area_t a;
         if (!snow_f[i].opa) continue;                        /* fallen out, the spell over */
         snow_flake_area(&snow_f[i], &a);
+        snow_shift(&a, ox, oy);
         if (a.y1 > layer->_clip_area.y2 || a.y2 < layer->_clip_area.y1 || a.x1 > layer->_clip_area.x2 || a.x2 < layer->_clip_area.x1) continue;
         snow_image(layer, &snow_dsc[snow_f[i].shape], a.x1, a.y1, snow_f[i].opa);
     }
 }
 static void snow_gone(lv_event_t *e) { (void)e; snow_obj = NULL; }
-static void snow_scrolled(lv_event_t *e) { (void)e; if (snow_obj) lv_obj_invalidate(snow_obj); }
+static void snow_scrolled(lv_event_t *e) { (void)e; snow_tiles_stale = true; if (snow_obj) lv_obj_invalidate(snow_obj); }
 /* the layer, on the home page of the day (a theme or layout change makes a new one) */
 static void snow_shapes(void)
 {
@@ -215,22 +247,28 @@ static void snow_attach(void)
         lv_obj_t *c = lv_obj_get_child(pages[0], i);
         if (c != snow_obj && lv_obj_has_flag(c, LV_OBJ_FLAG_SCROLLABLE)) lv_obj_add_event_cb(c, snow_scrolled, LV_EVENT_SCROLL, NULL);
     }
-    for (int i = 0; i < SNOW_N; i++) snow_flake_new(&snow_f[i], 1);
-    snow_falling = SNOW_N;
-    snow_since = snow_laid = lv_tick_get();
+    /* a home page made again (a theme, a layout) keeps the flakes where they were */
+    if (!snow_laid)
+    {
+        for (int i = 0; i < SNOW_N; i++) snow_flake_new(&snow_f[i], 1);
+        snow_falling = SNOW_N;
+    }
+    snow_since = snow_laid = lv_tick_get() | 1;
     snow_tiles_sum = 0;
+    snow_tiles_stale = true;
 }
 static void snow_detach(void)
 {
     if (snow_obj) lv_obj_delete(snow_obj);
     snow_obj = NULL;
+    snow_laid = 0;
     snow_caps_free();
 }
 /* home in front, lit, nothing over it, and battery to spare */
 static bool snow_may_fall(void)
 {
     return npages == 1 && !lv_obj_has_flag(pages[0], LV_OBJ_FLAG_HIDDEN) && !wallpaper_screen_dark &&
-           !sl_power_hides_ui() && !overlay_visible() && !qp_is_visible() && !cf_is_open() && battery_level() > 15;
+           !sl_power_hides_ui() && !overlay_visible() && !qp_is_visible() && !cf_is_open() && battery_level() > 15 && !sl_lowbat();
 }
 static void snow_tick(lv_timer_t *t)
 {
@@ -254,13 +292,16 @@ static void snow_tick(lv_timer_t *t)
     snow_attach();
     if (!snow_obj) return;
     if (lv_obj_get_index(snow_obj) != (int32_t)lv_obj_get_child_count(pages[0]) - 1) lv_obj_move_foreground(snow_obj);
-    if (!was) { was = true; snow_since = lv_tick_get(); lv_obj_invalidate(snow_obj); }
+    if (!was) { was = true; snow_since = lv_tick_get(); }   /* the page coming back redraws it all anyway */
     if (lv_obj_has_flag(snow_obj, LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(snow_obj, LV_OBJ_FLAG_HIDDEN);
     snow_ticks++;
-    /* the tiles: moved, added or gone, their snow goes with them; and while it settles in */
-    uint32_t sum = 1;
-    snow_tiles(pages[0], 0, snow_tile_sum, &sum);
-    if (sum != snow_tiles_sum || lv_tick_get() - snow_laid < 1000) { snow_tiles_sum = sum; lv_obj_invalidate(snow_obj); }
+    /* the tiles: moved, added or gone, their snow goes with them (looked at once a second) */
+    if (snow_ticks % (1000 / SNOW_TICK_MS) == 0 || snow_tiles_stale)
+    {
+        uint32_t sum = 1;
+        snow_tiles(pages[0], 0, snow_tile_sum, &sum);
+        if (sum != snow_tiles_sum) { snow_tiles_sum = sum; snow_tiles_stale = true; lv_obj_invalidate(snow_obj); }
+    }
     /* a slow wind that changes its mind every 20 to 30 s */
     if (--snow_wind_left <= 0)
     {
@@ -274,6 +315,8 @@ static void snow_tick(lv_timer_t *t)
     uint32_t ms = sl_ms();
     bool spell = lv_tick_get() - snow_since < SNOW_SPELL_MS || ms - last_touch_ms < SNOW_SPELL_MS;
     if (!spell && !snow_falling) { lv_timer_set_period(t, 400); return; }
+    int ox, oy;
+    snow_org(&ox, &oy);
     for (int i = 0; i < SNOW_N; i++)
     {
         struct snow_flake *f = &snow_f[i];
@@ -287,6 +330,7 @@ static void snow_tick(lv_timer_t *t)
         int ticks = f->shape < 2 ? 2 : 1;
         lv_area_t before, after;
         snow_flake_area(f, &before);
+        snow_shift(&before, ox, oy);
         f->y += f->vy * SNOW_TICK_MS * ticks / 1000;
         f->x += (snow_wind * (2 + f->shape) / 6 + f->kick) * SNOW_TICK_MS * ticks / 1000;
         f->kick -= f->kick / 6;
@@ -299,6 +343,7 @@ static void snow_tick(lv_timer_t *t)
             else { f->opa = 0; snow_falling--; lv_obj_invalidate_area(snow_obj, &before); continue; }
         }
         snow_flake_area(f, &after);
+        snow_shift(&after, ox, oy);
         if (after.x1 == before.x1 && after.y1 == before.y1) continue;
         if (LV_ABS(after.x1 - before.x1) < 24 && LV_ABS(after.y1 - before.y1) < 24) _lv_area_join(&before, &before, &after);
         else lv_obj_invalidate_area(snow_obj, &after);            /* it went round the edge or back to the top */
@@ -314,6 +359,9 @@ static void snow_puff(int x, int y)
         lv_area_t a;
         if (!snow_f[i].opa) continue;
         snow_flake_area(&snow_f[i], &a);
+        int ox, oy;
+        snow_org(&ox, &oy);
+        snow_shift(&a, ox, oy);
         int dx = (a.x1 + a.x2) / 2 - x, dy = (a.y1 + a.y2) / 2 - y;
         int d = LV_ABS(dx) + LV_ABS(dy);
         if (d < 90) snow_f[i].kick = (dx < 0 ? -1 : 1) * (90 - d) * 16 * 3;

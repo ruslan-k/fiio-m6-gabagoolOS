@@ -1,11 +1,6 @@
 /* A-B repeat on Now Playing's seek bar. Included from ui_test.c after
- * batch_taste.inc.
- *   abr_tests()           in the suite, after the repeat button's
- *   SLOPPY_AB_SHOTS=1     the tests and screens alone, then exit
- * Screens (in the folder it runs from): ab-look-pins (the default),
- * ab-look-brackets, ab-look-dots (and the three on Classic: ab-pins-classic,
- * ab-look-brackets-classic, ab-look-dots-classic), ab-pins-span,
- * ab-pins-light, ab-pins-wave, ab-pins-zule, ab-a-only, ab-repeat-badge. */
+ * batch_taste.inc. SLOPPY_AB_SHOTS=1 runs these tests and their ab-* screens
+ * alone, then exits. */
 
 static bool ab_toast_has(const char *w)
 {

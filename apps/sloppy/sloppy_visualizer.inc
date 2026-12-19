@@ -1,49 +1,14 @@
 /*
- *  Visualizer: the music painting the screen, as MilkDrop paints a
- *  computer's, in software for a player with no GPU. Opened from Now
- *  Playing (the button beside the turntable's) or the apps list.
- *
- *  Each frame starts from the last. The picture is read back through a
- *  motion field (zoom, turn, swirl, a slow sinusoidal warp, drift), a
- *  little darker, and the music is drawn into it again: the wave, a ring
- *  on the beat, stars. Feedback does the rest: trails, tunnels, smoke.
- *
- *  The picture is 240 x 400, a quarter of the screen, at 8 bits a channel:
- *  RGB565 can't hold a 2% fade, so slow trails would stop or band. The
- *  motion is worked out on a grid of 8 px cells (31 x 51 points) and each
- *  pixel's source is interpolated across its cell in 16.16 fixed point;
- *  the read is bilinear with the fade after it. No float, division or
- *  table per pixel. Painting is straight into LVGL's buffer (the panel
- *  itself on the R1): the picture doubled with linear smoothing and
- *  dithered to RGB565. No canvas, no second full-screen copy, and nothing
- *  under it is drawn. Should the first frames take longer than 24 ms (the
- *  simulator puts the R1 near 20), the picture halves to 120 x 200, four
- *  times up, for the rest of the session.
- *
- *  Looks are presets, C structs of motion, fade, colour and wave. A change
- *  blends one into the next: the motion and colours mix, the old wave
- *  fades out as the new one comes in, a mirror folds in or out. They move
- *  on by themselves every half minute or so, sooner on a strong beat, and
- *  with a flick.
- *
- *  And it plays under a finger. A drag stirs: the picture near it follows
- *  the finger and curls round it, and the finger leaves a glowing trail
- *  that the motion carries off. A tap throws a ripple of light out from
- *  where it lands, larger on a beat. A hold is a black hole: it draws the
- *  picture in, turning, until let go, when it all bursts out again. All of
- *  it is in the motion grid and the overlays, round the finger only. A
- *  quick sideways flick is the next look; a tap near the top shows the
- *  chrome and its close button, and a pull down from there closes.
- *
- *  The samples and the FFT are the Spectrum tile's: its hook is set only
- *  while this is on screen, and the tile gives the analyzer up meanwhile.
- *  Twelve log-spaced bands make bass, mids and treble, each against its
- *  own recent average as MilkDrop measures them; a beat is the bass
- *  jumping well over its average. Paused, the picture settles for two
- *  seconds and then stops being drawn. What a frame costs goes to the log
- *  when it closes, and frames are spaced so drawing takes at most 3/4 of
- *  the processor; the warp yields between strips. The decoder must keep
- *  its share.
+ *  Visualizer: MilkDrop-style feedback, in software for a player with no GPU.
+ *  The picture is 240 x 400 at 8 bits a channel: RGB565 can't hold a 2% fade, so
+ *  slow trails would stop or band. Motion is worked out on a grid of 8 px cells and
+ *  interpolated per pixel in 16.16 fixed point: no float, division or table per
+ *  pixel. Painting goes straight into LVGL's buffer, doubled and dithered to RGB565,
+ *  with no canvas or second full-screen copy. If the first frames take over 24 ms,
+ *  the picture halves to 120 x 200 for the session.
+ *  The samples and FFT are the Spectrum tile's: its hook is set only while this is
+ *  on screen. Frames are spaced so drawing takes at most 3/4 of the processor (the
+ *  decoder must keep its share), and the warp yields between strips.
  */
 
 #define VZ_W      240                    /* the picture at most: a quarter of the screen, doubled up to it */
@@ -220,7 +185,7 @@ static uint32_t vz_hsv(float h, float s, float v)
     return (uint32_t)(r * 255) << 16 | (uint32_t)(g * 255) << 8 | (uint32_t)(b * 255);
 }
 
-/* ------------------------------------------------------------ the music */
+/* the music */
 /* The bands, the beat and the wave, for this frame. False with no music. */
 static bool vz_hear(float dt, uint32_t now)
 {
@@ -298,7 +263,7 @@ static bool vz_hear(float dt, uint32_t now)
     return true;
 }
 
-/* ------------------------------------------------------------ the motion */
+/* the motion */
 /* Where each grid point of the next picture reads the last one from:
  * columns 0 to gw, rows 0 to gh. f is this frame in 30ths of a second. */
 static void vz_grid(const struct vz_look *k, float f, int gw, int gh)
@@ -343,10 +308,9 @@ static void vz_grid(const struct vz_look *k, float f, int gw, int gh)
                     V += -push_y * q + curl * q * ddx + sk * ddy;
                 }
             }
-            /* in the picture, a pixel short of its far edges (the read
-             * takes the next one too) and a hair inside the near ones (the
-             * steps across a cell round down by up to 7/65536). Between two
-             * points in range every pixel is, so the inner loop never checks. */
+            /* a pixel short of the far edges (the read takes the next one
+             * too), a hair inside the near ones (steps round down by up to
+             * 7/65536): every pixel between, so the inner loop never checks */
             U = !(U > 0.001f) ? 0.001f : U < vz.w - 1.004f ? U : vz.w - 1.004f;
             V = !(V > 0.001f) ? 0.001f : V < vz.h - 1.004f ? V : vz.h - 1.004f;
             vz_gu[gy * (VZ_GW + 1) + gx] = (int32_t)(U * 65536);
@@ -414,7 +378,7 @@ static void vz_fold(uint32_t *p, uint32_t fx, uint32_t fy)
     }
 }
 
-/* ------------------------------------------------------------ the drawing */
+/* the drawing */
 /* Light added to a pixel, w of 256 of colour c. Channels stop short of
  * full, so the dither in vz_row never carries into the next one. */
 static void vz_light(int x, int y, uint32_t c, int w)
@@ -692,7 +656,7 @@ static void vz_draw_music(const struct vz_look *k, float f)
     }
 }
 
-/* ------------------------------------------------------------ the looks */
+/* the looks */
 static void vz_blend(struct vz_look *o, const struct vz_look *a, const struct vz_look *b, float t)
 {
 #define VZ_MIX(f) o->f = a->f + (b->f - a->f) * t
@@ -757,7 +721,7 @@ static void vz_halve(void)
     vz_low = true;
 }
 
-/* ------------------------------------------------------------ a frame */
+/* a frame */
 static bool vz_showing(void) { return vz.active; }
 static bool vz_seen(void) { return vz.active && !sl_power_hides_ui() && !po_is_open(); }
 
@@ -852,7 +816,7 @@ static void vz_tick(lv_timer_t *t)
     }
 }
 
-/* ------------------------------------------------------------ painting */
+/* painting */
 static uint16_t vz_565(uint32_t c) { return (uint16_t)((c >> 8 & 0xf800) | (c >> 5 & 0x07e0) | (c >> 3 & 0x001f)); }
 #define VZ_AVG(a, b, m) (((a) & (b)) + ((((a) ^ (b)) & (m)) >> 1))   /* RGB565 halfway, m drops each low bit */
 
@@ -916,10 +880,9 @@ static const uint16_t *vz_screen_row(const uint32_t *pic, int y, uint16_t *out)
     return ph < half ? vz_between(r, vz_rows[2], out) : vz_between(vz_rows[2], vz_row(pic, k + 1), out);
 }
 
-/* LVGL draws the picture here, a strip or (on the R1) the panel at a
- * time: straight into its buffer, as the software renderer has finished
- * whatever came before by the time an object draws. It covers the whole
- * screen, so nothing under it is drawn first. */
+/* LVGL draws the picture here a strip (on the R1, the panel) at a time, straight
+ * into its buffer: the software renderer has finished what came before. It covers
+ * the whole screen, so nothing under it is drawn first. */
 static void vz_paint_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_COVER_CHECK)
@@ -953,7 +916,7 @@ static void vz_paint_cb(lv_event_t *e)
     vz.paint_us += sl_perf_now_us() - t0;
 }
 
-/* ------------------------------------------------------------ the chrome */
+/* the chrome */
 /* The look's name and dots up top, the song at the foot, each over a soft
  * shade; shown on a tap, a swipe or a new song, then fading. */
 static void vz_faded_cb(lv_anim_t *a) { if (!lv_obj_get_style_opa(a->var, 0)) lv_obj_add_flag(a->var, LV_OBJ_FLAG_HIDDEN); }
@@ -1023,10 +986,9 @@ static lv_obj_t *vz_text(lv_obj_t *parent, const lv_font_t *f, int y, lv_opa_t o
 
 static void vz_close(void);
 static void vz_done_cb(lv_event_t *e) { (void)e; vz_close(); }
-/* Playing and finding the way about, without one fighting the other: a
- * drag stirs, unless it is a quick sideways flick (the next look) or a
- * pull down from the top band (close); a tap splashes, unless it is in
- * the top band (the chrome); a still press is a hold. */
+/* A drag stirs, unless it is a quick sideways flick (the next look) or a pull
+ * down from the top band (close); a tap splashes, unless it is in the top band
+ * (the chrome); a still press is a hold. */
 static void vz_touch_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -1082,7 +1044,7 @@ static void vz_touch_cb(lv_event_t *e)
     else if (top && dy > 140 && dy > 2 * LV_ABS(dx)) vz_close();      /* pulled down, as Now Playing */
 }
 
-/* ------------------------------------------------------------ open, close */
+/* open, close */
 static void vz_open(void)
 {
     if (vz.active) return;

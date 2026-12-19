@@ -149,6 +149,6 @@ int main(void)
     test_lock_wake_and_swipe();
     test_wake_timeout_and_local_keys();
     test_power_short_and_long_press();
-    puts("SloppyOS power state tests passed");
+    puts("GabagoolOS power state tests passed");
     return 0;
 }

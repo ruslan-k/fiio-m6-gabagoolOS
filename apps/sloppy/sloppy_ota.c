@@ -1,20 +1,9 @@
-/* GabagoolOS software updates from the card or the phone remote. See
- * sloppy_ota.h. Plain POSIX, no Rockbox headers but the firmware's
- * inflate (firmware/common/inflate.c, pure computation): the card is the C
- * library's, under sl_net_card_root(). GPLv2+.
- *
- * Under /.rockbox/update:
- *   incoming.gbupdate   what the phone remote sent (incoming.part on the way)
- *   stage/<path>        the new files, checked; stage/manifest.json, .sig
- *                       and stage/plan (written last: staged and whole)
- *   prev/<path>         the files the last swap replaced or removed
- *   manifest.json       the installed update's (its notes for What's new)
- *   journal             the swap, a line per step, fsynced:
- *       GBJ1 install|revert <from> <to> <source>
- *       F <i> <o|n|r|p|x> <size> <path>    o replaced, n new, r removed;
- *                                          p from prev, x deleted (revert)
- *       S swapping   D <i>...   S trial|done   S restart   S committed
- *       S undone (the undo script)   S rolledback
+/* GabagoolOS software updates from the card or the phone remote. See sloppy_ota.h.
+ * Plain POSIX plus the firmware's inflate. GPLv2+. Under /.rockbox/update: stage/
+ * (stage/plan written last), prev/, manifest.json, and the fsynced journal:
+ *   GBJ1 install|revert <from> <to> <source>
+ *   F <i> <o|n|r|p|x> <size> <path>   replaced, new, removed, from prev, deleted
+ *   S swapping | D <i>... | S trial|done|restart|committed|undone|rolledback
  * A line without its newline was cut by a power loss and is not read. */
 #define _GNU_SOURCE 1
 #include <ctype.h>
@@ -59,6 +48,7 @@ int sl_ota_cut_after;
 int sl_ota_steps;
 int sl_ota_slow_ms;
 bool sl_ota_test_frozen;
+const char *sl_ota_bm_running = "/usr/bin/bootloader.rb", *sl_ota_bm_tool = "/usr/bin/bootmode.sh", *sl_ota_bm_flag = "/dev/mtd5";
 #define OTA_SLOW() do { if (sl_ota_slow_ms) usleep((useconds_t)sl_ota_slow_ms * 1000); } while (0)
 #define OTA_RUNNING sl_ota_running
 #define OTA_CRYPTO_LIB sl_ota_crypto_lib
@@ -66,11 +56,13 @@ bool sl_ota_test_frozen;
 #define OTA_RUNNING SL_VERSION
 #define OTA_CRYPTO_LIB "libcrypto.so.1.1"
 static int sl_ota_cut_after, sl_ota_steps;
+static const char *const sl_ota_bm_running = "/usr/bin/bootloader.rb", *const sl_ota_bm_tool = "/usr/bin/bootmode.sh",
+                        *const sl_ota_bm_flag = "/dev/mtd5";
 #define OTA_SLOW() do {} while (0)
 #endif
 static const unsigned char ota_key_slot[32] = SL_OTA_KEY;
 
-/* ------------------------------------------------------------ the state */
+/* the state */
 struct ota_file { char *path; uint64_t size; uint8_t sha[32]; char flag; };
 struct ota_man {
     char version[16], min_from[16], build_date[16], product[24];
@@ -110,7 +102,7 @@ static const unsigned char *ota_key(void)
     return NULL;                         /* set but left zero: no key */
 }
 
-/* ------------------------------------------------------------ OpenSSL */
+/* OpenSSL */
 /* The system's libcrypto, loaded as the radio loads it (sloppy_net.c):
  * Ed25519 there needs OpenSSL 1.1.1 (EVP_PKEY_new_raw_public_key). */
 #define OTA_ED25519 1087                 /* EVP_PKEY_ED25519, NID_ED25519 */
@@ -179,7 +171,7 @@ static bool sha_end(struct ota_sha *h, uint8_t out[32])
     return ok;
 }
 
-/* ------------------------------------------------------------ small things */
+/* small things */
 static int hexv(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
 static bool unhex32(const char *s, uint8_t out[32])
 {
@@ -223,8 +215,13 @@ static bool path_ok(const char *p)
         size_t l = strcspn(s, "/");
         if (!l || (l == 1 && s[0] == '.') || (l == 2 && s[0] == '.' && s[1] == '.')) return false;
     }
-    static const char *const keep_dirs[] = { ".rockbox/update/", ".rockbox/sloppy/", ".rockbox/playlists/" };
-    for (unsigned i = 0; i < sizeof keep_dirs / sizeof *keep_dirs; i++) if (!strncasecmp(p, keep_dirs[i], strlen(keep_dirs[i]))) return false;
+    /* the program files a release puts in the owner's folder (PROGRAM_IN_OWNER in make-update.py) */
+    static const char *const program[] = { ".rockbox/gabagool/tape/", ".rockbox/gabagool/fonts/", ".rockbox/gabagool/licences/",
+                                           ".rockbox/gabagool/keys.bin", ".rockbox/gabagool/gabagool.wav", ".rockbox/gabagool/gabagool.vid" };
+    bool prog = false;
+    for (unsigned i = 0; i < sizeof program / sizeof *program; i++) if (!strncasecmp(p, program[i], strlen(program[i]))) prog = true;
+    static const char *const keep_dirs[] = { ".rockbox/update/", ".rockbox/gabagool/", ".rockbox/sloppy/", ".rockbox/playlists/" };
+    for (unsigned i = 0; !prog && i < sizeof keep_dirs / sizeof *keep_dirs; i++) if (!strncasecmp(p, keep_dirs[i], strlen(keep_dirs[i]))) return false;
     const char *base = strrchr(p, '/') + 1, *dot = strrchr(base, '.');
     static const char *const keep_names[] = { "config.cfg", "fixed.cfg", ".playlist_control", "nvram.bin", "battery_bench.txt" };
     for (unsigned i = 0; i < sizeof keep_names / sizeof *keep_names; i++) if (!strcasecmp(base, keep_names[i])) return false;
@@ -319,7 +316,7 @@ static bool sha_file(const char *path, uint8_t out[32], uint64_t *size, char *bu
     return ok;
 }
 
-/* ------------------------------------------------------------ the manifest */
+/* the manifest */
 struct js { const char *p, *e; bool bad; };
 static void js_ws(struct js *j) { while (j->p < j->e && isspace((unsigned char)*j->p)) j->p++; }
 static bool js_is(struct js *j, char c) { js_ws(j); if (j->p < j->e && *j->p == c) { j->p++; return true; } return false; }
@@ -430,10 +427,8 @@ static bool man_add(struct ota_man *m, int *cap, const char *path, uint64_t size
 static int man_parse(const char *b, size_t n, const char *lang, struct ota_man *m)
 {
     /* An empty list or object ("remove":[], "notes":{}) has its closing
-     * bracket put back (j.p--) for the check after its loop. Without that
-     * the check asked for a second one, and every manifest the release
-     * script makes was refused as not ours: no R1 on 1.2 to 1.2.3 could
-     * take an update (29 Nov, the first one tried on a player). */
+     * bracket put back (j.p--) for the check after its loop, or every
+     * release manifest is refused as not ours. */
     memset(m, 0, sizeof *m);
     struct js j = { b, b + n, false };
     int cap = 0, why = SL_OTA_OK;
@@ -514,7 +509,7 @@ static int man_parse(const char *b, size_t n, const char *lang, struct ota_man *
     return why;
 }
 
-/* ------------------------------------------------------------ the update file */
+/* the update file */
 struct ota_bundle { uint32_t mlen, slen; char *man; unsigned char sig[64]; uint64_t zoff, total; struct ota_man m; };
 static void bundle_free(struct ota_bundle *b) { free(b->man); man_free(&b->m); memset(b, 0, sizeof *b); }
 /* the head, the manifest and its signature: why, nothing else read */
@@ -556,7 +551,7 @@ static int bundle_check(struct ota_bundle *b, const char *lang)
     return SL_OTA_OK;
 }
 
-/* ------------------------------------------------------------ the zip */
+/* the zip */
 struct zent { char *name; uint32_t csize, usize, loff; uint16_t method; };
 struct zip { int fd; uint64_t base, len; struct zent *e; int n; };
 static uint16_t le16(const unsigned char *p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -675,7 +670,7 @@ static int zip_unpack(struct zip *z, struct zent *e, const struct ota_file *f, c
     return why;
 }
 
-/* ------------------------------------------------------------ the journal */
+/* the journal */
 struct jop { char flag; uint64_t size; char path[OTA_PATH_MAX + 1]; bool done; };
 struct jr { int kind; char from[16], to[16], src[200]; struct jop *op; int n; int state; bool restarted; };
 enum { J_NONE, J_LISTED, J_SWAPPING, J_TRIAL, J_COMMITTED, J_UNDONE, J_ROLLEDBACK, J_DONE };
@@ -884,7 +879,7 @@ static void revert_done(void)
     revert_journal_remove();
 }
 
-/* ------------------------------------------------------------ at start */
+/* at start */
 static void st_installed(const struct jr *j)
 {
     ota.st.prev = false;
@@ -904,7 +899,7 @@ static void st_installed(const struct jr *j)
     snprintf(ota.st.prev_version, sizeof ota.st.prev_version, "%s", j->from);
     ota.st.trial = j->state == J_TRIAL;
 }
-void sl_ota_boot(void)
+static void ota_boot_journal(void)
 {
     struct jr j;
     sl_ota_steps = 0;
@@ -975,6 +970,111 @@ void sl_ota_boot(void)
     ota_bump();
     pthread_mutex_unlock(&ota_lock);
 }
+/* the boot menu */
+#define BM_REL ".rockbox/bootmenu/"
+/* the start after one was put in: r1.upt back from the top, then the menu
+ * carried against the one running */
+static void bm_boot(void)
+{
+    char a[700], b[700], line[120], hex[80];
+    char *buf = malloc(OTA_BUF);
+    bool tried = false;
+    int bm = SL_OTA_BM_NONE;
+    ota_p(a, sizeof a, BM_REL "moved");
+    if (!access(a, F_OK))
+    {
+        tried = true;
+        ota_p(a, sizeof a, "r1.upt");
+        ota_p(b, sizeof b, BM_REL "r1.upt");
+        if (access(b, F_OK) && rename(a, b)) sl_log("bootmenu: r1.upt stays at the top (%s)", strerror(errno));
+        ota_p(a, sizeof a, BM_REL "moved");
+        unlink(a);
+        sync();
+    }
+    uint8_t want[32], have[32];
+    uint64_t size = 0, st_size = 0;
+    bool menu = false;
+    ota_p(a, sizeof a, BM_REL "bootmenu.txt");
+    FILE *f = fopen(a, "r");
+    if (f)
+    {
+        while (fgets(line, sizeof line, f))
+        {
+            if (sscanf(line, "menu %64s", hex) == 1) menu = unhex32(hex, want);
+            else sscanf(line, "size %llu", (unsigned long long *)&size);
+        }
+        fclose(f);
+    }
+    struct stat st;
+    ota_p(b, sizeof b, BM_REL "r1.upt");
+    if (buf && menu && size && !stat(b, &st) && (uint64_t)st.st_size == size
+        && sha_file(sl_ota_bm_running, have, &st_size, buf) && memcmp(have, want, 32))
+        bm = tried ? SL_OTA_BM_FAILED : SL_OTA_BM_DUE;
+    if (tried) sl_log("bootmenu: %s", bm ? "the old one still runs" : "the new one runs");
+    free(buf);
+    pthread_mutex_lock(&ota_lock);
+    ota.st.bm = bm;
+    ota_bump();
+    pthread_mutex_unlock(&ota_lock);
+}
+void sl_ota_boot(void)
+{
+    ota_boot_journal();
+    bm_boot();
+}
+/* HiBy's switch for the next start, read back: "ota:kernel2" is its recovery */
+static bool bm_flag_is_recovery(void)
+{
+    char b[12] = { 0 };
+    int fd = open(sl_ota_bm_flag, O_RDONLY);
+    if (fd < 0) return false;
+    bool ok = read(fd, b, 11) == 11 && !memcmp(b, "ota:kernel2", 11);
+    close(fd);
+    return ok;
+}
+int sl_ota_bootmenu_go(void)
+{
+    char a[700], b[700], c[760];
+    struct stat st;
+    if (ota.st.bm == SL_OTA_BM_NONE) return SL_OTA_E_DAMAGED;
+    if (access(sl_ota_bm_tool, X_OK)) { sl_log("bootmenu: no %s", sl_ota_bm_tool); return SL_OTA_E_NOCRYPTO; }
+    /* HiBy's recovery takes r1.upt, or update.upt: anything else there by
+     * those names goes aside first */
+    static const char *const names[] = { "r1.upt", "update.upt" };
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++)
+    {
+        ota_p(a, sizeof a, names[i]);
+        if (stat(a, &st)) continue;
+        snprintf(c, sizeof c, "%s.before-gabagoolos", a);
+        if (rename(a, c)) { sl_log("bootmenu: %s stays (%s)", names[i], strerror(errno)); return SL_OTA_E_CARD; }
+        sl_log("bootmenu: %s put aside", names[i]);
+    }
+    ota_p(a, sizeof a, BM_REL "moved");
+    int fd = open(a, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return SL_OTA_E_CARD;
+    fsync(fd);
+    close(fd);
+    ota_p(a, sizeof a, BM_REL "r1.upt");
+    ota_p(b, sizeof b, "r1.upt");
+    if (rename(a, b)) { ota_p(a, sizeof a, BM_REL "moved"); unlink(a); return SL_OTA_E_CARD; }
+    sync();
+    snprintf(c, sizeof c, "'%s' Recovery >/dev/null 2>&1", sl_ota_bm_tool);
+    int r = system(c);
+    if (!bm_flag_is_recovery())
+    {
+        sl_log("bootmenu: HiBy's switch did not take (%d)", r);
+        snprintf(c, sizeof c, "'%s' Main >/dev/null 2>&1", sl_ota_bm_tool);
+        if (system(c)) {}
+        rename(b, a);
+        ota_p(a, sizeof a, BM_REL "moved");
+        unlink(a);
+        sync();
+        return SL_OTA_E_CARD;
+    }
+    sync();
+    sl_log("bootmenu: r1.upt at the top, HiBy's recovery next");
+    return SL_OTA_OK;
+}
 void sl_ota_healthy(void)
 {
     struct jr j;
@@ -1010,7 +1110,7 @@ void sl_ota_seen(void)
     pthread_mutex_unlock(&ota_lock);
 }
 
-/* ------------------------------------------------------------ the swap */
+/* the swap */
 /* the staged plan, its manifest's signature checked again */
 static int plan_read(struct ota_man *m, char *src, size_t sn)
 {
@@ -1180,7 +1280,7 @@ int sl_ota_revert(void)
     return why;
 }
 
-/* ------------------------------------------------------------ the worker */
+/* the worker */
 static void st_from(const struct ota_bundle *b, const char *path)
 {
     const char *base = strrchr(path, '/');
@@ -1648,7 +1748,7 @@ void sl_ota_hold(bool hold)
     pthread_mutex_unlock(&ota_lock);
 }
 
-/* ------------------------------------------------------------ the upload */
+/* the upload */
 static int upload_begin_as(uint64_t len, bool from_net)
 {
     pthread_mutex_lock(&ota_lock);
@@ -1717,7 +1817,7 @@ void sl_ota_upload_end(bool complete)
     pthread_mutex_unlock(&ota_lock);
 }
 
-/* ------------------------------------------------------------ online */
+/* online */
 static struct { bool up, want_download; volatile bool stop; } on;
 static bool feed_name_ok(const char *f)
 {
@@ -1744,6 +1844,37 @@ bool sl_ota_feed_parse(const char *t, char *ver, size_t vn, char *file, size_t f
     for (const char *c = ver; *c && v; c++) v = isdigit((unsigned char)*c) || *c == '.';
     return v && feed_name_ok(file) && *size > 0 && *size <= (1ull << 31);
 }
+/* What's new in the feed's version: a "notes <lang> <text>" line, \n for a
+ * new line; the language asked for, else English. Older players read the
+ * feed's first kilobyte only, so these lines go last and cost them nothing. */
+bool sl_ota_feed_notes(const char *t, const char *lang, char *out, size_t n)
+{
+    out[0] = '\0';
+    char want[16];
+    for (int pass = 0; pass < 2 && !out[0]; pass++)
+    {
+        snprintf(want, sizeof want, "notes %s ", pass ? "en" : lang);
+        size_t wl = strlen(want);
+        for (const char *l = t; *l; )
+        {
+            size_t len = strcspn(l, "\r\n");
+            if (len > wl && !strncmp(l, want, wl))
+            {
+                size_t o = 0;
+                for (const char *c = l + wl; c < l + len && o + 1 < n; c++)
+                {
+                    if (c[0] == '\\' && c + 1 < l + len && c[1] == 'n') { out[o++] = '\n'; c++; }
+                    else out[o++] = *c;
+                }
+                out[o] = '\0';
+                break;
+            }
+            l += len;
+            while (*l == '\r' || *l == '\n') l++;
+        }
+    }
+    return out[0] != '\0';
+}
 static char on_file[96];
 static bool net_sink(void *ctx, const char *d, size_t n)
 {
@@ -1752,10 +1883,8 @@ static bool net_sink(void *ctx, const char *d, size_t n)
     *got += n;
     return true;
 }
-/* The feed and the update come through the system's OpenSSL, as the radio
- * does (sl_net_http_req); the R1's own wget is tried after it. wget alone
- * never once reached GitHub from an R1: twelve checks in the logs, twelve
- * "no answer". Each way's result is logged. */
+/* The feed and the update come through the system's OpenSSL (sl_net_http_req),
+ * then the R1's wget, which alone never reaches GitHub. Each way's result is logged. */
 struct feed_buf { char *b; size_t cap, len; };
 static bool feed_sink(void *ctx, const char *d, size_t n)
 {
@@ -1790,7 +1919,7 @@ static void *net_loop(void *unused)
     pthread_mutex_unlock(&ota_lock);
     if (!dl)
     {
-        static char t[1024];
+        static char t[16384];                /* the notes come after the first kilobyte */
         char ver[16], f[96];
         uint64_t sz;
         snprintf(url, sizeof url, "%s%s", SL_OTA_FEED_BASE, SL_OTA_FEED_NAME);
@@ -1819,6 +1948,7 @@ static void *net_loop(void *unused)
             ota.st.net_size = sz;
             snprintf(on_file, sizeof on_file, "%s", f);
             ota.st.net = ver_cmp(ver, OTA_RUNNING) > 0 ? SL_OTA_NET_NEWER : SL_OTA_NET_LATEST;
+            sl_ota_feed_notes(t, ota.lang, ota.st.net_notes, sizeof ota.st.net_notes);
         }
         sl_log("update: online: %s (HTTP %d)", !ok ? "no answer that makes sense" : ota.st.net == SL_OTA_NET_NEWER ? "a newer release" : "this is the newest", status);
         pthread_mutex_unlock(&ota_lock);

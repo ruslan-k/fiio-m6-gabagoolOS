@@ -309,7 +309,7 @@ bool lv_timer_get_paused(lv_timer_t * timer)
  * @param timer pointer to lv_timer
  * @return true: execute, false: not executed
  */
-/* SloppyOS: the slowest timer callback since the player last cleared it,
+/* GabagoolOS: the slowest timer callback since the player last cleared it,
  * named in its lag lines (tools/crashlog-symbols.py names the address) */
 void * lv_timer_slowest_cb;
 uint32_t lv_timer_slowest_ms;

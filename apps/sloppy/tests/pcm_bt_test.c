@@ -1,10 +1,6 @@
-/* The ALSA output (firmware/target/hosted/pcm-alsa.c with the HiBy hooks)
- * on a pretend Bluetooth PCM: our ring, then 500 ms more queued behind it
- * (BlueALSA's FIFO, the codec, the speaker), drained in real time by a
- * pretend speaker that notes every frame it plays. Music frames carry
- * their own index, so the test can tell a repeat or a skip from a pause.
- * Run by run-bt-tests.sh. Mocks prove the driver's logic, not the radio:
- * a real speaker's own buffer is not dropped by snd_pcm_drop. */
+/* The ALSA output (pcm-alsa.c with the HiBy hooks) on a pretend Bluetooth PCM
+ * with 500 ms queued behind our ring. Music frames carry their own index, so a
+ * repeat or skip shows apart from a pause. Mocks prove logic, not the radio. */
 #include <assert.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -22,7 +18,7 @@
 void hiby_debug_log(const char *format, ...);
 unsigned long pcm_sampr = 44100;
 
-/* ---------------------------------------------------------- the device */
+/* the device */
 #define RATE 44100
 #define SERVER_FRAMES 22050             /* 500 ms behind the ring */
 #define QCAP (1 << 18)
@@ -36,6 +32,7 @@ struct fake_pcm {
     long last_us;
     double carry;
     volatile int gone;                  /* the headphones went: Drop and Close never answer */
+    int bt;                             /* opened as a Bluetooth PCM */
 };
 static pthread_mutex_t dev_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fake_pcm *dev;
@@ -91,9 +88,10 @@ static long ring_q(struct fake_pcm *p) { return p->q > SERVER_FRAMES ? p->q - SE
 
 int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t s, int mode)
 {
-    (void)name; (void)s; (void)mode;
+    (void)s; (void)mode;
     struct fake_pcm *p = calloc(1, sizeof *p);
     p->st = SND_PCM_STATE_OPEN;
+    p->bt = !strncmp(name, "bluealsa", 8);
     pthread_mutex_lock(&dev_lock); dev = p; pthread_mutex_unlock(&dev_lock);
     *pcm = p;
     return 0;
@@ -104,7 +102,25 @@ int snd_pcm_close(snd_pcm_t *pcm)
     return 0;
 }
 int snd_pcm_nonblock(snd_pcm_t *pcm, int nb) { pcm->nonblock = nb; return 0; }
-int snd_pcm_drain(snd_pcm_t *pcm) { (void)pcm; assert(!"a Bluetooth PCM is never drained"); return 0; }
+static int jack_now;                    /* the jack section: a blocking PCM that may be drained */
+static int fail_setup;                  /* this many set-ups fail, leaving the device open */
+int snd_pcm_drain(snd_pcm_t *pcm)
+{
+    assert(!pcm->bt || !"a Bluetooth PCM is never drained");
+    pthread_mutex_lock(&dev_lock);
+    if (pcm->st != SND_PCM_STATE_OPEN) { pcm->head += pcm->q; pcm->q = 0; pcm->st = SND_PCM_STATE_SETUP; }
+    pthread_mutex_unlock(&dev_lock);
+    return 0;
+}
+int snd_pcm_resume(snd_pcm_t *pcm)
+{
+    pthread_mutex_lock(&dev_lock);
+    int was = pcm->st == SND_PCM_STATE_SUSPENDED;
+    if (was) pcm->st = SND_PCM_STATE_PREPARED;   /* a driver that cannot resume: prepared afresh, the queue gone */
+    if (was) { pcm->head += pcm->q; pcm->q = 0; }
+    pthread_mutex_unlock(&dev_lock);
+    return was ? 0 : -ENOSYS;
+}
 int snd_pcm_drop(snd_pcm_t *pcm)
 {
     if (pcm->gone) { closed_gone = 1; for (;;) sleep(1); }
@@ -134,8 +150,10 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
 {
     pthread_mutex_lock(&dev_lock);
     advance(pcm);
+    if (pcm->st == SND_PCM_STATE_OPEN || pcm->st == SND_PCM_STATE_SETUP) { pthread_mutex_unlock(&dev_lock); return -EBADFD; }
+    if (pcm->st == SND_PCM_STATE_SUSPENDED) { pthread_mutex_unlock(&dev_lock); return -ESTRPIPE; }
     long room = pcm->buf - ring_q(pcm);
-    if (room <= 0) { pthread_mutex_unlock(&dev_lock); assert(pcm->nonblock); return -EAGAIN; }
+    if (room <= 0) { pthread_mutex_unlock(&dev_lock); assert(pcm->nonblock || jack_now); return -EAGAIN; }
     long k = (long)n < room ? (long)n : room;
     const int16_t *s = buf;
     for (long i = 0; i < k; i++)
@@ -151,7 +169,10 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t n) { (void)pcm; (void)buf; (void)n; return -EIO; }
 snd_pcm_sframes_t snd_pcm_avail_update(snd_pcm_t *pcm)
 {
-    pthread_mutex_lock(&dev_lock); advance(pcm); long a = pcm->buf - ring_q(pcm); pthread_mutex_unlock(&dev_lock);
+    pthread_mutex_lock(&dev_lock); advance(pcm); long a = pcm->buf - ring_q(pcm);
+    if (pcm->st == SND_PCM_STATE_SUSPENDED) a = -ESTRPIPE;
+    else if (pcm->st == SND_PCM_STATE_OPEN || pcm->st == SND_PCM_STATE_SETUP) a = -EBADFD;
+    pthread_mutex_unlock(&dev_lock);
     return a;
 }
 int snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *d)
@@ -167,10 +188,16 @@ int snd_pcm_hw_params_any(snd_pcm_t *pcm, snd_pcm_hw_params_t *p) { (void)pcm; (
 int snd_pcm_hw_params_set_access(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_access_t a) { (void)pcm; (void)p; (void)a; return 0; }
 int snd_pcm_hw_params_set_format(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_format_t f) { (void)pcm; (void)p; (void)f; return 0; }
 int snd_pcm_hw_params_set_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned c) { (void)pcm; (void)p; (void)c; return 0; }
-int snd_pcm_hw_params_set_rate_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned *r, int *dir) { (void)pcm; (void)p; (void)dir; *r = RATE; return 0; }
+int snd_pcm_hw_params_set_rate_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned *r, int *dir) { (void)pcm; (void)p; (void)dir; if (!jack_now) *r = RATE; return 0; }
 int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_uframes_t *v) { (void)p; pcm->buf = (long)*v; return 0; }
 int snd_pcm_hw_params_set_period_size_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_uframes_t *v, int *dir) { (void)p; (void)dir; pcm->period = (long)*v; return 0; }
-int snd_pcm_hw_params(snd_pcm_t *pcm, snd_pcm_hw_params_t *p) { (void)p; pcm->st = SND_PCM_STATE_SETUP; return 0; }
+int snd_pcm_hw_params(snd_pcm_t *pcm, snd_pcm_hw_params_t *p)
+{
+    (void)p;
+    if (fail_setup > 0) { fail_setup--; pcm->st = SND_PCM_STATE_OPEN; return -ENOMEM; }   /* as ALSA leaves a set-up that failed */
+    pcm->st = SND_PCM_STATE_SETUP;
+    return 0;
+}
 int snd_pcm_sw_params_malloc(snd_pcm_sw_params_t **p) { *p = &swp; return 0; }
 void snd_pcm_sw_params_free(snd_pcm_sw_params_t *p) { (void)p; }
 int snd_pcm_sw_params_current(snd_pcm_t *pcm, snd_pcm_sw_params_t *p) { (void)pcm; (void)p; return 0; }
@@ -180,7 +207,7 @@ int snd_pcm_sw_params(snd_pcm_t *pcm, snd_pcm_sw_params_t *p) { (void)pcm; (void
 int snd_pcm_format_set_silence(snd_pcm_format_t f, void *buf, unsigned n) { (void)f; memset(buf, 0, n * 4); return 0; }
 snd_pcm_t *snd_async_handler_get_pcm(snd_async_handler_t *h) { (void)h; return NULL; }
 
-/* ----------------------------------------------------------- the mixer */
+/* the mixer */
 /* Rockbox's mixer as the driver sees it: the next buffer of the song, or
  * silence while the channel is paused. */
 static volatile int src_playing = 1;
@@ -205,6 +232,9 @@ bool pcm_play_dma_complete_callback(enum pcm_dma_status status, const void **add
     return true;
 }
 enum pcm_dma_status pcm_play_dma_status_callback(enum pcm_dma_status status) { return status; }
+volatile long current_tick;
+static volatile bool mixer_playing;   /* Rockbox takes playback as on: the jack section's */
+bool pcm_is_playing(void) { return mixer_playing; }
 
 #include "pcm-alsa.c"
 #include "pcm-alsa-hiby.c"
@@ -320,9 +350,78 @@ int main(void)
     assert(hiby_pcm_play_rate(96000) == 96000);
     printf("PASS: over Bluetooth the mixer keeps the link's rate between tracks.\n");
 
-    /* the headphones gone: BlueALSA never answers the drop or the close,
-     * and the route back to the speaker must not wait for it (every
-     * Rockbox thread is one OS thread: a test R1 froze, 10 Nov) */
+    /* ---- the player's own output: a set-up that fails, a stream slept under ----
+         * A failed set-up after a rate change must not leave the device open and
+         * silent with the rate remembered as set (no sound until the next change). */
+    {
+        char why[128];
+        jack_now = 1;
+        assert(pcm_alsa_switch_playback_device("plughw:0,0") == 0);
+        struct fake_pcm *jack = dev;
+        assert(!jack->nonblock);
+        mixer_playing = true; src_playing = 1;
+        pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
+        long h0 = heard_count();
+        for (int i = 0; i < 40 && heard_count() < h0 + RATE / 10; i++) { wait_ms(25); current_tick += 3; }
+        assert(heard_count() >= h0 + RATE / 10);
+        unsigned troubles = pcm_alsa_trouble(why, sizeof why);
+
+        /* the next song is at 48 kHz and the set-up for it fails once */
+        fail_setup = 1;
+        pcm_play_lock(); pcm_play_dma_stop(); pcm_sampr = 48000; pcm_play_dma_start(first, 0); pcm_play_unlock();
+        assert(jack->st == SND_PCM_STATE_OPEN);
+        { int seen = -2; for (int i = 0; i < 200 && seen == -2; i++) { seen = pcm_alsa_state(); if (seen == -2) wait_ms(1); }   /* -2: the poll thread had the lock */
+          assert(seen == SND_PCM_STATE_OPEN || seen == SND_PCM_STATE_SETUP || seen == SND_PCM_STATE_PREPARED || seen == SND_PCM_STATE_RUNNING); }
+        assert(pcm_alsa_trouble(why, sizeof why) > troubles && strstr(why, "could not be set up") && strstr(why, "48000 Hz"));
+        printf("the log would say: %s\n", why);
+        h0 = heard_count();
+        long t1 = now_us(), back_ms = -1;
+        for (int i = 0; i < 160; i++)
+        {
+            wait_ms(25); current_tick += 3;
+            if (heard_count() >= h0 + RATE / 10) { back_ms = (now_us() - t1) / 1000; break; }
+        }
+        printf("after a failed set-up for 48 kHz: music again after %ld ms\n", back_ms);
+        assert(back_ms >= 0 && back_ms < 3000 && jack->st == SND_PCM_STATE_RUNNING);
+        printf("PASS: a set-up that fails at a change of rate is asked again while the song plays: sound back in %ld ms (was: silent until the rate changed again).\n", back_ms);
+
+        /* and a skip heals it at once: the failed rate is not remembered as set */
+        fail_setup = 1;
+        pcm_play_lock(); pcm_play_dma_stop(); pcm_sampr = 44100; pcm_play_dma_start(first, 0); pcm_play_unlock();
+        assert(jack->st == SND_PCM_STATE_OPEN);
+        pcm_play_lock(); pcm_play_dma_stop(); pcm_play_dma_start(first, 0); pcm_play_unlock();   /* Next, to a song at the same rate */
+        assert(jack->st != SND_PCM_STATE_OPEN);
+        h0 = heard_count();
+        for (int i = 0; i < 40 && heard_count() < h0 + RATE / 10; i++) { wait_ms(25); current_tick += 3; }
+        assert(heard_count() >= h0 + RATE / 10);
+        printf("PASS: the song after a failed set-up sounds: the rate is not taken as set.\n");
+
+        /* the system slept under the open stream: it takes nothing until resumed */
+        troubles = pcm_alsa_trouble(why, sizeof why);
+        pthread_mutex_lock(&dev_lock); advance(jack); jack->st = SND_PCM_STATE_SUSPENDED; pthread_mutex_unlock(&dev_lock);
+        h0 = heard_count(); t1 = now_us(); back_ms = -1;
+        for (int i = 0; i < 160; i++)
+        {
+            wait_ms(25); current_tick += 3;
+            if (heard_count() >= h0 + RATE / 10) { back_ms = (now_us() - t1) / 1000; break; }
+        }
+        printf("after a suspend under playback: music again after %ld ms\n", back_ms);
+        assert(back_ms >= 0 && back_ms < 2000);
+        assert(pcm_alsa_trouble(why, sizeof why) > troubles && strstr(why, "suspended"));
+        /* a start on a suspended stream goes on too */
+        pthread_mutex_lock(&dev_lock); advance(jack); jack->st = SND_PCM_STATE_SUSPENDED; pthread_mutex_unlock(&dev_lock);
+        pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
+        assert(jack->st == SND_PCM_STATE_RUNNING || jack->st == SND_PCM_STATE_PREPARED);
+        printf("PASS: a stream the system slept under is resumed and plays on (%ld ms).\n", back_ms);
+        /* back to the headphones for what follows */
+        pcm_play_lock(); pcm_play_dma_stop(); pcm_play_unlock();
+        mixer_playing = false; jack_now = 0; pcm_sampr = 44100;
+        assert(pcm_alsa_switch_playback_device("bluealsa:DEV=AA:BB:CC:DD:EE:01,PROFILE=a2dp") == 0 && dev != jack && dev->nonblock);
+    }
+
+    /* the headphones gone: BlueALSA never answers the drop or the close, and
+         * the route back to the speaker must not wait for it (all Rockbox threads
+         * share one OS thread) */
     pcm_alsa_set_playback_device("bluealsa:DEV=AA:BB:CC:DD:EE:01,PROFILE=a2dp");
     pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
     struct fake_pcm *bt = dev;

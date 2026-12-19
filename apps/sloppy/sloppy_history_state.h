@@ -1,11 +1,7 @@
-/* GabagoolOS listening history: which songs were heard, when and for how
- * long. No LVGL or Rockbox. GPLv2+.
- *
- * Rockbox only keeps play counts when "gather runtime data" is on, and its
- * "last played" is a counter, not a date. GabagoolOS keeps its own log instead:
- * one 12-byte record per play in /.rockbox/sloppy/plays.dat. A play counts
- * after 30 s of listening, or half of a short song. Seeking does not add
- * time, and a song that repeats counts again. */
+/* Listening history: which songs were heard, when and for how long. No LVGL or Rockbox. GPLv2+.
+ * Rockbox's play counts need "gather runtime data" and its "last played" is a counter, so this
+ * keeps one 12-byte record per play in /.rockbox/gabagool/plays.dat. A play counts after 30 s or half
+ * a short song; seeking adds no time; a repeat counts again. */
 #ifndef SLOPPY_HISTORY_STATE_H
 #define SLOPPY_HISTORY_STATE_H
 #include <stdbool.h>

@@ -420,10 +420,9 @@ static inline void sl_pet_take_drugs(struct sl_pet_state *s)
     s->checksum = sl_pet_checksum(s);
 }
 
-/* What a manic pet can take, and one more when it is already overwhelmed.
- * sl_pet_use applies one and says which way it went (roll: any random
- * number); the UI has a line for every outcome. ONE MORE BUMP on an
- * overwhelmed pet is the overdose: usually its last. */
+/* What a manic pet can take. sl_pet_use applies one and says which way it went
+ * (roll: any random number); the UI has a line for every outcome. ONE MORE BUMP on
+ * an overwhelmed pet is the overdose: usually its last. */
 enum sl_pet_substance { SL_PET_SNORT, SL_PET_ENERGY, SL_PET_JOINT, SL_PET_ACID, SL_PET_SYRUP,
                         SL_PET_BUMP, SL_PET_SUBSTANCES };
 #define SL_PET_OUTCOMES 5

@@ -1,30 +1,15 @@
-/* ------------------------------------------------------ Update database */
-/* Included by sloppy.c. The tagcache rebuilds on its own thread: it deletes
- * the database, scans the card and commits. The in-memory library stays
- * usable meanwhile. Updating gets a screen of its own on the top layer,
- * above the pages: it shows the phase and how far along it is, the music
- * keeps playing, and Hide leaves it running in the background. When the
- * commit lands, the pages under it are rebuilt around the new library (so
- * none is left pointing at freed tracks) while the screen shows the library
- * loading, and it then fades away to the new home screen. Hidden, the swap
- * waits until only the home screen is up, as before. */
+/* Update database */
+/* The tagcache rebuilds on its own thread while the in-memory library stays
+ * usable; on commit the pages are rebuilt so none points at freed tracks.
+ * Hidden, that swap waits until only the home screen is up. */
 enum { DBU_IDLE, DBU_POSTED, DBU_SCANNING, DBU_READY, DBU_LOADING, DBU_CHECKING };
-/* Looking for changes (DBU_CHECKING): not the rebuild the Update database
- * button runs, which throws the database away and scans the card from the
- * start, but the tag database's own update. It walks the folders to scan,
- * reads only songs that are new or changed since (their file time), and
- * takes out songs gone from the card or from a folder no longer scanned.
- * The library stays usable all along and is read again only if anything
- * changed. Everything that runs by itself uses it: at start-up, after USB
- * mode, after Files and Wi-Fi transfer change the card, and pull to
- * refresh. */
+/* DBU_CHECKING is the tag database's own update, not the full rebuild: it
+ * reads only new or changed songs (by file time) and drops gone ones, and
+ * the library is reread only if anything changed. */
 static int db_check_done0, db_check_deleted0;
 /* The quiet check (start-up, after USB mode) waits while music plays and
- * stops if music starts: its card reads ran for minutes at every start on
- * a test R1 (4249 songs), and as every Rockbox thread shares one OS thread
- * the player stalled with each one; Your taste, waiting for the audio
- * thread to start its clip, froze behind it (3 Nov). It runs again once
- * the music stops. */
+ * stops if music starts: every Rockbox thread shares one OS thread, so its
+ * card reads stall the player. It runs again once the music stops. */
 static bool db_check_stopped, db_check_again;
 static bool db_music_playing(void)
 {
@@ -39,9 +24,8 @@ static long db_update_since;
 static int db_update_expect;          /* entries the last full scan saw, 0 unknown */
 static int db_last_entries, db_last_commit;
 static long db_progress_at;           /* last tick anything moved */
-/* The quiet check stops for music (again once it is over): before a song
- * starts, as well as once it plays. Starting it waited behind the check's
- * card reads for half a minute in a stress run on the R1 (23 Nov). */
+/* The quiet check stops for music before a song starts as well as once it
+ * plays: starting one otherwise waits behind the check's card reads. */
 static void db_quiet_stop(const char *why)
 {
     if (db_update_state != DBU_CHECKING || !db_check_quiet || db_check_stopped ||
@@ -51,7 +35,22 @@ static void db_quiet_stop(const char *why)
     sl_log("database: the check stops (%s), again after", why);
 }
 void sl_before_play(void) { db_quiet_stop("a song starts"); }
-#define DB_SCAN_NOTE ROCKBOX_DIR "/sloppy/scan.txt"
+/* Held (not stopped) from a touch until 2.5 s after the last one, screen
+ * lit: each of its card reads otherwise stalls the page being drawn. */
+#define DB_HOLD_MS 2500
+static bool db_check_held;
+static uint32_t db_held_since, db_held_ms;
+static void db_quiet_hold(uint32_t now)
+{
+    bool hold = db_update_state == DBU_CHECKING && db_check_quiet && !wallpaper_screen_dark &&
+                now - last_touch_ms < DB_HOLD_MS;
+    if (hold == db_check_held) return;
+    db_check_held = hold;
+    if (hold) db_held_since = now;
+    else db_held_ms += now - db_held_since;
+    tagcache_hold_scan(hold);
+}
+#define DB_SCAN_NOTE ROCKBOX_DIR "/gabagool/scan.txt"
 
 static lv_obj_t *dbu, *dbu_phase, *dbu_detail, *dbu_bar, *dbu_fill, *dbu_spin, *dbu_btn, *dbu_btn_txt;
 static bool dbu_indeterminate;
@@ -287,11 +286,9 @@ static void dbu_refresh(void)
         label_if_changed(dbu_detail, "Still going. Big folders take a while.");
 }
 
-/* Settings > Time and power > Update at start-up: once the library is up
- * and the player has settled after booting. And after USB mode, whatever
- * the setting: music copied over is in the library without asking. USB
- * mode restarts the interface, so its note lives in /tmp, which the
- * restart keeps and a power off clears. */
+/* Update at start-up, and after USB mode whatever the setting. USB mode
+ * restarts the interface, so its note lives in /tmp (kept by a restart,
+ * cleared by a power off). */
 static void db_auto_poll(void)
 {
     static bool done;
@@ -316,6 +313,7 @@ static void db_check_begin(void)
     db_last_entries = db_last_commit = -1;
     db_check_done0 = tagcache_updates_done;
     db_check_deleted0 = tagcache_entries_deleted;
+    db_held_ms = 0;
     if (!sl_lib_db_key(db_check_key0)) memset(db_check_key0, 0, sizeof db_check_key0);
     tagcache_update();                   /* only queues the job */
     sl_log("database: looking for changes%s", db_check_quiet ? " (quietly)" : "");
@@ -330,13 +328,12 @@ static void db_update_begin(bool show)
         return;
     }
     if (lib_state == SL_LIB_LOADING) { db_check_quiet = false; toast("Your library is still loading"); return; }
+    /* the first scan of a new card is running: a rebuild now would delete what it has found */
+    if (lib_state == SL_LIB_NO_DB && lib_first_scan && !tagcache_is_usable()) { db_check_quiet = false; lib_state_toast(); return; }
     /* by itself: what changed, if the database is there to update */
     if (!show && tagcache_is_usable() && lib_state == SL_LIB_READY) { db_check_begin(); return; }
-    /* By itself, never the rebuild, which deletes the database before it
-     * scans: back from USB mode before the library had loaded, a test R1
-     * rebuilt 27436 entries, was switched off and had no database (3 Nov).
-     * It waits until the database is up (db_auto_poll); a missing one gets
-     * the first scan, and Update library still rebuilds. */
+    /* By itself, never the rebuild: it deletes the database before it scans, so
+     * a power-off mid-scan leaves none. Wait until the database is up instead. */
     if (!show)
     {
         db_check_again = true;
@@ -496,8 +493,9 @@ static void db_update_poll(void)
                 int32_t key[6];
                 bool changed = tagcache_entries_deleted != db_check_deleted0 || !sl_lib_db_key(key)
                             || memcmp(key, db_check_key0, sizeof key);
-                sl_log("database: %s (%d taken out)", changed ? "changes found" : "no changes",
-                       tagcache_entries_deleted - db_check_deleted0);
+                sl_log("database: %s (%d taken out); it took %ld s and waited %u ms of that for the screen",
+                       changed ? "changes found" : "no changes", tagcache_entries_deleted - db_check_deleted0,
+                       (long)(current_tick - db_update_since) / HZ, (unsigned)db_held_ms);
                 if (!changed)
                 {
                     db_update_state = DBU_IDLE;

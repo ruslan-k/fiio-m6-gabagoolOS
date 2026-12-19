@@ -1,20 +1,6 @@
 /* Turntable scratching for vinyl mode: the record is the song itself. GPLv2+.
- *
- * The filter sits between pcmbuf and the mixer (pcmbuf_set_filter) and keeps
- * the audio it passes on in a ring, the stretch of groove around the needle.
- * Normally it passes the song through unchanged, sample for sample. While a
- * hand is on the record, the needle follows the platter instead: the ring is
- * read at the platter's speed and direction, so a slow push sounds slow and
- * low, a fast one fast and high, a pull backwards plays the song backwards,
- * and holding the record still is silence. Going forward pulls more of the
- * song out of pcmbuf, so the song really moves on. On release the motor
- * brings the platter back to speed; the needle then plays on through the
- * ring until it meets the live edge and hands back to plain playback, so
- * there is no seek, gap or click.
- *
- * Runs in the mixer callback: no allocation, no locks, no I/O there. The UI
- * talks to it through a few words that are each written by one side only.
- * tests/scratch_test.c runs it against a synthetic song. */
+ * A ring between pcmbuf and the mixer is read at the platter's speed while a
+ * hand is on it. Runs in the mixer callback: no allocation, locks or I/O. */
 
 #define SCR_RING_BITS 18
 #define SCR_RING      (1u << SCR_RING_BITS)   /* frames: 5.9 s at 44.1 kHz */
@@ -136,11 +122,9 @@ static void scr_filter(const void **start, size_t *size, pcm_play_callback_type 
     {
         scr_live = false;
         float fs = (float)scr_fs;
-        /* The finger is only read every frame or two, so the needle moves
-         * at the hand's speed, arriving where the hand put the record just
-         * as the next move comes: a steady hand is a steady pitch, not a
-         * lurch and a stop each frame. The motor brings it up to speed in
-         * about 0.3 s and lets it coast down a little slower. */
+        /* The finger is read only every frame or two, so the needle moves at the
+                 * hand's speed to arrive as the next move comes: a steady hand is a
+                 * steady pitch, not a lurch and a stop each frame. */
         float want = 0, follow;
         if (held)
         {

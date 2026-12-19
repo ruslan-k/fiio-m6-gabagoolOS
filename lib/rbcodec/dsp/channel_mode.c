@@ -56,7 +56,7 @@ static struct channel_mode_data
     .mode = SOUND_CHAN_STEREO
 };
 
-/* SloppyOS: left and right swapped, after the mode (Settings > Sound) */
+/* GabagoolOS: left and right swapped, after the mode (Settings > Sound) */
 static bool channel_mode_swap = false;
 
 #if 0
@@ -165,7 +165,7 @@ void channel_mode_set_config(int value)
                     value != SOUND_CHAN_STEREO || channel_mode_swap);
 }
 
-/* SloppyOS: swap left and right on top of whatever the mode does */
+/* GabagoolOS: swap left and right on top of whatever the mode does */
 void channel_mode_set_swap(int swap)
 {
     if ((bool)swap == channel_mode_swap)

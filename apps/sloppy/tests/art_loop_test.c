@@ -1,27 +1,6 @@
-/* Build like art_miss_test.c (the sim include flags, this file in place of
- * ui_test.c, no other sources). Run: ./art-loop-test
- *
- * The R1 freeze of 2026-10-23: a database update after USB mode, a card of
- * 1700 albums whose covers are being made, and the UI loop stuck 88 s, then
- * for good, in 'art make'. Rockbox threads on the R1 take turns on one OS
- * thread, so this runs them the same way: the UI loop here, the cover
- * thread as a coroutine that runs only when the UI waits or the cover
- * thread is scheduled. The tag database scanner is a turn of TC_TURN_MS
- * that it takes when the UI waits and on every 17th yield the UI makes
- * (thread.c's aging: priority 20 against the UI's 16). Rockbox's JPEG
- * decoder yields once per row; ROWS of them for a cover.
- *
- * Checked: the UI loop never goes LOOP_MAX_MS without coming round (the
- * watchdog says "stuck" at 1000), every cover is made, a library reload
- * mid-cover is safe, and USB mode finds no file of the thread open.
- *
- * And the R1 stalls of 2026-10-23 (build 123a36bb27): 2-3 s in the art
- * step, four times in the one-time rebuild of 1700 covers. A card where
- * every lookup the UI makes costs CARD_MS, 2000 albums: the art step
- * never holds a pass over STEP_MAX_MS, through a full rebuild, a library
- * update that changes every cover (the check of the old ones, the prune,
- * the remake), Cover Flow's neighbours asked for meanwhile, and a boot
- * that walks them all. */
+/* Build like art_miss_test.c. Rockbox threads take turns on one OS thread, so
+ * the cover thread runs as a coroutine beside the UI loop; checks the loop never
+ * goes LOOP_MAX_MS (watchdog "stuck" at 1000) or STEP_MAX_MS on a slow card. */
 #define _XOPEN_SOURCE 600
 #include <ucontext.h>
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"   /* ucontext: still works on macOS */
@@ -104,7 +83,7 @@ unsigned sleep(unsigned t) { (void)t; if (in_art) to_ui(); else ui_wait(); retur
 static char root[256];
 const char *sl_net_card_root(void) { return root; }   /* "Set as wallpaper" reads the card by its real path */
 static int open_fds, card_ms;
-/* a busy card under memory pressure: now and then one lookup takes this long (a test R1: 100-485 ms "in covers") */
+/* a busy card under memory pressure: now and then one lookup takes this long (100-485 ms seen) */
 static int spike_every, spike_ms, card_lookups;
 static void card(void)
 {
@@ -195,7 +174,7 @@ static void library(void)
 /* no covers on the card at all: every album to be made */
 static void fresh(void)
 {
-    char b[600]; snprintf(b, sizeof b, "rm -rf %s/.rockbox/sloppy/thumbs", root); system(b);
+    char b[600]; snprintf(b, sizeof b, "rm -rf %s/.rockbox/gabagool/thumbs", root); system(b);
     thumb_generation = 0; sl_art_init(); sl_art_reset();
 }
 static int made(void) { int n = 0; for (int a = 0; a < N; a++) n += sl_art_src(a, SL_ART_GRID) != NULL; return n; }
@@ -277,7 +256,7 @@ static void big_library(void)
     passes = big_run(400000);
     if (upd > worst_step) worst_step = upd;
     assert(made_all() == N);
-    snprintf(b, sizeof b, "%s/.rockbox/sloppy/thumbs/g%08x", root, thumb_generation - 1);
+    snprintf(b, sizeof b, "%s/.rockbox/gabagool/thumbs/g%08x", root, thumb_generation - 1);
     struct stat st;
     assert(stat(b, &st) != 0);             /* the old generation is gone */
     printf("PASS: a library update that changes every cover: checked, pruned, remade; "
@@ -294,11 +273,9 @@ static void big_library(void)
     card_ms = 0; card_clock = false;
 }
 
-/* The walk's lookups on a slow card: a boot with 1,724 covers all made (a
- * test R1's library), every lookup 20 ms, then one in 50 of the UI's taking
- * 400 ms. What the UI loop is held per pass, as the R1's lag lines count it:
- * the walk's lookups are on the finder's thread (slept there for real, not
- * counted), so only the UI's own are. */
+/* The walk's lookups on a slow card: 1,724 covers, each lookup 20 ms, one in 50
+ * of the UI's 400 ms. The walk's own run on the finder's thread, so only the
+ * UI's count toward what the loop is held per pass. */
 static int find_ms, find_lookups;
 static bool test_find(const char *p)
 {

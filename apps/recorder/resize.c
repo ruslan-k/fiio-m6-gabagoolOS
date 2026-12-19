@@ -147,6 +147,51 @@ int recalc_dimension(struct dim *dst, struct dim *src)
     )
 #endif
 
+#if defined(HAVE_SLOPPY_UI) && !defined(PLUGIN)
+/* GabagoolOS: a picture being scaled gave the other threads a turn at every
+   row, 8,000 times a cover, and each turn let the card be read and a frame
+   be drawn: a cover made while music played took 7 to 18 s on an R1. It now
+   gives way every IMG_TURN_TICKS: at one tick a cover still took 3 to 5 s
+   beside an MP3 (the codec and the screen each take a longer turn than
+   that), and Now Playing shows its small stand-in until then. And the
+   thread that asks for it (img_set_hurry: the audio thread, with a key
+   waiting on it) is told false here, which ends the picture as any failed
+   read does. */
+#define IMG_TURN_TICKS 3
+static bool (*img_hurry_fn)(void);
+static unsigned int img_hurry_thread;
+
+void img_set_hurry(bool (*fn)(void))
+{
+    img_hurry_fn = fn;
+    img_hurry_thread = fn ? thread_self() : 0;
+}
+
+bool img_give_way(void)
+{
+    static unsigned int who;
+    static long at;
+    unsigned int me = thread_self();
+
+    if (who != me)
+    {
+        /* another picture's thread had its turn between: this turn starts here */
+        who = me;
+        at = current_tick;
+    }
+    else if (current_tick - at >= IMG_TURN_TICKS)
+    {
+        yield();
+        who = me;
+        at = current_tick;
+    }
+
+    return !(img_hurry_fn && me == img_hurry_thread && img_hurry_fn());
+}
+#else
+#define img_give_way() (yield(), true)
+#endif
+
 /* horizontal area average scaler */
 static bool scale_h_area(void *out_line_ptr,
                          struct scaler_context *ctx, bool accum)
@@ -168,7 +213,8 @@ static bool scale_h_area(void *out_line_ptr,
     oxe = 0;
     mul = 0;
     /* give other tasks a chance to run */
-    yield();
+    if (!img_give_way())
+        return false;
     for (ix = 0; ix < (unsigned int)ctx->src->width; ix++)
     {
         oxe += h_o_val;
@@ -389,7 +435,8 @@ static bool scale_h_linear(void *out_line_ptr, struct scaler_context *ctx,
     /* The error is set so that values are initialized on the first pass. */
     ixe = h_o_val;
     /* give other tasks a chance to run */
-    yield();
+    if (!img_give_way())
+        return false;
     for (ox = 0; ox < (uint32_t)ctx->bm->width; ox++)
     {
 #ifdef HAVE_LCD_COLOR

@@ -1,8 +1,6 @@
-/* For run-scan-test.sh (macOS, DYLD_INSERT_LIBRARIES): once a commit has
- * opened database_tmp.tcd to read it, every read-only open of the master
- * index fails, as when the card goes away under a commit (a USB hand-over).
- * commit() opens the master for writing first, then each build_index()
- * opens it read-only, which is where the database used to be deleted. */
+/* For run-scan-test.sh (DYLD_INSERT_LIBRARIES): once a commit has opened
+ * database_tmp.tcd, every read-only open of the master index fails, as when the
+ * card goes away under a commit; build_index() must not delete the database. */
 #include <fcntl.h>
 #include <stdarg.h>
 #include <string.h>

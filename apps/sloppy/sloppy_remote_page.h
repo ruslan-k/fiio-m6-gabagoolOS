@@ -1,15 +1,14 @@
 /* GabagoolOS internals. GPLv2+. */
-/* The phone remote's page (sloppy_net.c serves it at /), made by
- * sloppy-dev/remote/mkpage.py from remote.html: edit that, not this. One
- * file, no fonts or scripts from anywhere else; it asks the player for the
- * rest, its manifest and icons too. */
+/* The phone remote's page (sloppy_net.c serves it at /), made by sloppy-dev/remote/mkpage.py from
+ * remote.html: edit that, not this. Nothing from anywhere else; it asks the player for the rest,
+ * manifest and icons too. */
 #ifndef SLOPPY_REMOTE_PAGE_H
 #define SLOPPY_REMOTE_PAGE_H
 static const char sl_remote_html[] =
     "<!doctype html>\n"
     "<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n"
-    "<meta name=\"theme-color\" content=\"#0d1219\" media=\"(prefers-color-scheme: dark)\">\n"
+    "<meta name=\"theme-color\" content=\"#101010\" media=\"(prefers-color-scheme: dark)\">\n"
     "<meta name=\"theme-color\" content=\"#f1f4f7\" media=\"(prefers-color-scheme: light)\">\n"
     "<meta name=\"color-scheme\" content=\"dark light\">\n"
     "<meta name=\"mobile-web-app-capable\" content=\"yes\">\n"
@@ -21,7 +20,7 @@ static const char sl_remote_html[] =
     "<link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\">\n"
     "<title>GabagoolOS Remote</title>\n"
     "<style>\n"
-    ":root{--bg:#0d1219;--card:#18202b;--card2:#242f3d;--text:#fff;--sub:#b3bfcb;--dim:#7d8a98;--line:rgba(179,191,203,.14);--track:rgba(255,255,255,.16);\n"
+    ":root{--bg:#101010;--card:#181818;--card2:#282828;--text:#fff;--sub:#b8b8b8;--dim:#888888;--line:rgba(184,184,184,.14);--track:rgba(255,255,255,.16);\n"
     "--acc:#72d8cd;--acct:#72d8cd;--ink:#182735;--sh:0 1px 0 rgba(255,255,255,.04) inset;--glow:.10;\n"
     "--f:-apple-system,BlinkMacSystemFont,system-ui,\"Segoe UI\",Roboto,\"Noto Sans\",\"PingFang SC\",\"Microsoft YaHei\",sans-serif;\n"
     "--fast:120ms;--page:220ms;--slow:320ms;--ease:cubic-bezier(.2,.8,.2,1)}\n"

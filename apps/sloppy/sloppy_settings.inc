@@ -1,25 +1,10 @@
-/* Settings: its home page, the words every Settings page is built from, and
- * the pages for sound, buttons, the control centre, time and power, and
- * lyrics colour. Most of these drive Rockbox's own settings; the rest are
- * GabagoolOS settings in settings_list.c. Included from sloppy.c. */
+/* Settings: the home page, the row builders every page uses, and the sound,
+ * buttons, control centre, time and power, and lyrics pages. Included from sloppy.c. */
 
-/* ------------------------------------------------------------ vocabulary */
-/* Every Settings page is built from these and nothing else, so one page
- * reads like the next:
- *   set_group    small capitals over a rounded card that holds rows
- *   set_row      icon, name, the value now and a chevron: opens a page
- *   set_link     the same for a page opened by a callback (set_link_sub:
- *                with a line under the name); in Tiles mode all three are tiles
- *   set_action   the same row, doing something of its own when tapped
- *   set_check    one choice of several, ticked when it is the one
- *   set_danger   a row that resets or forgets, in red, no chevron
- *   opt_switch   a name, a line on it if it needs one, and a switch
- *   opt_slider   a name, its value and a slider under them
- *   opt_label    a name over the choices of opt_chips
- *   set_text     words inside a card: a readout, an explanation
- *   opt_note     words under a card, on what the rows above it do
- * One row height, one inset, one icon size, one hairline between rows,
- * one press. Zule keeps its own look: capitals on black, no panels. */
+/* vocabulary */
+/* Every Settings page is built only from these set_* and opt_* builders, so
+ * one page reads like the next: one row height, inset, icon size, hairline and
+ * press. In Tiles mode set_row, set_link and set_link_sub are tiles; Zule keeps capitals on black. */
 /* Big icons (Customization > Settings layout): bigger icons, and rows and
  * tiles grown to keep the same air around them. Zule keeps its own look:
  * capitals with no icons beside them, so nothing to grow. */
@@ -58,7 +43,7 @@ static int set_text_w(const char *s, const lv_font_t *f)
     return lv_text_get_width(s, strlen(s), f, 0);
 }
 /* Capitals for a header, Latin-1 letters too (é to É), so "Réglages"
- * never reads "RéGLAGES": sl_upper does both now */
+ * never reads "RéGLAGES": sl_upper does both */
 static const char *set_caps(const char *s, char *buf, size_t n) { return sl_upper(s, buf, n); }
 /* A hairline between two rows, from the words on, as the cards' edge. A
  * group remembers (bit 0 of its user data) when the next row belongs to
@@ -159,6 +144,15 @@ static lv_obj_t *set_text(lv_obj_t *g, const char *s, uint32_t color)
     lv_obj_set_style_pad_hor(r, SL_INSET, 0);
     lv_obj_set_style_pad_ver(r, SET_PAD_V, 0);
     lv_obj_t *l = text(r, s, &ss_regular_18, color);
+    {   /* the last two words go together, in whatever language: "undone." had sat alone */
+        static char kept[512];
+        const char *t = lv_label_get_text(l), *sp = strrchr(t, ' ');
+        if (sp && sp != strchr(t, ' ') && strlen(t) + 2 < sizeof kept)
+        {
+            snprintf(kept, sizeof kept, "%.*s\xc2\xa0%s", (int)(sp - t), t, sp + 1);
+            lv_label_set_text(l, kept);
+        }
+    }
     lv_obj_set_width(l, w);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     set_align(l);
@@ -245,11 +239,9 @@ static lv_obj_t *set_action(lv_obj_t *g, const char *sym, uint32_t tint, const c
     if (cb) on_click(r, cb, ud);
     return r;
 }
-/* Tiles mode reaches past the hubs: on every page under Settings a row
- * that only opens another page (set_row, set_link, set_link_sub) is a
- * tile, in the grid, sizes and corner value of Settings' own tiles, over
- * its group's card; the rows that set something stay in the card under
- * the tiles, full width. Zule never has tiles. */
+/* Tiles mode: on every page under Settings, a row that only opens another page
+ * (set_row, set_link, set_link_sub) is a tile over its group's card; rows that
+ * set something stay in the card. Zule never has tiles. */
 static bool set_tiles_on(void) { return global_settings.sloppy_settings_tiles == 1 && !sl_zune(); }
 #define SET_TILE_ONLY 0x1000000u   /* or'd into a tint: the icon is the tile's, the row goes without one */
 static lv_obj_t *set_link_tile(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *t2,
@@ -461,10 +453,8 @@ static lv_obj_t *set_check(lv_obj_t *g, const char *sym, uint32_t tint, const ch
     if (cb) on_click(r, cb, ud);
     return r;
 }
-/* One choice of several that is easier seen than named (a theme, a
- * wallpaper, a layout): set_check with a picture where the icon goes and a
- * line under the name. Children: name, tick, picture, line (when given);
- * the caller draws in the picture, SET_PIC_W by SET_PIC_H. */
+/* set_check with a picture in the icon's place and a line under the name.
+ * Children: name, tick, picture, line (when given); the caller draws the picture, SET_PIC_W by SET_PIC_H. */
 static lv_obj_t *set_pick(lv_obj_t *g, const char *t1, const char *t2, bool on, lv_event_cb_t cb, void *ud)
 {
     int tx = SL_INSET + SET_PIC_W + SL_GUTTER, tick = set_text_w(LV_SYMBOL_OK, &sl_sym_18);
@@ -758,15 +748,19 @@ static lv_obj_t *set_slider_row(lv_obj_t *c, const char *label, const char *valu
     return r;
 }
 /* - and +: a step each tap, steps on while held; then saved, as a drag's
- * let-go is (small sliders on a small screen: a user asked, GitHub #3) */
+ * let-go is */
 #define OPT_STEP_W 44
 static void opt_step(lv_obj_t *btn, int dir)
 {
     lv_obj_t *s = lv_obj_get_child(lv_obj_get_parent(btn), 2);
-    int v = lv_slider_get_value(s) + dir;
-    if (v < lv_slider_get_min_value(s) || v > lv_slider_get_max_value(s)) return;
-    lv_slider_set_value(s, v, LV_ANIM_OFF);
-    lv_obj_send_event(s, LV_EVENT_VALUE_CHANGED, NULL);
+    int from = lv_slider_get_value(s);
+    /* on to the next value the row keeps: a row that snaps (5 % steps) put a step of 1 straight back */
+    for (int v = from + dir; v >= lv_slider_get_min_value(s) && v <= lv_slider_get_max_value(s); v += dir)
+    {
+        lv_slider_set_value(s, v, LV_ANIM_OFF);
+        lv_obj_send_event(s, LV_EVENT_VALUE_CHANGED, NULL);
+        if (lv_slider_get_value(s) != from) return;
+    }
 }
 static void opt_step_cb(lv_event_t *e)
 {
@@ -793,6 +787,26 @@ static void opt_step_cb(lv_event_t *e)
     }
 }
 static void opt_step_none(lv_event_t *e) { (void)e; }
+/* A slider row's - and + (child 2 is the track), the low end's key at the track's
+ * low end (the right in Hebrew and Arabic). A step sends the slider's own
+ * VALUE_CHANGED and RELEASED, so the row's callback takes it as a drag. */
+static void opt_steps_add(lv_obj_t *r)
+{
+    lv_obj_t *s = lv_obj_get_child(r, 2);
+    /* the track's own y as set: lv_obj_get_y() is 0 until a layout pass, which put - and + at the row's top edge */
+    int sx = SL_INSET + OPT_STEP_W + SL_SP_S, cy = lv_obj_get_style_y(s, LV_PART_MAIN) + SL_TRACK_H / 2;
+    lv_obj_set_width(s, SET_INNER - 2 * sx);
+    lv_obj_set_x(s, sx);
+    if (set_rtl()) lv_obj_set_style_base_dir(s, LV_BASE_DIR_RTL, 0);   /* the track runs the way its keys sit: low on the right */
+    for (int k = 0; k < 2; k++)
+    {
+        lv_obj_t *b = icon_btn(r, k ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS, OPT_STEP_W, opt_step_none, NULL);   /* its steps: opt_step_cb */
+        lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_hex(C_TEXT), 0);   /* on the card, light or dark */
+        bool right = (k == 1) != set_rtl();
+        lv_obj_set_pos(b, right ? SET_INNER - SL_INSET - OPT_STEP_W : SL_INSET, cy - OPT_STEP_W / 2);
+        lv_obj_add_event_cb(b, opt_step_cb, LV_EVENT_ALL, (void *)(intptr_t)(k ? 1 : -1));
+    }
+}
 static void opt_reset_cb(lv_event_t *e)
 {
     lv_obj_t *r = lv_obj_get_parent(lv_event_get_current_target(e));
@@ -814,21 +828,7 @@ static lv_obj_t *opt_slider(lv_obj_t *c, const char *label, int min, int max, in
     lv_slider_set_value(s, value < min ? min : value > max ? max : value, LV_ANIM_OFF);
     lv_obj_add_event_cb(s, opt_slider_cb, LV_EVENT_VALUE_CHANGED, (void *)o);
     lv_obj_add_event_cb(s, opt_slider_cb, LV_EVENT_RELEASED, (void *)o);
-    /* the track between a - and a + (children 3, 4): the low end's key at
-     * the slider's low end, which is the right in Hebrew and Arabic */
-    /* the track's own y as set: lv_obj_get_y() is 0 until a layout pass, which put - and + at the row's top edge */
-    int sx = SL_INSET + OPT_STEP_W + SL_SP_S, cy = lv_obj_get_style_y(s, LV_PART_MAIN) + SL_TRACK_H / 2;
-    lv_obj_set_width(s, SET_INNER - 2 * sx);
-    lv_obj_set_x(s, sx);
-    if (set_rtl()) lv_obj_set_style_base_dir(s, LV_BASE_DIR_RTL, 0);   /* the track runs the way its keys sit: low on the right */
-    for (int k = 0; k < 2; k++)
-    {
-        lv_obj_t *b = icon_btn(r, k ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS, OPT_STEP_W, opt_step_none, NULL);   /* its steps: opt_step_cb */
-        lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_hex(C_TEXT), 0);   /* on the card, light or dark */
-        bool right = (k == 1) != set_rtl();
-        lv_obj_set_pos(b, right ? SET_INNER - SL_INSET - OPT_STEP_W : SL_INSET, cy - OPT_STEP_W / 2);
-        lv_obj_add_event_cb(b, opt_step_cb, LV_EVENT_ALL, (void *)(intptr_t)(k ? 1 : -1));
-    }
+    opt_steps_add(r);                    /* the track between a - and a + (children 3, 4) */
     if (o->reset)
     {
         /* Reset (the row's last), beside the value's own words, while it is off its default */
@@ -842,7 +842,7 @@ static lv_obj_t *opt_slider(lv_obj_t *c, const char *label, int min, int max, in
     return r;
 }
 
-/* ---------------------------------------------------------- settings home */
+/* settings home */
 /* One table: the list and the tiles are both drawn from it, so the two
  * layouts always hold the same things in the same order. The value is
  * what the thing is set to now, where that says something. */
@@ -877,9 +877,10 @@ static const char *set_v_sounds(void)
 }
 static const char *set_v_theme(void)
 {
-    static const char *const themes[] = { "Dark", "Light", "True dark", "Zule" };
+    static const char *const themes[] = { "Dark", "Light", "True dark", "Zule", "Night watch", "Bold panels", "Highlighter" };
     int th = global_settings.sloppy_theme;
-    return themes[th >= 0 && th < 4 ? th : 0];
+    if (sl_navy() && !sl_comic()) return "Navy";
+    return themes[th >= 0 && th < 7 ? th : 0];
 }
 static const char *set_v_notes(void) { return notes_on() ? "On" : "Off"; }
 static const char *set_v_library(void)
@@ -900,6 +901,7 @@ static const struct set_entry set_entries[] = {
     { LV_SYMBOL_PLAY, 0xe8408a, "Playback", NULL, 0x20002 },
     { LV_SYMBOL_VOLUME_MAX, 0xf0602f, "Sound", NULL, 0x2000d },
     { LV_SYMBOL_BELL, 0x8b6fd6, "Sound effects", set_v_sounds, 0x2000a },
+    { LV_SYMBOL_COPY, 0x9b5de5, "Themes", set_v_themes, 0x2002f },
     { LV_SYMBOL_IMAGE, 0xd93fa0, "Customization", set_v_theme, 0x20003 },
     { LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Screen sleep", screen_sleep_row_text, 0x2000c },
     { LV_SYMBOL_KEYBOARD, 0xb8894f, "Buttons", NULL, 0x2000e },
@@ -908,9 +910,10 @@ static const struct set_entry set_entries[] = {
     { LV_SYMBOL_AUDIO, 0x4f7fe0, "Library", set_v_library, ACT_LIBRARY },
     { LV_SYMBOL_REFRESH, 0x2f9e8f, "Software update", set_v_update, 0x2002b },
     { LV_SYMBOL_SETTINGS, 0x66738a, "Advanced", NULL, 0x20017 },
+    { LV_SYMBOL_HOME, 0x1a3665, "About", NULL, 0x2002e },
 };
 static const struct set_section set_sections[] = {
-    { "CONNECTIONS", 0, 4 }, { "SOUND", 4, 3 }, { "DISPLAY AND CONTROLS", 7, 3 }, { "DEVICE", 10, 5 },
+    { "CONNECTIONS", 0, 4 }, { "SOUND", 4, 3 }, { "DISPLAY AND CONTROLS", 7, 4 }, { "DEVICE", 11, 6 },
 };
 /* Customization and Library are hubs too, mostly ways on to other pages:
  * drawn from tables as Settings is, so the Tiles layout carries through */
@@ -922,17 +925,28 @@ static const char *set_v_home(void)
 }
 static const char *set_v_set_layout(void) { return global_settings.sloppy_settings_tiles == 1 ? "Tiles" : "List"; }
 static const char *set_v_icon(void) { return global_settings.sloppy_skull_icon ? "Angular skull" : "Classic cog"; }
-static const char *set_v_usb(void) { return global_settings.sloppy_usb_classic ? "Classic" : "Gabagool"; }
-static const char *set_v_lock_player(void) { return global_settings.sloppy_lock_off ? "Off" : global_settings.sloppy_lock_player ? "Small cover" : "Big cover"; }   /* the names on its page */
+static const char *set_v_usb(void) { return usblogo_have() ? "Your picture" : global_settings.sloppy_usb_classic ? "Classic" : "Gabagool"; }
+static const char *set_v_lock_player(void)   /* the names on its page */
+{
+    static const char *const n[] = { "Big cover", "Small cover", "Blurred cover", "Full-screen cover" };
+    int v = global_settings.sloppy_lock_player;
+    return global_settings.sloppy_lock_off ? "Off" : n[v >= 0 && v < 4 ? v : 0];
+}
 static const char *set_v_np(void) { return global_settings.sloppy_np_style == 3 ? "Waveform" : global_settings.sloppy_np_style == 2 ? "Centred" : global_settings.sloppy_np_style ? "Classic" : "Glass"; }
-static const char *set_v_cf(void) { return global_settings.sloppy_cf_vertical ? "Vertical" : "Horizontal"; }
+static const char *set_v_cf(void)
+{
+    int v = global_settings.sloppy_cf_vertical;
+    return v == 1 ? "Vertical" : v == 2 ? "Horizontal, the other way" : "Horizontal";   /* as Cover Flow reads it */
+}
 static const char *lang_name_now(void);
 static const char *set_v_text_size(void) { return text_size_names[sl_text_step]; }
 static const char *kb_v_now(void);
 static const char *lyr_v_now(void);
 static const char *set_v_saver(void);
+static const char *set_v_bootlogo(void);
 static const struct set_entry set_custom_entries[] = {
-    { LV_SYMBOL_EYE_OPEN, 0x6c63ff, "Theme", set_v_theme, 0x20004 },
+    { LV_SYMBOL_COPY, 0x9b5de5, "Themes", set_v_themes, 0x2002f },
+    { LV_SYMBOL_EYE_OPEN, 0x6c63ff, "Colours", set_v_theme, 0x20004 },
     { LV_SYMBOL_TINT, 0xf0602f, "Accent color", NULL, 0x20005 },
     { LV_SYMBOL_HOME, 0x1fb39a, "Home layout", set_v_home, 0x20009 },
     { LV_SYMBOL_LIST, 0x4f7fe0, "Settings layout", set_v_set_layout, 0x2001d },
@@ -944,13 +958,14 @@ static const struct set_entry set_custom_entries[] = {
     { LV_SYMBOL_AUDIO, 0x2f8de4, "Now Playing", set_v_np, 0x20016 },
     { LV_SYMBOL_IMAGE, 0xb8743a, "Cover Flow", set_v_cf, 0x2001a },
     { LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Screensaver", set_v_saver, 0x20028 },
+    { LV_SYMBOL_IMAGE, 0x8a5cf0, "Start picture", set_v_bootlogo, 0x2002d },
     { SL_SYM_GLOBE, 0x0aa9c7, "Language", lang_name_now, 0x20013 },
     { LV_SYMBOL_EDIT, 0xe89a1c, "Text size", set_v_text_size, 0x20014 },
     { LV_SYMBOL_KEYBOARD, 0x4f7fe0, "Keyboards", kb_v_now, 0x20020 },
     { LV_SYMBOL_AUDIO, 0x8b6fd6, "Lyrics", lyr_v_now, 0x20011 },
 };
 static const struct set_section set_custom_sections[] = {
-    { "APPEARANCE", 0, 6 }, { "WALLPAPERS", 6, 6 }, { "TEXT", 12, 4 },
+    { "APPEARANCE", 0, 7 }, { "WALLPAPERS", 7, 7 }, { "TEXT", 14, 4 },
 };
 static const char *set_v_count(int n)
 {
@@ -976,17 +991,11 @@ static const struct set_entry set_library_entries[] = {
 };
 static const struct set_section set_library_sections[] = { { "EXPLORE", 0, 5 }, { "OPTIONS", 5, 1 }, { "MAINTENANCE", 6, 2 } };
 
-/* Settings as tiles: the Cards home's own cards (home_card), two across:
- * the icon at the leading top, the name under it and what it is set to
- * under the name, every tile in a grid as tall as the next. The first of
- * an odd group spans the row, so every group closes square: a wide tile
- * lies down, its icon beside its words. One across (all lying down) when
- * the words would not fit two. Children: name, value (when given), icon,
- * as set_row's, for screen_sleep_row_track(). */
-#define SET_TILE_ICON (set_big() ? 72 : 56)   /* a tile's icon; Big icons: as the rows' grow, by about a third */
-#define SET_TILE_PAD  SL_INSET               /* 20: the tile's edge to its icon and to its words, both ways */
-#define SET_TILE_GAP  (SL_SP_S + SL_SP_XS)   /* 12: icon to name, as the Cards home's cards */
-#define SET_TILE_WIDE_X (SET_TILE_PAD + SET_TILE_ICON + SL_GUTTER)   /* a wide tile's words, after its icon */
+/* Settings as tiles: two across (one when the words won't fit), all as tall as
+ * the tallest, an odd group's first spanning the row. Children: name, value
+ * (when given), icon, as set_row's, for screen_sleep_row_track(). */
+#define SET_METRO_PAD 12                     /* a tile's edge to its words, as the home's names */
+#define SET_METRO_FOOT 10                    /* the words' foot to the tile's */
 static int set_tile_across;
 static bool set_words_fit(const char *s, const lv_font_t *f, int w)
 {
@@ -1004,10 +1013,10 @@ static bool set_words_fit(const char *s, const lv_font_t *f, int w)
 }
 static void set_tiles_measure(const struct set_entry *entries, int n)
 {
-    int w = HOME_CARD_W - 2 - 2 * SL_INSET;            /* a tile's words, inside its hairline */
+    int w = HOME_CARD_W - 2 * SET_METRO_PAD;          /* a tile's words */
     set_tile_across = 2;
     for (int i = 0; i < n; i++)
-        if (!set_words_fit(sl_tr(entries[i].name), &ss_semibold_21, w)) { set_tile_across = 1; break; }
+        if (!set_words_fit(sl_tr(entries[i].name), &ss_regular_18, w)) { set_tile_across = 1; break; }
 }
 static lv_obj_t *set_tiles(lv_obj_t *body, const char *label)
 {
@@ -1042,60 +1051,84 @@ static void set_tile_cb(lv_event_t *e)
  * name keeps a copy of its words for laying the tile out again */
 static void set_tile_name_free(lv_event_t *e) { lv_free(lv_obj_get_user_data(lv_event_get_current_target(e))); }
 static const char *set_tile_name(lv_obj_t *t) { return lv_obj_get_user_data(lv_obj_get_child(t, 0)); }
-/* a tile's ground: its icon's colour, a breath of it laid flat over the
- * card (a gradient this faint steps in bands on the 16-bit panel); under
- * the finger the breath doubles, so the tile lights in its own colour */
+/* Settings' tiles are the Tiles home's: flat, square cornered, dark (the card's
+ * colour in Light), the icon in the setting's colour; pressed, the tile takes that colour. */
+static uint32_t set_metro_icon_ink;
+/* a setting's colour, bright enough to read on a dark tile, deep enough
+ * on a light one */
+static uint32_t set_metro_bright(uint32_t tint)
+{
+    lv_color_hsv_t hsv = lv_color_rgb_to_hsv((tint >> 16) & 255, (tint >> 8) & 255, tint & 255);
+    if (sl_theme() == 1) { if (hsv.v > 72) hsv.v = 72; }
+    else if (hsv.v < 88) hsv.v = 88;
+    if (hsv.s > 15 && hsv.s < 55) hsv.s = 55;
+    lv_color_t c = lv_color_hsv_to_rgb(hsv.h, hsv.s, hsv.v);
+    return (uint32_t)c.red << 16 | (uint32_t)c.green << 8 | c.blue;
+}
 static void set_tile_skin(lv_obj_t *t, uint32_t tint)
 {
+    uint32_t g = sl_theme() == 2 ? 0x141414 : C_CARD;
+    set_metro_icon_ink = set_metro_bright(tint);
     lv_obj_set_style_pad_all(t, 0, 0);
-    lv_obj_set_style_bg_color(t, set_tint_on(tint, C_CARD, SET_TINT), 0);
-    lv_obj_set_style_bg_color(t, set_tint_on(tint, C_CARD, SET_TINT * 3), LV_STATE_PRESSED);
+    lv_obj_set_style_radius(t, 0, 0);
+    lv_obj_set_style_border_width(t, 0, 0);
+    lv_obj_set_style_shadow_opa(t, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(t, lv_color_hex(g), 0);
+    lv_obj_set_style_bg_color(t, lv_color_mix(lv_color_hex(set_metro_icon_ink), lv_color_hex(g), 40), LV_STATE_PRESSED);
 }
+/* the drawn icon a Settings tile wears, by its name (0: its symbol) */
+static int set_metro_icon(const char *name)
+{
+    static const struct { const char *name; uint8_t ic; } k[] = {
+        { "Bluetooth", IC_BLUETOOTH }, { "Wi-Fi", IC_WIFI }, { "Scrobbling", IC_SCROBBLE }, { "Music servers", IC_SERVER },
+        { "Playback", IC_PLAYBACK }, { "Sound", IC_SOUND }, { "Sound effects", IC_BELL }, { "Customization", IC_CUSTOMIZE },
+        { "Themes", IC_THEMES },
+        { "Screen sleep", IC_MOON }, { "Buttons", IC_BUTTONS }, { "Notification Center", IC_NOTES },
+        { "Time and power", IC_POWER }, { "Library", IC_LIBRARY }, { "Software update", IC_UPDATE },
+        { "Advanced", IC_COG }, { "About", IC_ABOUT },
+        { "All songs", IC_SONGS }, { "Albums", IC_ALBUMS }, { "Artists", IC_ARTISTS }, { "Album artists", IC_ARTISTS },
+        { "Files", IC_FILES }, { "Library options", IC_COG }, { "Update database", IC_UPDATE },
+        { "Theme", IC_SUN }, { "Colours", IC_SUN }, { "Lock screen", IC_LOCK }, { "Now Playing", IC_ALBUMS }, { "Equalizer", IC_SPECTRUM },
+        { "Headphones", IC_HEADPHONES }, { "Podcasts", IC_PODCAST },
+    };
+    for (unsigned i = 0; i < ARRAYLEN(k); i++) if (!strcmp(k[i].name, name)) return k[i].ic;
+    return 0;
+}
+#define SET_METRO_ICON(sz) ((sz) == 1 ? (set_big() ? 88 : 72) : (set_big() ? 96 : 80))
 /* a tile w wide with room for lines of name: its children (name, the value
  * when there is one, icon) put in their places. Positions are inside the
  * hairline, so the words keep the group headers' inset. */
 static void set_tile_place(lv_obj_t *t, int w, int lines)
 {
-    bool rtl = set_rtl(), wide = w > HOME_CARD_W;
-    int lh = lv_font_get_line_height(&ss_semibold_21), deep = sl_line_h(&ss_semibold_21) - lh;
-    int vh = lv_font_get_line_height(&ss_regular_16);
-    int n = (int)lv_obj_get_child_count(t), iw = w - 2;
+    bool wide = w > HOME_CARD_W;
+    const lv_font_t *nf = &ss_regular_18;
+    int lh = lv_font_get_line_height(nf), vh = lv_font_get_line_height(&ss_regular_16);
+    int n = (int)lv_obj_get_child_count(t);
     lv_obj_t *a = lv_obj_get_child(t, 0), *b = n == 3 ? lv_obj_get_child(t, 1) : NULL, *ic = lv_obj_get_child(t, n - 1);
     bool shows = b && *lv_label_get_text(b);
-    int tx = wide ? SET_TILE_WIDE_X : SET_TILE_PAD, tw = iw - tx - SL_INSET;
-    int own = set_text_h(set_tile_name(t), &ss_semibold_21, tw) > lh * 3 / 2 ? lh * 2 : lh;
-    int h, y;
-    if (wide)
-    {
-        /* lying down: the icon, and the name over its value centred on it */
-        h = 2 + 2 * SET_TILE_PAD + LV_MAX(SET_TILE_ICON, own + vh + deep);   /* alone on its row: its own lines */
-        y = (h - 2 - own - (shows ? vh : 0)) / 2;
-        lv_obj_align(ic, LV_ALIGN_TOP_LEFT, rtl ? iw - SET_TILE_PAD - SET_TILE_ICON : SET_TILE_PAD, (h - 2 - SET_TILE_ICON) / 2);
-    }
-    else
-    {
-        /* standing: the icon, the name under it, the value under the name;
-         * room for a value on every tile, so every tile with a one-line
-         * name is one height, with or without a value */
-        h = 2 + 2 * SET_TILE_PAD + SET_TILE_ICON + SET_TILE_GAP + lh * lines + vh + deep;
-        y = SET_TILE_PAD + SET_TILE_ICON + SET_TILE_GAP;
-        lv_obj_align(ic, LV_ALIGN_TOP_LEFT, rtl ? iw - SET_TILE_PAD - SET_TILE_ICON : SET_TILE_PAD, SET_TILE_PAD);
-    }
+    int tw = w - 2 * SET_METRO_PAD;
+    int own = set_text_h(set_tile_name(t), nf, tw) > lh * 3 / 2 ? lh * 2 : lh;
+    int words = own + (shows ? vh : 0);
+    int isz = lv_obj_get_style_width(ic, 0), h;
+    h = wide ? HOME_CARD_W : LV_MAX(HOME_CARD_W, SET_METRO_PAD + isz + SL_SP_S + lh * lines + vh + SET_METRO_FOOT);
+    int ny = h - SET_METRO_FOOT - words;
     lv_obj_set_size(t, w, h);
     lv_obj_set_style_transform_pivot_x(t, w / 2, 0);
     lv_obj_set_style_transform_pivot_y(t, h / 2, 0);
     lv_obj_set_size(a, tw, own);
-    lv_obj_align(a, LV_ALIGN_TOP_LEFT, rtl ? iw - tx - tw : tx, y);
+    lv_obj_align(a, LV_ALIGN_TOP_LEFT, SET_METRO_PAD, ny);
     if (b)
     {
         lv_obj_set_size(b, tw, vh);
-        lv_obj_align(b, LV_ALIGN_TOP_LEFT, rtl ? iw - tx - tw : tx, y + own);
+        lv_obj_align(b, LV_ALIGN_TOP_LEFT, SET_METRO_PAD, ny + own);
     }
+    lv_obj_align(ic, LV_ALIGN_TOP_LEFT, (w - isz) / 2, LV_MAX(SET_METRO_PAD, (ny - isz) / 2 + 4));
 }
 /* a tile's name and value, then its icon */
 static void set_tile_words(lv_obj_t *t, const char *name, const char *value, const char *sym, uint32_t tint)
 {
-    lv_obj_t *a = text(t, name, &ss_semibold_21, C_TEXT);
+    (void)tint;
+    lv_obj_t *a = text(t, name, &ss_regular_18, C_TEXT);
     lv_obj_set_user_data(a, lv_strdup(lv_label_get_text(a)));
     lv_obj_add_event_cb(a, set_tile_name_free, LV_EVENT_DELETE, NULL);
     lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
@@ -1103,22 +1136,31 @@ static void set_tile_words(lv_obj_t *t, const char *name, const char *value, con
     sl_label_deep(a);
     if (value)
     {
-        lv_obj_t *b = text(t, value, &ss_regular_16, C_SUB);
+        lv_obj_t *b = text(t, value, &ss_regular_16, C_TEXT);
+        lv_obj_set_style_text_opa(b, 200, 0);
         lv_label_set_long_mode(b, LV_LABEL_LONG_DOT);
         set_align(b);
         sl_label_deep(b);
     }
-    set_icon(t, sym, tint, SET_TILE_ICON);
+    int ic = set_metro_icon(name), sz = SET_METRO_ICON(1);
+    if (ic) sl_icon(t, ic, sz, set_metro_icon_ink, lv_color_to_u32(lv_obj_get_style_bg_color(t, 0)) & 0xffffff);
+    else
+    {
+        lv_obj_t *g = text(t, sym, &sl_sym_48, set_metro_icon_ink);
+        lv_obj_set_size(g, sz, sz);
+        lv_obj_set_style_text_align(g, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_pad_top(g, (sz - lv_font_get_line_height(&sl_sym_48)) / 2, 0);
+    }
 }
 /* a grid's tiles in their places: across 2 or 1 (0: two unless a word
  * will not fit), the first full width when an odd count goes two across,
  * and each pair as tall as the one whose name takes more lines */
 static void set_grid_lay(lv_obj_t *grid, int across)
 {
-    int n = (int)lv_obj_get_child_count(grid), lh = lv_font_get_line_height(&ss_semibold_21);
-    int w = HOME_CARD_W - 2 - 2 * SL_INSET;
+    int n = (int)lv_obj_get_child_count(grid), lh = lv_font_get_line_height(&ss_regular_18);
+    int w = HOME_CARD_W - 2 * SET_METRO_PAD;
     for (int i = 0; i < n && !across; i++)
-        if (!set_words_fit(set_tile_name(lv_obj_get_child(grid, i)), &ss_semibold_21, w)) across = 1;
+        if (!set_words_fit(set_tile_name(lv_obj_get_child(grid, i)), &ss_regular_18, w)) across = 1;
     if (!across) across = 2;
     int odd = across == 2 && n % 2;
     for (int i = 0; i < n; i++)
@@ -1128,7 +1170,7 @@ static void set_grid_lay(lv_obj_t *grid, int across)
         for (int j = 0; j < 2; j++)
         {
             int m = j ? k : i;
-            if (m < n && set_text_h(set_tile_name(lv_obj_get_child(grid, m)), &ss_semibold_21, w) > lh * 3 / 2) lines = 2;
+            if (m < n && set_text_h(set_tile_name(lv_obj_get_child(grid, m)), &ss_regular_18, w) > lh * 3 / 2) lines = 2;
         }
         set_tile_place(lv_obj_get_child(grid, i), HOME_CARD_W, lines);
     }
@@ -1142,13 +1184,9 @@ static lv_obj_t *set_tile(lv_obj_t *g, const struct set_entry *e)
     return t;
 }
 
-/* ---- the tiles on the pages under Settings. A group's tiles go in a
- * grid over its card (the card keeps the rows that set something, and
- * hides while it has none); the card remembers its grid in its user data
- * beside set_join_next's bit. Each tile added lays its grid out again by
- * the hub's rules: two across unless a word will not fit, every tile as
- * tall as the one with the most lines, the first full width when the
- * count is odd. */
+/* ---- the tiles on the pages under Settings. A group's tiles sit in a grid over
+ * its card (the card hides while it has no rows); the card keeps its grid in its
+ * user data beside set_join_next's bit. Each tile added lays the grid out again. */
 static const char set_grid_tag;
 static bool set_is_tile(lv_obj_t *r) { return lv_obj_get_user_data(lv_obj_get_parent(r)) == (void *)&set_grid_tag; }
 static lv_obj_t *set_grid_of(lv_obj_t *g) { return (lv_obj_t *)((intptr_t)lv_obj_get_user_data(g) & ~(intptr_t)1); }
@@ -1208,6 +1246,69 @@ static void set_group_clean(lv_obj_t *g)
     if (set_grid_of(g)) lv_obj_clean(set_grid_of(g));
 }
 
+/* Hub values (Wi-Fi's network, Scrobbling On or Off) go stale when a page or a
+ * Wi-Fi join changes them: each hub row or tile keeps its value's function here,
+ * read again while its page is on top (periodic_ui). */
+#define SET_LIVE_MAX 40
+static struct { lv_obj_t *r; const char *(*fn)(void); bool tile; } set_live[SET_LIVE_MAX];
+static void set_live_deleted(lv_event_t *e)
+{
+    lv_obj_t *r = lv_event_get_current_target(e);
+    for (int i = 0; i < SET_LIVE_MAX; i++) if (set_live[i].r == r) set_live[i].r = NULL;
+}
+static void set_live_add(lv_obj_t *r, const char *(*fn)(void), bool tile)
+{
+    for (int i = 0; i < SET_LIVE_MAX; i++)
+        if (!set_live[i].r)
+        {
+            set_live[i].r = r; set_live[i].fn = fn; set_live[i].tile = tile;
+            lv_obj_add_event_cb(r, set_live_deleted, LV_EVENT_DELETE, NULL);
+            return;
+        }
+}
+/* a row's value, the row laid out again for its width as set_action did */
+static void set_live_row(lv_obj_t *r, const char *v)
+{
+    lv_obj_t *a = lv_obj_get_child(r, 0), *b = lv_obj_get_child(r, 1);
+    if (!a || !b || !lv_obj_check_type(b, &lv_label_class) || !strcmp(lv_label_get_text(b), v)) return;
+    lv_label_set_text(b, v);
+    if (sl_zune()) return;                 /* the value under the name, full width */
+    int tx = SET_TEXT_X, end = SL_INSET + set_chevron_w() + SL_SP_S, room = SET_INNER - tx - end;
+    int vw = v[0] ? LV_MIN(set_text_w(v, &ss_regular_18), room * 45 / 100) : 0;
+    int lw = room - (vw ? vw + SL_GUTTER : 0);
+    int h = lv_obj_get_height(r);
+    int lh = lv_font_get_line_height(&ss_semibold_21), vh = lv_font_get_line_height(&ss_regular_18);
+    lv_obj_set_size(b, vw, vh);
+    set_place(b, SET_INNER - end - vw, (h - vh) / 2, vw);
+    lv_obj_set_size(a, lw, lh);
+    set_place(a, tx, (h - lh) / 2, lw);
+}
+static void set_live_refresh(void)
+{
+    static uint32_t next;
+    static lv_obj_t *was_top;
+    if (!npages) return;
+    lv_obj_t *top = pages[npages - 1];
+    if (top == was_top && (int32_t)(sl_ms() - next) < 0) return;   /* once a second, or at once on a new top page */
+    was_top = top;
+    next = sl_ms() + 1000;
+    for (int i = 0; i < SET_LIVE_MAX; i++)
+    {
+        lv_obj_t *r = set_live[i].r, *p = r;
+        if (!r) continue;
+        while (p && p != top) p = lv_obj_get_parent(p);
+        if (!p) continue;                  /* under another page */
+        const char *v = set_live[i].fn();
+        v = v ? sl_tr(v) : "";             /* the words set_row put there, in the chosen language */
+        if (set_live[i].tile)
+        {   /* a hub tile: its value's line keeps its place, only the words change */
+            lv_obj_t *b = lv_obj_get_child(r, 1);
+            if (b && lv_obj_check_type(b, &lv_label_class) && strcmp(lv_label_get_text(b), v)) lv_label_set_text(b, v);
+        }
+        else set_live_row(r, v);
+    }
+}
+
 /* A hub as rows or as tiles, as Settings layout says (Zule: always rows) */
 static void set_hub(lv_obj_t *body, const struct set_section *sec, int nsec, const struct set_entry *entries, int n)
 {
@@ -1222,17 +1323,113 @@ static void set_hub(lv_obj_t *body, const struct set_section *sec, int nsec, con
             lv_obj_t *r = tiles ? set_tile(g, e)
                                 : set_row(g, e->sym, e->tint, e->name, e->value ? e->value() : NULL, e->act);
             if (e->act == 0x2000c) screen_sleep_row_track(r);
+            if (e->value && e->value()) set_live_add(r, e->value, tiles);   /* no value: a tile has no line for one */
         }
         if (tiles) set_grid_lay(g, set_tile_across);   /* every group of the hub two across, or all one */
     }
 }
 
-/* The top of Settings: whose player this is. The GabagoolOS mark on its
- * own dark, warm card (in every theme, as the Wi-Fi and Bluetooth heroes),
- * the player and the update under it, then the battery and the library in
- * three columns. Tapping it opens the library. */
-#define SET_HERO_INK  0xfff1dc               /* the mark's cream */
-#define SET_HERO_SUB  0xd6c6b2               /* 9:1 on the card */
+#include "sloppy_wordmark.h"
+#include "sloppy_studio_logo.h"
+#include "sloppy_gabagool_logo.h"
+/* the boot poster's wordmark, its pixel shadow drawn under it */
+static lv_obj_t *poster_wordmark(lv_obj_t *parent)
+{
+    static lv_image_dsc_t wm;
+    if (!wm.data)
+    {
+        wm.header.magic = LV_IMAGE_HEADER_MAGIC;
+        wm.header.cf = LV_COLOR_FORMAT_RGB565A8;
+        wm.header.w = SL_WORDMARK_W;
+        wm.header.h = SL_WORDMARK_H;
+        wm.header.stride = SL_WORDMARK_W * 2;
+        wm.data = sl_wordmark_px;
+        wm.data_size = sizeof sl_wordmark_px;
+    }
+    lv_obj_t *mk = box(parent);
+    lv_obj_set_size(mk, SL_WORDMARK_W + 3, SL_WORDMARK_H + 3);
+    lv_obj_remove_flag(mk, LV_OBJ_FLAG_CLICKABLE);
+    for (int k = 0; k < 2; k++)
+    {
+        lv_obj_t *im = lv_image_create(mk);
+        lv_image_set_src(im, &wm);
+        lv_obj_set_pos(im, k ? 0 : 3, k ? 0 : 3);
+        if (!k)
+        {
+            lv_obj_set_style_image_recolor(im, lv_color_hex(0x05080b), 0);
+            lv_obj_set_style_image_recolor_opa(im, LV_OPA_COVER, 0);
+            lv_obj_set_style_image_opa(im, 120, 0);
+        }
+    }
+    return mk;
+}
+/* a square RGB565 picture, its corners rounded */
+static lv_obj_t *about_pic(lv_obj_t *parent, lv_image_dsc_t *d, const uint8_t *px, size_t len, int n, int radius)
+{
+    if (!d->data)
+    {
+        d->header.magic = LV_IMAGE_HEADER_MAGIC;
+        d->header.cf = LV_COLOR_FORMAT_RGB565;
+        d->header.w = d->header.h = n;
+        d->header.stride = n * 2;
+        d->data = px;
+        d->data_size = len;
+    }
+    lv_obj_t *c = box(parent);
+    lv_obj_set_size(c, n, n);
+    lv_obj_set_style_radius(c, radius, 0);
+    lv_obj_set_style_clip_corner(c, true, 0);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *im = lv_image_create(c);
+    lv_image_set_src(im, d);
+    lv_obj_center(im);
+    return c;
+}
+/* Settings > About: GabagoolOS's logo and its wordmark, the version, who
+ * made it (Small Gaps' own logo small at the side), what it is built on */
+static void about_page(void)
+{
+    static lv_image_dsc_t gab, studio;
+    lv_obj_t *p, *body = page_new("About", &p);
+    lv_obj_t *top = box(body);
+    lv_obj_set_size(top, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_ver(top, SL_GUTTER, 0);
+    lv_obj_set_style_pad_row(top, SL_SP_S, 0);
+    about_pic(top, &gab, sl_gabagool_logo_px, sizeof sl_gabagool_logo_px, SL_GABAGOOL_LOGO_N, 18);
+    poster_wordmark(top);
+    char vb[96];
+    snprintf(vb, sizeof vb, "%s %s \xc2\xb7 %s", sl_tr("Version"), SL_VERSION, SL_UPDATE_NAME);
+    lv_obj_t *v = text(top, vb, &ss_regular_18, C_SUB);
+    lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *g = set_group(body, "Made by");
+    lv_obj_t *sg = set_info(g, NULL, 0, "Small Gaps", "hello@smallgapsstudio.com", true);
+    lv_obj_t *lg = about_pic(sg, &studio, sl_studio_logo_px, sizeof sl_studio_logo_px, SL_STUDIO_LOGO_N, 12);
+    lv_obj_set_size(lg, 44, 44);                 /* small, at the side */
+    lv_image_set_scale(lv_obj_get_child(lg, 0), 256 * 44 / SL_STUDIO_LOGO_N);
+    lv_obj_add_flag(lg, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(lg, set_rtl() ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, set_rtl() ? SL_INSET : -SL_INSET, 0);
+    /* where the studio's other apps are, a row of its own so the address
+     * has the full width (the R1 has no browser: words only) */
+    set_info(g, NULL, 0, "More from Small Gaps", "smallgapsstudio.com", true);
+    char sj[96];
+    snprintf(sj, sizeof sj, "%s\n%s", sl_tr("Helped make GabagoolOS"), "github.com/sloppyjoo");
+    set_info(g, NULL, 0, "sloppyjoo", sj, true);
+    char ty[160];                                /* the tape's art, used with their permission */
+    snprintf(ty, sizeof ty, "%s\n%s", sl_tr("Drew the tape on Now Playing"), "reddit.com/u/TyElam");
+    set_info(g, NULL, 0, "TyElam", ty, true);
+    g = set_group(body, "Built on");
+    set_info(g, NULL, 0, "Rockbox", "The music player underneath", true);
+    set_info(g, NULL, 0, "LVGL", "Draws everything you see", true);
+    set_info(g, NULL, 0, "WillNHT and bahusoid", "Where GabagoolOS started", true);
+    opt_note(body, "Free and open source under the GNU GPL, version 2 or later. Source code, the install guide and help: github.com/SmallGaps/gabagoolOS");
+    page_push(p);
+}
+/* The top of Settings: the boot poster's wordmark on a deep shade of the accent
+ * (in every theme), the player and update under it, then battery and library. */
+#define SET_HERO_INK  0xf4f6fa               /* near white */
+#define SET_HERO_SUB  0xe3e8ee               /* light enough on any deep shade */
 /* "GABAGOOLOS · GAME ON THEN UPDATE": the name in capitals */
 static const char *sl_update_footer(void)
 {
@@ -1244,16 +1441,56 @@ static const char *sl_update_footer(void)
     }
     return b;
 }
+/* the banner, tapped: Happy Holiday mode on or off. Only the banner is made
+ * again: rebuilding every page froze the player for seconds. */
+static void set_hero(lv_obj_t *body);
+static void set_hero_cb(lv_event_t *e)
+{
+    lv_obj_t *h = e ? lv_event_get_current_target(e) : NULL, *body = h ? lv_obj_get_parent(h) : NULL;
+    holiday_apply(!global_settings.sloppy_holiday);
+    char b[64];
+    snprintf(b, sizeof b, "%s: %s", sl_tr("Happy Holiday mode"), sl_tr(global_settings.sloppy_holiday ? "On" : "Off"));
+    toast(b);
+    if (!body) return;
+    int32_t at = lv_obj_get_index(h);
+    set_hero(body);
+    lv_obj_move_to_index(lv_obj_get_child(body, -1), at);
+    lv_obj_delete_async(h);              /* not in its own click */
+}
 static void set_hero(lv_obj_t *body)
 {
     lv_obj_t *h = box(body);
     lv_obj_set_size(h, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_radius(h, sl_zune() ? 0 : SL_R_LG, 0);
-    lv_obj_set_style_bg_color(h, lv_color_hex(0x231915), 0);   /* flat: a dark gradient bands on the 16-bit panel */
+    /* the accent, deepened so the light wordmark and white text read on any
+     * colour; in December with Happy Holiday on, pine green with a red edge
+     * and a little snow. Flat: a gradient bands on the 16-bit panel */
+    bool xmas = global_settings.sloppy_holiday && santa_month();
+    int share = sl_comic() ? 90 : 115;   /* the comic ones' bright yellow and sky blue: less of it */
+    lv_color_t deep = lv_color_mix(lv_color_hex(sl_accent()), lv_color_hex(sl_navy() ? 0x0b1016 : 0x0c0c0c), share);
+    lv_color_t deep_down = lv_color_mix(lv_color_hex(sl_accent()), lv_color_hex(sl_navy() ? 0x0b1016 : 0x0c0c0c), share + 25);
+    lv_obj_set_style_bg_color(h, xmas ? lv_color_hex(0x1d4a32) : deep, 0);
     lv_obj_set_style_bg_opa(h, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(h, lv_color_hex(0x40291f), LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(h, lv_color_hex(0xff6a1f), 0);
-    lv_obj_set_style_border_opa(h, 40, 0);
+    lv_obj_set_style_bg_color(h, xmas ? lv_color_hex(0x27603f) : deep_down, LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(h, lv_color_hex(xmas ? 0xc8312a : 0xffffff), 0);
+    lv_obj_set_style_border_opa(h, xmas ? LV_OPA_COVER : 30, 0);
+    if (xmas)
+    {   /* a few still flakes, the same every time: no timer, nothing redrawn */
+        static const int16_t fx[] = { 22, 61, 118, 170, 236, 292, 341, 396, 412, 88, 207, 372 };
+        static const int16_t fy[] = { 14, 40, 9, 31, 12, 44, 20, 37, 10, 70, 58, 66 };
+        static const uint8_t fr[] = { 3, 2, 2, 3, 2, 3, 2, 2, 3, 2, 2, 2 };
+        for (unsigned i = 0; i < sizeof fx / sizeof fx[0]; i++)
+        {
+            lv_obj_t *f = box(h);
+            lv_obj_add_flag(f, LV_OBJ_FLAG_IGNORE_LAYOUT);
+            lv_obj_remove_flag(f, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_size(f, 2 * fr[i], 2 * fr[i]);
+            lv_obj_set_pos(f, fx[i] * (W - 2 * SL_GUTTER) / 448, fy[i]);
+            lv_obj_set_style_radius(f, SL_R_FULL, 0);
+            lv_obj_set_style_bg_color(f, lv_color_hex(0xf4f6fa), 0);
+            lv_obj_set_style_bg_opa(f, i % 3 ? 150 : 220, 0);
+        }
+    }
     lv_obj_set_style_border_width(h, sl_zune() ? 0 : 1, 0);
     lv_obj_set_style_pad_top(h, SL_INSET - SL_SP_XS, 0);
     lv_obj_set_style_pad_bottom(h, SL_INSET, 0);
@@ -1262,7 +1499,7 @@ static void set_hero(lv_obj_t *body)
     lv_obj_set_flex_align(h, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     press_motion(h);
     press_sink(h, W - 2 * SL_GUTTER, 160);
-    brand_mark(h, &sl_brand_34, 3);
+    poster_wordmark(h);
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
     lv_obj_t *d = text(h, "FiiO M6 \xc2\xb7 " SL_UPDATE_NAME, &ss_regular_18, SET_HERO_SUB);
 #else
@@ -1308,7 +1545,7 @@ static void set_hero(lv_obj_t *body)
         lv_obj_set_style_text_align(word, LV_TEXT_ALIGN_CENTER, 0);
         label_lines(word, 1);
     }
-    on_click(h, card_row_cb, (void *)(intptr_t)ACT_LIBRARY);
+    on_click(h, set_hero_cb, NULL);
 }
 
 /* Developer options stay hidden until the version line at the bottom of
@@ -1338,10 +1575,14 @@ static void advanced_page(void)
     lv_obj_t *g = set_group(body, "OTHER SYSTEMS");
     set_row(g, LV_SYMBOL_HOME, 0x66738a, "Open Classic Rockbox", NULL, ACT_CLASSIC);
     set_row(g, LV_SYMBOL_POWER, 0x8b6fd6, "Dual boot screen", NULL, 0x20015);
-    /* for a bug report: nothing is sent, the user posts the file if they want to */
+    /* for a bug report: a file the user posts, or sent over Wi-Fi when they ask (sloppy_report.inc) */
     g = set_group(body, "TROUBLESHOOTING");
-    set_action(g, LV_SYMBOL_FILE, 0x2d7ff0, "Make a bug report", "A file on the card for a GitHub issue", report_make_cb, NULL);
+    /* their lines under them: beside, at the biggest text, both were cut to a word */
+    set_action_sub(g, LV_SYMBOL_FILE, 0x2d7ff0, "Make a bug report", "A file on the card for a GitHub issue", report_make_cb, NULL);
+    set_action_sub(g, LV_SYMBOL_UPLOAD, 0x2d7ff0, "Send a report now", "Your newest logs, over Wi-Fi, for a bug you're telling us about", report_send_cb, NULL);
+    set_switch(g, "Send crash reports", "After a crash or freeze, its report goes out by itself over Wi-Fi", global_settings.sloppy_crash_send, rs_set);
     set_switch(g, "Record lag", "Every slow moment and audio dropout goes in the log", lag_rec, lag_set);
+    opt_note(body, "A report leaves out network names, passwords, accounts and server addresses. Song and file names stay, so we can see what played.");
     /* what cannot be undone: last, in its own card, as on every page */
     g = set_group(body, NULL);
     set_danger(g, LV_SYMBOL_TRASH, "Reset all settings", reset_all_settings_open_cb, NULL);
@@ -1391,7 +1632,7 @@ static void appearance_page(void)
         if (sp && sp != strchr(tr, ' ') && strlen(tr) + 2 < sizeof line)
             snprintf(line, sizeof line, "%.*s\xc2\xa0%s", (int)(sp - tr), tr, sp + 1);
         else strlcpy(line, tr, sizeof line);
-        set_switch(set_group(body, "December"), "Happy Holiday mode", line, global_settings.sloppy_holiday != 0, holiday_apply);
+        set_switch(set_group(body, sl_trk("December (heading)", "December")), "Happy Holiday mode", line, global_settings.sloppy_holiday != 0, holiday_apply);
     }
     set_hub(body, set_custom_sections, ARRAYLEN(set_custom_sections), set_custom_entries, ARRAYLEN(set_custom_entries));
     page_push(p);
@@ -1401,10 +1642,8 @@ static void appearance_page(void)
 static void lo_badges(int on) { global_settings.sloppy_album_badges = on; }
 static void lo_artist(int on) { global_settings.sloppy_album_no_artist = !on; }
 static void lo_delete(int on) { global_settings.sloppy_files_delete = on; }
-/* Artists and genres split or kept whole: the lists are made again the
- * next time they open. Join compilations and Ignore The, A and An read
- * the library again as the page closes (db_update_reload, as after an
- * update: the pages under it are built again around the new library). */
+/* Split or whole artists and genres: the lists are made again next time they open.
+ * Join compilations and Ignore The, A and An reload the library as the page closes (db_update_reload). */
 static bool lo_reread;
 static void tp_db_auto(int on) { global_settings.sloppy_db_auto = on; }
 static void lo_layout(int v) { global_settings.sloppy_album_layout = v; }
@@ -1467,10 +1706,8 @@ static void library_options_page(void)
     opt_note(body, "Every delete asks first and can't be undone. GabagoolOS's own folder, .rockbox, is never deleted.");
     page_push(p);
 }
-/* Library options > Folders to scan: each folder at the top of the card,
- * scanned or left out (the tag database's exclude list, and its Audiobooks
- * switch for the audiobook folder). Leaving the page looks for changes:
- * a folder left out is taken out of the library, one let back in is read. */
+/* Library options > Folders to scan: the tag database's exclude list (its
+ * Audiobooks switch for the audiobook folder). Leaving the page looks for changes. */
 static bool lo_folders_changed;
 static int lo_cmp_name(const void *a, const void *b) { return sl_sort_cmp(*(const char *const *)a, *(const char *const *)b); }
 static bool lo_is_books(const char *path)
@@ -1709,11 +1946,17 @@ static void set_layout_sketch(lv_obj_t *pic, bool tiles)
         lv_obj_set_style_radius(ln, SL_R_FULL, 0);
         if (tiles)
         {
-            lv_obj_set_size(c, 28, 40);
-            lv_obj_set_pos(c, 6 + i % 2 * 32, 8 + i / 2 * 46);
-            lv_obj_set_pos(ic, 4, 4);
-            lv_obj_set_size(ln, 16, 3);
-            lv_obj_set_pos(ln, 4, 31);
+            /* the tiles: flat, square cornered, dark, the icon in its own colour in the middle */
+            lv_obj_set_size(c, 29, 29);
+            lv_obj_set_pos(c, 6 + i % 2 * 32, 16 + i / 2 * 32);
+            lv_obj_set_style_radius(c, 0, 0);
+            if (sl_theme() == 2) lv_obj_set_style_bg_color(c, lv_color_hex(0x141414), 0);
+            lv_obj_set_style_radius(ic, SL_R_FULL, 0);
+            lv_obj_set_style_bg_color(ic, lv_color_hex(set_metro_bright(tints[i])), 0);
+            lv_obj_set_pos(ic, 10, 7);
+            lv_obj_set_size(ic, 9, 9);
+            lv_obj_set_size(ln, 14, 2);
+            lv_obj_set_pos(ln, 3, 23);
         }
         else
         {
@@ -1743,7 +1986,7 @@ static void settings_layout_page(void)
 static void fmt_db(char *b, int n, int v) { snprintf(b, n, v > 0 ? "+%d dB" : "%d dB", v); }
 static void fmt_pct(char *b, int n, int v) { snprintf(b, n, "%d%%", v); }
 
-/* ------------------------------------------------------------------ sound */
+/* sound */
 #ifdef AUDIOHW_HAVE_BASS
 static void snd_bass(int v) { global_settings.bass = v; tone_shelves_apply(); }   /* with Temperature on top */
 static const struct opt_slider snd_bass_o = { snd_bass, fmt_db, true, 0 };
@@ -1759,10 +2002,9 @@ static void fmt_balance(char *b, int n, int v)
     else strlcpy(b, "Center", n);
 }
 static const struct opt_slider snd_balance_o = { snd_balance, fmt_balance, true, 0 };
-/* The DSP applies a width only in its custom channel mode: the slider
- * picks that mode as it leaves 100 % and plain stereo as it comes back.
- * Mono (R14) is the DSP's own mono mode; the modes only Classic Rockbox
- * offers (one side, karaoke) are left as they are. */
+/* The DSP applies a width only in its custom channel mode: the slider picks that
+ * mode as it leaves 100 % and plain stereo as it comes back. The modes only
+ * Classic Rockbox offers (one side, karaoke) are left as they are. */
 static lv_obj_t *snd_width_row;
 static bool snd_channels_ours(void)
 {
@@ -1796,10 +2038,8 @@ static void snd_swap(int on)
     channel_mode_set_swap(on);
 }
 static void snd_width_row_deleted(lv_event_t *e) { (void)e; snd_width_row = NULL; }
-/* Crossfeed: Rockbox's own (Meier's), or its custom one, where the listener
- * sets how loud each ear's own side stays, how much of the other side comes
- * across, and how much of that side's treble is cut, from where. The
- * settings are Rockbox's, in tenths of a dB; a step here is half a dB. */
+/* Crossfeed: Rockbox's own (Meier's) or its custom one. The settings are
+ * Rockbox's, in tenths of a dB; a step here is half a dB. */
 static lv_obj_t *snd_cf_kind_row, *snd_cf_rows[4], *snd_ir_row;
 /* The third kind is ours: the sound through an impulse response from a WAV
  * file on the card (sloppy_ir.c), in place of Rockbox's crossfeed. */
@@ -1948,13 +2188,10 @@ static const struct opt_slider snd_cf_direct_o = { snd_cf_direct, fmt_half_db, t
                                snd_cf_hf_o = { snd_cf_hf, fmt_half_db, true, -32 },
                                snd_cf_cut_o = { snd_cf_cut, fmt_cf_hz, true, 7 };
 
-/* Your headphones, your sound: each output (the jack, the USB DAC, each
- * pair of Bluetooth headphones by its address) keeps its own EQ, headphone
- * profile, crossfeed and impulse response, in sound-by-output.txt. One met
- * for the first time keeps the sound on now, so nothing changes until it
- * is tuned. The file's first line names the output the live settings are
- * for. Off (Equalizer > Each output its own sound): one sound for all. */
-#define SND_OUT_FILE ROCKBOX_DIR "/sloppy/sound-by-output.txt"
+/* Each output (jack, USB DAC, Bluetooth headphones by address) keeps its own EQ,
+ * profile, crossfeed and impulse response in sound-by-output.txt; a new one keeps
+ * the sound on now. The file's first line names the output the live settings are for. */
+#define SND_OUT_FILE ROCKBOX_DIR "/gabagool/sound-by-output.txt"
 #define SND_OUT_MAX 12
 #define SND_OUT_NUMS (8 + EQ_NUM_BANDS * 4)
 struct snd_out
@@ -2082,7 +2319,7 @@ static void snd_out_write(void)
             len += snprintf(b + len, sizeof b - len, "%d%s", o->n[i], i + 1 < SND_OUT_NUMS ? " " : "\n");
     }
     if (len >= (int)sizeof b) { sl_log("sound by output: too long, not saved"); return; }
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(SND_OUT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     bool ok = fd >= 0 && write(fd, b, len) == len && fsync(fd) == 0;
     if (fd >= 0 && close(fd) < 0) ok = false;
@@ -2294,11 +2531,9 @@ static void snd_held_deleted(lv_event_t *e)
     memset(lo_held, 0, sizeof lo_held);
     ut_n = 0;
 }
-/* Line out: the jack at full level for an amplifier or powered speakers
- * (setvol, and the DAC at 0 dB in hibylinux_codec.c), the volume fixed.
- * It asks first, since headphones would be very loud, and keeps the jack's
- * level, which comes back when it ends. Bluetooth and the USB DAC keep
- * their own volume. */
+/* Line out: the jack at full level (setvol, and the DAC at 0 dB in hibylinux_codec.c),
+ * the volume fixed. It asks first, since headphones would be very loud, and
+ * keeps the jack's level for when it ends. */
 static void lo_held_show(void)
 {
     bool on = global_settings.sloppy_line_out;
@@ -2328,6 +2563,7 @@ static void line_out_set(bool on)
         global_settings.sloppy_line_out = 1;
     }
     else line_out_end();
+    remote_apply();                          /* no wired remote on Line out */
     setvol();
     statusbar_update();
     if (settings_save() != 0) toast_warn("Could not save settings");
@@ -2349,11 +2585,9 @@ static void out_line_out(int on)
     page_push(p);
 }
 
-/* Untouched: one switch holds back everything in the player that changes
- * the music: the DSP's stages and dither (dsp_set_untouched), the crossfade
- * (pcmbuf.c), bass and treble (tone_shelves_apply) and the speed. No
- * setting changes, so each comes back as it was. A book or a podcast keeps
- * its own speed. */
+/* Untouched holds back the DSP's stages and dither (dsp_set_untouched), the crossfade
+ * (pcmbuf.c), bass and treble (tone_shelves_apply) and the speed. No setting
+ * changes, so each comes back as it was. A book or a podcast keeps its own speed. */
 static void ut_held_show(void)
 {
     bool on = global_settings.sloppy_untouched;
@@ -2416,7 +2650,7 @@ static void dac_nos(int on)
     if (dac_filter_row) lv_obj_update_flag(dac_filter_row, LV_OBJ_FLAG_HIDDEN, on);
 }
 
-/* ------------------------------------------------------------ signal path */
+/* signal path */
 /* What the music goes through, from the file to the jack, as it is now. */
 static void fmt_khz(char *b, int n, unsigned long hz)
 {
@@ -2640,7 +2874,7 @@ static void sound_page(void)
     page_push(p);
 }
 
-/* -------------------------------------------------------------- play order */
+/* play order */
 static void po_albums(int on) { global_settings.sloppy_album_through = on; }
 static void po_folders(int on) { global_settings.next_folder = on ? FOLDER_ADVANCE_NEXT : FOLDER_ADVANCE_OFF; }
 static void po_auto_np(int on) { global_settings.sloppy_auto_np = on; }
@@ -2654,9 +2888,10 @@ static void play_order_card(lv_obj_t *body)
     opt_switch(c, "Open Now Playing when a song starts", global_settings.sloppy_auto_np, po_auto_np);
 }
 
-/* ----------------------------------------------------------------- buttons */
+/* buttons */
 static void btn_play_key(int i) { global_settings.sloppy_play_key = i; }
-static void btn_remote(int on) { global_settings.sloppy_remote_keys = on; }
+static void remote_apply(void);
+static void btn_remote(int on) { global_settings.sloppy_remote_keys = on; remote_apply(); }
 static void btn_next_hold(int i) { global_settings.sloppy_next_hold = i; }
 static void btn_play_hold(int i) { global_settings.sloppy_play_hold = i; }
 static void btn_play_double(int i) { global_settings.sloppy_play_double = i; }
@@ -2672,7 +2907,7 @@ static void btn_dark(int on)
 }
 
 /* Each key: a press, a second press and a hold, each a row of choices.
- * The chips' names say what happens (Settings > Buttons, #41 #64 #147). */
+ * The chips' names say what happens. */
 static void sl_flip_apply(bool on);
 static void btn_flip(int on) { global_settings.sloppy_flip = on; sl_flip_apply(on); }
 static void buttons_page(void)
@@ -2704,10 +2939,10 @@ static void buttons_page(void)
                    "A key with a press-twice choice waits a quarter of a second after a press for the second. "
                    "In a book, next and previous skip 30 seconds, on headsets too.");
 
-    c = opt_card(body, "Remote controls", NULL);
+    c = opt_card(body, "Remote controls", "A wired remote: press once to play or pause, twice for the next song, three times for the one before. Hold to seek.");
     opt_switch(c, "Headset and Bluetooth controls", global_settings.sloppy_remote_keys, btn_remote);
 
-    c = opt_card(body, "Screen off", NULL);
+    c = opt_card(body, "Screen off", "Volume and track keys work while the screen is off or locked, without waking it. Press the power key to wake the screen.");
     opt_switch(c, "Keys work with the screen off", global_settings.sloppy_keys_dark, btn_dark);
     opt_switch(c, "Double tap to wake", global_settings.sloppy_tap_wake, btn_tap_wake);
 
@@ -2716,15 +2951,13 @@ static void buttons_page(void)
     page_push(p);
 }
 
-/* ---------------------------------------------------------- drag to order */
-/* A card of rows put in order by dragging each by its handle (as the
- * queue's rows are): the row lifts and follows the finger, the others make
- * room, the page scrolls on near an edge. Let go over another place and
- * moved(a, b) is told; settled, the card is filled again in its order. */
+/* drag to order */
+/* A card of rows put in order by dragging each by its handle: let go over another
+ * place and moved(a, b) is told; settled, the card is filled again in its order. */
 #define SDL_MAX 24                       /* the home's apps and games are 20 */
 struct sdl
 {
-    lv_obj_t *body, *in, *rows[SDL_MAX], *drag;
+    lv_obj_t *body, *in, *own[SDL_MAX], **rows, *drag;   /* rows: own, or a longer list of the caller's */
     int n, row_h, slot, target, y0, sy0, py;
     lv_timer_t *scroll;
     void (*moved)(struct sdl *d, int a, int b);
@@ -2821,7 +3054,8 @@ static void sdl_handle(lv_obj_t *r, struct sdl *d)
 /* the card emptied to be filled again, held in place no more */
 static void sdl_clean(struct sdl *d)
 {
-    memset(d->rows, 0, sizeof d->rows);
+    if (!d->rows) d->rows = d->own;
+    if (d->rows == d->own) memset(d->own, 0, sizeof d->own);
     set_group_clean(d->in);
     lv_obj_set_flex_flow(d->in, LV_FLEX_FLOW_COLUMN);
 }
@@ -2829,15 +3063,12 @@ static void sdl_gone(struct sdl *d)
 {
     if (d->scroll) lv_timer_pause(d->scroll);
     d->body = d->in = d->drag = NULL;
-    memset(d->rows, 0, sizeof d->rows);
+    if (d->rows == d->own) memset(d->own, 0, sizeof d->own);
 }
 
-/* ---------------------------------------------------------- control centre */
-/* The shortcuts in the panel, arranged here: those in it, in order, each
- * moved by its handle or taken out with its cross; under them the rest,
- * each put back at the end with its plus; and the usual order again. The
- * first eight are the folded panel's. The setting is written whole, ending
- * in '.' (qp_fn_parse). */
+/* control centre */
+/* The panel's shortcuts, arranged: those in it, then the rest. The first eight
+ * are the folded panel's. The setting is written whole, ending in '.' (qp_fn_parse). */
 static struct
 {
     struct sdl d;
@@ -2986,7 +3217,7 @@ static void shortcuts_page(void)
     page_push(p);
 }
 
-/* ---------------------------------------------------------- arrange music */
+/* arrange music */
 /* Music's ways in, put in order as the control centre's shortcuts are: the
  * tiles among the tiles, the cards among the cards, each by its handle; a
  * tap or the eye hides one from Music, or shows it again. */
@@ -3115,12 +3346,70 @@ static void haa_gone(lv_event_t *e)
     sdl_gone(&haa);
     if (ha_dirty) lv_async_call(ha_refresh_async, NULL);
 }
+/* the List home's places, on the same page above them (sloppy.c zp_defs) */
+static struct sdl zpa;
+static void zpa_fill(void);
+static void zpa_move(struct sdl *d, int a, int b)
+{
+    (void)d;
+    if (a < 0 || a >= ZP_N || b < 0 || b >= ZP_N || a == b) return;
+    uint8_t id = zp_order[a];
+    if (a < b) for (int i = a; i < b; i++) zp_order[i] = zp_order[i + 1];
+    else for (int i = a; i > b; i--) zp_order[i] = zp_order[i - 1];
+    zp_order[b] = id;
+    zp_save();
+    ha_dirty = zp_dirty = true;
+}
+static void zpa_eye_cb(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    if (zpa.drag || haa.drag) return;
+    zp_hidden[id] = !zp_hidden[id];
+    zp_save();
+    ha_dirty = zp_dirty = true;
+    zpa_fill();
+}
+static void zpa_row(int id)
+{
+    int h = zpa.row_h, lw = SET_INNER - SL_INSET - 52 - 48 - 2 * SL_SP_S;
+    lv_obj_t *r = zpa.rows[zpa.n++] = set_row_box(zpa.in, h);
+    lv_obj_t *a = text(r, zp_name(id), &ss_semibold_21, zp_hidden[id] ? C_SUB : C_TEXT);
+    lv_obj_set_width(a, lw);
+    lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
+    set_align(a);
+    set_place(a, SL_INSET, (h - lv_font_get_line_height(&ss_semibold_21)) / 2, lw);
+    lv_obj_t *eye = icon_btn(r, zp_hidden[id] ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_EYE_OPEN, 48, zpa_eye_cb, (void *)(intptr_t)id);
+    sl_align(eye, LV_ALIGN_RIGHT_MID, -52, 0);
+    sdl_handle(r, &zpa);
+    on_click(r, zpa_eye_cb, (void *)(intptr_t)id);
+    set_sep(zpa.in, r, SL_INSET);
+}
+static void zpa_fill(void)
+{
+    sdl_clean(&zpa);
+    zpa.n = 0;
+    for (int i = 0; i < ZP_N; i++) zpa_row(zp_order[i]);
+}
+static void zpa_gone(lv_event_t *e) { (void)e; sdl_gone(&zpa); }
 static void ha_arrange_page(void)
 {
     ha_load();
-    lv_obj_t *p, *body = page_new("Arrange apps and games", &p);
+    bool places = global_settings.sloppy_home_style == 2;   /* the List home: its places too */
+    lv_obj_t *p, *body = page_new(places ? "Arrange the home" : "Arrange apps and games", &p);
     lv_obj_add_event_cb(p, haa_gone, LV_EVENT_DELETE, NULL);
     opt_note(body, "Drag one by its handle to move it. Tap one to hide it from the home screen, or to show it\xc2\xa0""again.");
+    if (places)
+    {
+        zp_load();
+        zpa.body = body;
+        zpa.row_h = LV_MAX(SET_ROW_H, lv_font_get_line_height(&ss_semibold_21) + 2 * SET_PAD_V);
+        zpa.drag = NULL;
+        zpa.moved = zpa_move;
+        zpa.fill = zpa_fill;
+        zpa.in = set_group(body, "PLACES");
+        lv_obj_add_event_cb(zpa.in, zpa_gone, LV_EVENT_DELETE, NULL);
+        zpa_fill();
+    }
     haa.body = body;
     haa.row_h = LV_MAX(SET_ROW_H, lv_font_get_line_height(&ss_semibold_21) + 2 * SET_PAD_V);
     haa.drag = NULL;
@@ -3131,11 +3420,15 @@ static void ha_arrange_page(void)
     page_push(p);
 }
 
-/* ---------------------------------------------------------- time and power */
+/* time and power */
 static void tp_clock(int h24) { global_settings.timeformat = h24 ? 0 : 1; statusbar_update(); }
 static void tp_clock_pos(int pos) { global_settings.sloppy_clock_pos = pos; statusbar_update(); }
 static void tp_battery(int on) { global_settings.battery_display = on; statusbar_update(); }
 static void tp_sleep(int on) { global_settings.sloppy_deep_sleep = on; }
+static void tp_charge_light(int on) { global_settings.sloppy_charge_light = on; }
+static void tp_lowbat(int on) { global_settings.sloppy_lowbat = on; sl_power_apply(); }
+static const int tp_lowbat_at[] = { 0, 10, 20, 30 };
+static void tp_lowbat_auto(int i) { global_settings.sloppy_lowbat_auto = tp_lowbat_at[i]; }
 static const int tp_off_minutes[] = { 0, 5, 10, 15, 30, 60 };
 static void tp_poweroff(int i)
 {
@@ -3146,16 +3439,23 @@ static void tp_poweroff(int i)
 static void tp_led(int on) { global_settings.use_led_indicators = on; led_hw_set_mode(on); }
 #endif
 #ifdef HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT
-/* Battery care: the charger's top voltage. "charge limit v" counts 1 for
- * 4.40 V (HiBy's own), 2 for 4.35 V, 3 for 4.20 V. Full writes 4.40 V
- * rather than leaving the setting off, because the charger keeps the
- * last limit written until the battery is disconnected. */
+/* "charge limit v": 1 is 4.40 V (HiBy's own), 2 is 4.35 V, 3 is 4.20 V. Full writes
+ * 4.40 V rather than leaving it off: the charger keeps the last limit written
+ * until the battery is disconnected. */
 static const int tp_care_limit[] = { 1, 2, 3 };
 static void tp_care(int i)
 {
     global_settings.hiby_charge_limit_voltage = tp_care_limit[i];
 #ifndef SIMULATOR
     set_charge_limit_voltage(tp_care_limit[i]);
+#endif
+}
+/* Gentle charging: 500 mA ("charge current"), never above the player's own */
+static void tp_gentle(int on)
+{
+    global_settings.hiby_charge_current = on ? 500 : 0;
+#ifndef SIMULATOR
+    set_charge_current(global_settings.hiby_charge_current);
 #endif
 }
 #endif
@@ -3207,8 +3507,18 @@ static void time_power_page(void)
 
     c = opt_card(body, "Battery", NULL);
     opt_switch(c, "Battery percentage", global_settings.battery_display != 0, tp_battery);
+    opt_switch(c, "Low Battery Mode", global_settings.sloppy_lowbat != 0, tp_lowbat);
+    opt_label(c, "Turn it on by itself at");
+    {
+        static const char *const at_names[] = { "Never", "10%", "20%", "30%" };
+        int at = 0;
+        for (int i = 0; i < (int)ARRAYLEN(tp_lowbat_at); i++)
+            if (tp_lowbat_at[i] == global_settings.sloppy_lowbat_auto) at = i;
+        opt_chips(c, at_names, ARRAYLEN(tp_lowbat_at), at, tp_lowbat_auto);
+    }
 #ifdef HAVE_GENERAL_PURPOSE_LED
     opt_switch(c, "LED indicator", global_settings.use_led_indicators, tp_led);
+    opt_switch(c, "Charging light", global_settings.sloppy_charge_light != 0, tp_charge_light);
 #endif
 #ifdef HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT
     opt_label(c, "Charge to");
@@ -3217,7 +3527,10 @@ static void time_power_page(void)
     for (int i = 0; i < (int)ARRAYLEN(tp_care_limit); i++)
         if (tp_care_limit[i] == global_settings.hiby_charge_limit_voltage) care = i;
     opt_chips(c, care_names, ARRAYLEN(tp_care_limit), care, tp_care);
+    opt_switch(c, "Gentle charging", global_settings.hiby_charge_current != 0, tp_gentle);
+    opt_note(body, "Gentle charging fills the battery at 500 mA instead of 700: slower, and easier on it.");
 #endif
+    opt_note(body, "Low Battery Mode dims the screen, turns it off after 30 seconds, lets the player sleep sooner and stops the snow. When it turns on by itself, it turns off again once charged past 80%.");
     bl_card(body);
 
 
@@ -3238,14 +3551,14 @@ static void time_power_page(void)
 #endif
     opt_chips(c, usb_names, usb_count, usb, tp_usb);
     /* Debugging is HiBy's adbd, which lets any computer in as root with no
-     * question asked (audit, 3 Dec): said where it is chosen */
+     * question asked: said where it is chosen */
     opt_note(body, "With Debugging on, any computer you plug into gets full control of the player. Use it only with your own computer.");
 #endif
 
     page_push(p);
 }
 
-/* ------------------------------------------------------------ lyrics */
+/* lyrics */
 /* Customization > Lyrics: how big the lines are (Small to Extra large, on
  * top of Text size, as stock 2.0 offers) and the sung line's colour, both
  * seen at once in a preview drawn as Now Playing draws them. */
@@ -3282,7 +3595,7 @@ static const char *lyr_v_now(void)
 {
     static char b[64];
     int sz = global_settings.sloppy_lyrics_size;
-    snprintf(b, sizeof b, "%s, %s", sl_tr(lyr_size_names[sz >= 0 && sz <= 3 ? sz : 1]), sl_tr(lyr_color_now()));
+    snprintf(b, sizeof b, "%s, %s", sl_tr(lyr_size_names[sz >= 0 && sz <= 3 ? sz : 1]), lyr_color_label(global_settings.sloppy_lyrics_color));
     return b;
 }
 /* the colours as round swatches where the icons go, each ticked when chosen */
@@ -3328,13 +3641,14 @@ static void lyrics_color_page(void)
     lv_slider_set_value(sl, keep >= 0 && keep <= 3 ? keep : 1, LV_ANIM_OFF);
     lv_obj_add_event_cb(sl, lyrics_size_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(sl, lyrics_size_cb, LV_EVENT_RELEASED, NULL);
+    opt_steps_add(r);
     lyr_sample_paint();
     opt_note(body, "Lyrics grow with Text size too.");
     int choice = global_settings.sloppy_lyrics_color;
     g = set_group(body, "Lyrics color");
     for (int i = 0; i < (int)ARRAYLEN(lyr_color_names); i++)
     {
-        lv_obj_t *row = set_check(g, "", lyr_color(i), lyr_color_names[i], i == choice,
+        lv_obj_t *row = set_check(g, "", lyr_color(i), lyr_color_label(i), i == choice,
                                   lyrics_color_cb, (void *)(intptr_t)i);
         lv_obj_t *dot = lv_obj_get_child(row, 2);   /* the icon square, made a swatch */
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
@@ -3346,7 +3660,7 @@ static void lyrics_color_page(void)
     page_push(p);
 }
 
-/* ------------------------------------------------------ language, text size */
+/* language, text size */
 static const char *const lang_names[SL_LANG_LAST + 1] = { "English", "Español", "Français", "Deutsch", "עברית", "العربية", "简体中文",
                                                          "Italiano", "Nederlands", "Português (Brasil)", "Polski", "Čeština", "Русский", "日本語" };
 static const char *lang_name_now(void)
@@ -3374,7 +3688,7 @@ static void language_page(void)
 
 static void typing_swipe(int on) { global_settings.sloppy_swipe_typing = on; }
 static void typing_t9(int on) { global_settings.sloppy_kb_t9 = on; }
-/* ------------------------------------------------------------ keyboards */
+/* keyboards */
 /* a keyboard's name as Settings lists it: its own language's word for it */
 static const char *kb_name(int k)
 {
@@ -3450,6 +3764,7 @@ static void text_size_cb(lv_event_t *e)
     if (lv_event_get_code(e) != LV_EVENT_RELEASED || i == global_settings.sloppy_text_size) return;
     global_settings.sloppy_text_size = i;
     sl_text_step = i;
+    text_size_reopen = true;
     appearance_changed();
 }
 
@@ -3476,11 +3791,12 @@ static void text_size_page(void)
     lv_slider_set_value(s, now, LV_ANIM_OFF);
     lv_obj_add_event_cb(s, text_size_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(s, text_size_cb, LV_EVENT_RELEASED, NULL);
+    opt_steps_add(r);
     text_size_show(now);
     page_push(p);
 }
 
-/* --------------------------------------------------------------- start-up */
+/* start-up */
 static void wifi_startup(void);
 static bool scr_any(void);
 static void scr_apply(void);
@@ -3491,7 +3807,7 @@ static void settings_startup(void)
     sl_text_step = global_settings.sloppy_text_size;
     if (sl_text_step < 0 || sl_text_step >= SL_TEXT_STEPS) sl_text_step = 0;
     wifi_startup();
-    sloppy_boot_mark("wifi");            /* this step took 1.6 s of a start (26 Nov): which part? */
+    sloppy_boot_mark("wifi");            /* one of the slowest steps of a start */
     if (scr_any()) scr_apply();
     bool line_out_was = global_settings.sloppy_line_out;
     if (line_out_was) line_out_end();    /* off at power-on: asked again before the jack goes to full level */

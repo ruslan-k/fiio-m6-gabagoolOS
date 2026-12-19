@@ -1,14 +1,9 @@
-/* GabagoolOS battery log (PS22). GPLv2+. Included by sloppy.c after the
- * status bar and before Settings.
- *
- * Once a minute, a line on the card: the time, the level, the voltage, and
- * whether it charged, the screen was lit and music played. One small write
- * a minute and nothing else: the check rides on the status tick that runs
- * anyway. Time and power draws the last day of it as a graph, read from the
- * file's tail when the page opens, so nothing stays in memory. */
+/* GabagoolOS battery log. GPLv2+. Included by sloppy.c after the status bar and
+ * before Settings. One small line a minute, riding on the status tick; the graph
+ * reads the file's tail when its page opens, so nothing stays in memory. */
 
-#define BL_FILE ROCKBOX_DIR "/sloppy/battery.csv"
-#define BL_PREV ROCKBOX_DIR "/sloppy/battery.prev.csv"
+#define BL_FILE ROCKBOX_DIR "/gabagool/battery.csv"
+#define BL_PREV ROCKBOX_DIR "/gabagool/battery.prev.csv"
 #define BL_EVERY_MS 60000u
 #define BL_MAX_BYTES (512 * 1024)        /* about five days; then it starts again, the last kept beside it */
 #define BL_SPAN_S (24 * 3600)            /* the graph: the last day */
@@ -49,7 +44,7 @@ static pthread_t bl_thread;
 
 static bool bl_write_line(const char *b, int n)
 {
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0666);
     if (fd < 0) return false;
     off_t size = lseek(fd, 0, SEEK_END);
@@ -146,7 +141,7 @@ static void bl_write(void)
     int n = snprintf(b, sizeof b, "%ld,%d,%d,%d,%d,%d", (long)time(NULL), level, battery_voltage(),
                      charging, !wallpaper_screen_dark, is_playing());
     n += bl_extra(b + n, (int)sizeof b - n);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0666);
     if (fd < 0) return;
     off_t size = lseek(fd, 0, SEEK_END);
@@ -309,6 +304,38 @@ static void bl_graph_free(lv_event_t *e)
 }
 static void bl_switch(int on) { global_settings.sloppy_battery_log = on; }
 
+/* The battery report: the last day's drain off the charger, by what the player was
+ * doing. A gap of more than 15 minutes is sleep (nothing is written then), the drop
+ * across it sleep's cost. Shown for anything that lasted 10 minutes. */
+enum { BL_ASLEEP, BL_LIT, BL_PLAYING_DARK, BL_AWAKE_DARK, BL_KINDS };
+static void bl_report(lv_obj_t *body, const struct bl_pt *pt, int n)
+{
+    static const char *const names[BL_KINDS] = { "Asleep", "Screen on", "Playing, screen dark", "Awake, screen dark" };
+    long secs[BL_KINDS] = { 0 }, drop[BL_KINDS] = { 0 };
+    for (int i = 1; i < n; i++)
+    {
+        const struct bl_pt *a = &pt[i - 1], *z = &pt[i];
+        if ((a->flags | z->flags) & BL_CHARGING) continue;
+        long dt = z->t - a->t;
+        if (dt <= 0 || dt > 48 * 3600) continue;
+        int k = dt > 15 * 60 ? BL_ASLEEP : (a->flags & BL_SCREEN) ? BL_LIT : (a->flags & BL_PLAYING) ? BL_PLAYING_DARK : BL_AWAKE_DARK;
+        secs[k] += dt;
+        drop[k] += a->level - z->level;
+    }
+    lv_obj_t *g = NULL;
+    for (int k = 0; k < BL_KINDS; k++)
+    {
+        if (secs[k] < 10 * 60) continue;
+        if (!g) g = set_group(body, "Battery report");
+        long r = drop[k] > 0 ? drop[k] * 36000 / secs[k] : 0;   /* tenths of a percent an hour */
+        char rate[16], sub[96];
+        snprintf(rate, sizeof rate, "%ld.%ld", r / 10, r % 10);
+        snprintf(sub, sizeof sub, sl_tr("%s%% an hour, for %d h %02d min"), rate, (int)(secs[k] / 3600), (int)(secs[k] / 60 % 60));
+        set_info(g, NULL, 0, names[k], sub, true);
+    }
+    if (g) opt_note(body, "The last day off the charger, by what the player was doing. Each line of the log is a minute; sleeping writes none.");
+}
+
 /* Time and power's battery history: the graph, what it says, the switch */
 static void bl_card(lv_obj_t *body)
 {
@@ -366,4 +393,5 @@ static void bl_card(lv_obj_t *body)
     lv_obj_set_style_pad_bottom(say, SET_PAD_V, 0);
     opt_switch(c, "Keep a battery log", bl_on(), bl_switch);
     opt_note(body, "The level and voltage every minute, in a file on the card a computer can open.");
+    if (g && g->pt) bl_report(body, g->pt, g->n);
 }

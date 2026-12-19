@@ -1,15 +1,5 @@
-/*
- *  List home: a Zune HD style start screen (Customization > Home layout >
- *  List). The places are words, big and lowercase, one under another,
- *  set close to the left edge with room around them; a press lights a word
- *  hot pink and nudges it along. Over them, while something plays, a line
- *  says what it is. Below them, as a second, dimmer heading, the apps.
- *  A thin ribbon in the spectrum analyzer's Zune colours (violet through
- *  magenta and pink to orange and gold) runs under the status bar.
- *
- *  Everything moves by opacity and translation only (a scaled object is
- *  drawn into a layer on every frame on the R1): the words slide in from
- *  the right one after another, as the Zune's menu did.
+/*  List home: a Zune HD style start screen. Everything moves by opacity and
+ *  translation only: a scaled object is drawn into a layer every frame on the R1.
  */
 
 #define ZN_M     22                      /* the words' left margin */
@@ -219,26 +209,26 @@ static void zune_home_page(void)
     zn_np_update();
     zn_slide_in(zn.np);
 
-    /* the places: the cards home's six, in its order */
-    zn_place(body, "Music", ACT_MUSIC);
-    zn_place(body, "Playlists", ACT_PLAYLISTS);
-    zn_place(body, "Up next", ACT_NOW);
-    zn_place(body, "Playroom", ACT_GAMES);
-    zn_place(body, "Bluetooth", ACT_BLUETOOTH);
-    zn_place(body, "Settings", ACT_SYSTEM);
+    /* the places: the cards home's six until arranged, any of Music's too */
+    zp_load();
+    for (int i = 0; i < ZP_N; i++)
+        if (!zp_hidden[zp_order[i]]) zn_place(body, zp_name(zp_order[i]), zp_defs[zp_order[i]].act);
 
     zn_history(body);
-    zn_heading(body, "Apps");
-    zn_app(body, "Cover Flow", "Your albums, flipping by", ACT_COVERFLOW);
-    ha_load();                             /* the same order as every home's (Arrange apps and games) */
-    for (int i = 0; i < HA_N; i++)
-        if (!ha_hidden[ha_order[i]])
-        zn_app(body, ha_defs[ha_order[i]].name, ha_defs[ha_order[i]].sub, ha_defs[ha_order[i]].act);
+    if (!global_settings.sloppy_apps_folder)   /* in one folder: in Apps, a place */
+    {
+        zn_heading(body, "Apps");
+        zn_app(body, "Cover Flow", "Your albums, flipping by", ACT_COVERFLOW);
+        ha_load();                         /* the same order as every home's (Arrange apps and games) */
+        for (int i = 0; i < HA_N; i++)
+            if (!ha_hidden[ha_order[i]])
+            zn_app(body, ha_defs[ha_order[i]].name, ha_defs[ha_order[i]].sub, ha_defs[ha_order[i]].act);
+    }
     {
         lv_obj_t *r = zn_row(body, ACT_ARRANGE);
         lv_obj_set_style_pad_ver(r, 6, 0);
         char low[64];
-        const char *t = sl_lower(sl_tr("arrange apps"), low, sizeof low);
+        const char *t = sl_lower(sl_tr("arrange"), low, sizeof low);
         zn_label(r, t, sl_zune_font(t, &ss_regular_34));
         zn_slide_in(r);
     }
