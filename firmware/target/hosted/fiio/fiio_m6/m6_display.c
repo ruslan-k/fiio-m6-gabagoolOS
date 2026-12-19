@@ -28,18 +28,41 @@
 static inline void m6_rgb565_to_rgba_row(uint8_t *dst, const uint16_t *src, unsigned count) {
     unsigned col = 0;
 #ifdef __ARM_NEON
-    const uint16x8_t mask6 = vdupq_n_u16(63);
-    const uint16x8_t mask5 = vdupq_n_u16(31);
     const uint8x8_t alpha = vdup_n_u8(255);
+    /* Bit-exact 8-op NEON RGB565->RGBA8888 (vshrn + vsri replicates MSBs into
+     * LSBs identically to (v<<3)|(v>>2) and (v<<2)|(v>>4)), 2x unrolled for
+     * Cortex-A53 dual-issue throughput. */
+    for (; col + 16 <= count; col += 16) {
+        __builtin_prefetch(src + col + 32, 0, 0);
+        uint16x8_t px0 = vld1q_u16(src + col);
+        uint16x8_t px1 = vld1q_u16(src + col + 8);
+        uint8x8_t r0 = vshrn_n_u16(px0, 8);
+        uint8x8_t g0 = vshrn_n_u16(vshlq_n_u16(px0, 5), 8);
+        uint8x8_t b0 = vshrn_n_u16(vshlq_n_u16(px0, 11), 8);
+        uint8x8_t r1 = vshrn_n_u16(px1, 8);
+        uint8x8_t g1 = vshrn_n_u16(vshlq_n_u16(px1, 5), 8);
+        uint8x8_t b1 = vshrn_n_u16(vshlq_n_u16(px1, 11), 8);
+        uint8x8x4_t rgba0, rgba1;
+        rgba0.val[0] = vsri_n_u8(r0, r0, 5);
+        rgba0.val[1] = vsri_n_u8(g0, g0, 6);
+        rgba0.val[2] = vsri_n_u8(b0, b0, 5);
+        rgba0.val[3] = alpha;
+        rgba1.val[0] = vsri_n_u8(r1, r1, 5);
+        rgba1.val[1] = vsri_n_u8(g1, g1, 6);
+        rgba1.val[2] = vsri_n_u8(b1, b1, 5);
+        rgba1.val[3] = alpha;
+        vst4_u8(dst + col * 4, rgba0);
+        vst4_u8(dst + (col + 8) * 4, rgba1);
+    }
     for (; col + 8 <= count; col += 8) {
         uint16x8_t px = vld1q_u16(src + col);
-        uint8x8_t r5 = vmovn_u16(vshrq_n_u16(px, 11));
-        uint8x8_t g6 = vmovn_u16(vandq_u16(vshrq_n_u16(px, 5), mask6));
-        uint8x8_t b5 = vmovn_u16(vandq_u16(px, mask5));
+        uint8x8_t r8 = vshrn_n_u16(px, 8);
+        uint8x8_t g8 = vshrn_n_u16(vshlq_n_u16(px, 5), 8);
+        uint8x8_t b8 = vshrn_n_u16(vshlq_n_u16(px, 11), 8);
         uint8x8x4_t rgba;
-        rgba.val[0] = vorr_u8(vshl_n_u8(r5, 3), vshr_n_u8(r5, 2));
-        rgba.val[1] = vorr_u8(vshl_n_u8(g6, 2), vshr_n_u8(g6, 4));
-        rgba.val[2] = vorr_u8(vshl_n_u8(b5, 3), vshr_n_u8(b5, 2));
+        rgba.val[0] = vsri_n_u8(r8, r8, 5);
+        rgba.val[1] = vsri_n_u8(g8, g8, 6);
+        rgba.val[2] = vsri_n_u8(b8, b8, 5);
         rgba.val[3] = alpha;
         vst4_u8(dst + col * 4, rgba);
     }
@@ -181,7 +204,7 @@ static int present_surface(struct m6_display *d, const uint16_t *fb_base, size_t
                                       fb_base + (size_t)y * fb_stride + (size_t)r->x1,
                                       rw);
             }
-        } else {
+        } else if (d->shadow) {
             for (int y = r->y1; y <= r->y2; y++) {
                 size_t offset = ((size_t)y * W + (size_t)r->x1) * 4;
                 memcpy(s->pixels + offset, d->shadow + offset, rw * 4);
@@ -327,14 +350,21 @@ static int capture_write(const uint8_t *p, size_t n) {
     return 1;
 }
 
+static uint8_t *ensure_shadow(struct m6_display *d) {
+    if (d->shadow) return d->shadow;
+    d->shadow = calloc(1, BYTES);
+    if (!d->shadow) return NULL;
+    for (int i = 3; i < BYTES; i += 4) d->shadow[i] = 255;
+    return d->shadow;
+}
+
 struct m6_display *m6_display_open(void) {
     struct m6_display *d=calloc(1,sizeof *d);if(!d)return NULL;
     pthread_mutex_init(&d->lock,NULL);
     d->ion=d->fb=d->active=-1;
     for(int i=0;i<2;i++) {d->s[i].fd=d->s[i].fence=-1;d->s[i].pixels=MAP_FAILED;d->s[i].dirty=(struct m6_dirty){0,0,W-1,H-1};}
-    d->shadow=calloc(1,BYTES);
-    if(!d->shadow)goto fail;
-    for(int i=3;i<BYTES;i+=4)d->shadow[i]=255;
+    /* d->shadow (1.5 MiB) is allocated lazily only if legacy m6_display_update
+     * or debug frame capture is requested; LVGL direct mode never needs it. */
     d->ion=open("/dev/ion",O_RDWR|O_CLOEXEC);if(d->ion<0)goto fail;
     for(int i=0;i<2;i++) {
         struct m6_ion_alloc a={.len=BYTES,.heap_id_mask=1};
@@ -364,6 +394,7 @@ int m6_display_update(struct m6_display *d, unsigned x, unsigned y,
     }
     pthread_mutex_lock(&d->lock);
     if(d->failed){pthread_mutex_unlock(&d->lock);errno=EIO;return -1;}
+    if(!ensure_shadow(d)){pthread_mutex_unlock(&d->lock);errno=ENOMEM;return -1;}
     for(unsigned row=0;row<height;row++)
         m6_rgb565_to_rgba_row(d->shadow+((size_t)(y+row)*W+x)*4,
                               pixels+(size_t)row*stride_pixels, width);
@@ -421,7 +452,7 @@ int m6_display_present(struct m6_display *d) {
     int pending_shot = m6_shot == 2;
     if (capture_path[0] || pending_shot || !cmd_read(&m6_pending)) {
         if (!pending_shot) m6_shot = 0;
-        capture_write(d->shadow, BYTES);
+        if (d->shadow) capture_write(d->shadow, BYTES);
     }
     pthread_mutex_unlock(&d->lock);
     return 0;
@@ -453,7 +484,7 @@ int m6_display_present_rgb565(struct m6_display *d, unsigned x, unsigned y,
     int pending_shot = m6_shot == 2;
     if (capture_path[0] || pending_shot || !cmd_read(&m6_pending)) {
         if (!pending_shot) m6_shot = 0;
-        if (capture_path[0]) {
+        if (capture_path[0] && ensure_shadow(d)) {
             for (unsigned row = 0; row < H; row++)
                 m6_rgb565_to_rgba_row(d->shadow + (size_t)row * W * 4,
                                       fb_base + (size_t)row * stride_pixels, W);

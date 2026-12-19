@@ -19,6 +19,17 @@ sync_resolv() {
 }
 
 while :; do
+    # Fast zero-fork path: if we already recorded a lease, resolv.conf is synced,
+    # and wlan0 still has link carrier, avoid forking ip/sed every 15 seconds.
+    if [ -s /run/m6-dhcp.had ] && [ -s /data/local/br/etc/resolv.conf ] &&
+       [ -r /sys/class/net/wlan0/carrier ]; then
+        carrier=""
+        read -r carrier < /sys/class/net/wlan0/carrier 2>/dev/null || carrier=""
+        if [ "$carrier" = 1 ]; then
+            sleep 60
+            continue
+        fi
+    fi
     ip=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p')
     if [ -n "$ip" ]; then
         if [ ! -f /run/m6-dhcp.had ] || [ "$(cat /run/m6-dhcp.had 2>/dev/null)" != "$ip" ]; then
@@ -28,9 +39,10 @@ while :; do
         elif [ ! -s /data/local/br/etc/resolv.conf ]; then
             sync_resolv
         fi
-        sleep 15
+        sleep 60
         continue
     fi
+    rm -f /run/m6-dhcp.had
     run=no
     for p in $(pgrep -f 'udhcpc -i wlan0' 2>/dev/null); do run=yes; break; done
     if [ "$run" = no ] && /usr/sbin/m6-link-up wlan0; then

@@ -136,4 +136,107 @@ done
 grep -q '^id=102$' "$TMP/ipc/res/reply"
 grep -q '^FAIL$' "$TMP/ipc/res/reply"
 
+# 3. Test native C inotify m6-wifi-broker.c and m6-deploy-watch.c
+gcc -O2 -Wall -Wextra -Werror utils/m6-native/m6-wifi-broker.c -o "$TMP/m6-wifi-broker"
+gcc -O2 -Wall -Wextra -Werror utils/m6-native/m6-deploy-watch.c -o "$TMP/m6-deploy-watch"
+
+python3 - "$TMP" <<'PY'
+import os, socket, subprocess, sys, threading, time
+
+tmp = sys.argv[1]
+ipc = os.path.join(tmp, "ipc-c")
+sock_path = os.path.join(tmp, "wlan0-c.sock")
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+srv.bind(sock_path)
+srv.settimeout(5.0)
+seen = []
+stop_srv = threading.Event()
+
+def serve():
+    while not stop_srv.is_set():
+        try:
+            data, addr = srv.recvfrom(4096)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        msg = data.decode()
+        seen.append(msg)
+        if msg == "STATUS":
+            srv.sendto(b"wpa_state=COMPLETED\nssid=TestNet\n", addr)
+        else:
+            srv.sendto(b"OK\n", addr)
+
+t = threading.Thread(target=serve, daemon=True)
+t.start()
+
+env = dict(os.environ, M6_WIFI_IPC_DIR=ipc, M6_WPA_SOCK=sock_path)
+proc = subprocess.Popen([os.path.join(tmp, "m6-wifi-broker")], env=env,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+try:
+    for _ in range(30):
+        if os.path.isfile(os.path.join(ipc, ".broker.lock", "pid")):
+            break
+        time.sleep(0.05)
+    assert os.path.isfile(os.path.join(ipc, ".broker.lock", "pid")), "C broker lock missing"
+
+    # Duplicate instance must exit cleanly without stealing lock
+    dup = subprocess.run([os.path.join(tmp, "m6-wifi-broker")], env=env, capture_output=True, text=True)
+    assert dup.returncode == 0 and "another instance" in dup.stderr, dup.stderr
+
+    # Staging dir .tmp.* ignored until atomic rename; PSK case preserved
+    stg = os.path.join(ipc, "req", ".tmp.201")
+    os.makedirs(stg)
+    open(os.path.join(stg, "a2"), "w").write("0")
+    open(os.path.join(stg, "a3"), "w").write("psk")
+    open(os.path.join(stg, "a4"), "w").write('"MixedCase42"')
+    time.sleep(0.15)
+    assert os.path.isdir(stg), "C broker claimed .tmp dir"
+
+    t0 = time.monotonic()
+    os.rename(stg, os.path.join(ipc, "req", "201.set_network"))
+    reply_path = os.path.join(ipc, "res", "reply")
+    body = ""
+    for _ in range(50):
+        if os.path.isfile(reply_path):
+            body = open(reply_path).read()
+            if "id=201\n" in body:
+                break
+        time.sleep(0.01)
+    dt_ms = (time.monotonic() - t0) * 1000.0
+    assert "id=201\nOK\n" in body, f"bad C broker reply: {body!r}"
+    assert seen == ['SET_NETWORK 0 psk "MixedCase42"'], f"bad wpa cmd: {seen}"
+    assert dt_ms < 250.0, f"inotify RTT too slow: {dt_ms:.1f} ms"
+
+    # Rejected op returns immediate FAIL
+    bad = os.path.join(ipc, "req", ".tmp.202")
+    os.makedirs(bad)
+    os.rename(bad, os.path.join(ipc, "req", "202.evil_op"))
+    for _ in range(50):
+        body = open(reply_path).read()
+        if "id=202\n" in body:
+            break
+        time.sleep(0.01)
+    assert body == "id=202\nFAIL\n", f"bad reject reply: {body!r}"
+
+    # Test m6-deploy-watch stops a child process as soon as stop file appears
+    sleeper = subprocess.Popen(["sleep", "30"])
+    stop_file = os.path.join(tmp, "deploy-stop")
+    watcher = subprocess.Popen([os.path.join(tmp, "m6-deploy-watch"), str(sleeper.pid), stop_file],
+                               stdout=subprocess.PIPE, text=True)
+    time.sleep(0.1)
+    open(stop_file, "w").close()
+    wout, _ = watcher.communicate(timeout=3)
+    sleeper.wait(timeout=3)
+    assert f"GABA_NATIVE_DEPLOY_STOP_PLAYER pid={sleeper.pid}" in wout, wout
+finally:
+    stop_srv.set()
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    srv.close()
+PY
+
 echo "wifi-broker-test: ok"

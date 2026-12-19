@@ -1,0 +1,430 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Event-driven native Wi-Fi broker for FiiO M6.
+ *
+ * Replaces the 1 Hz polling shell loop in m6-wifi-broker.sh on native Linux:
+ *   - Watches <ipc_dir>/req with Linux inotify (0 forks/s, 0% idle CPU)
+ *   - Speaks directly to wpa_supplicant over AF_UNIX SOCK_DGRAM (<2 ms RTT)
+ *   - Enforces the exact same allowlist, directory lock, credential wipe, and
+ *     atomic reply protocol as m6-wifi-broker.sh
+ */
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t g_stop;
+static char g_lock_dir[PATH_MAX];
+static bool g_have_lock;
+
+static void on_sig(int sig)
+{
+    (void)sig;
+    g_stop = 1;
+}
+
+static void wipe_buf(void *p, size_t n)
+{
+    volatile unsigned char *v = (volatile unsigned char *)p;
+    while (n--) *v++ = 0;
+}
+
+static void rm_rf(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0) return;
+    if (!S_ISDIR(st.st_mode)) {
+        unlink(path);
+        return;
+    }
+    DIR *d = opendir(path);
+    if (d) {
+        struct dirent *e;
+        char child[PATH_MAX];
+        while ((e = readdir(d)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            if (snprintf(child, sizeof child, "%s/%s", path, e->d_name) < (int)sizeof child)
+                rm_rf(child);
+        }
+        closedir(d);
+    }
+    rmdir(path);
+}
+
+static void release_lock(void)
+{
+    if (g_have_lock && g_lock_dir[0]) {
+        rm_rf(g_lock_dir);
+        g_have_lock = false;
+    }
+}
+
+static bool write_pid_file(const char *lock_dir)
+{
+    char p[PATH_MAX];
+    if (snprintf(p, sizeof p, "%s/pid", lock_dir) >= (int)sizeof p) return false;
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%ld\n", (long)getpid());
+    bool ok = n > 0 && write(fd, buf, (size_t)n) == n;
+    close(fd);
+    return ok;
+}
+
+static bool take_lock(const char *base)
+{
+    if (snprintf(g_lock_dir, sizeof g_lock_dir, "%s/.broker.lock", base) >= (int)sizeof g_lock_dir)
+        return false;
+    if (mkdir(g_lock_dir, 0755) == 0) {
+        g_have_lock = true;
+        write_pid_file(g_lock_dir);
+        return true;
+    }
+    char p[PATH_MAX];
+    if (snprintf(p, sizeof p, "%s/pid", g_lock_dir) < (int)sizeof p) {
+        int fd = open(p, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            char buf[32] = {0};
+            ssize_t n = read(fd, buf, sizeof buf - 1);
+            close(fd);
+            if (n > 0) {
+                long old = strtol(buf, NULL, 10);
+                if (old > 0 && old != (long)getpid() && kill((pid_t)old, 0) == 0)
+                    return false;
+            }
+        }
+    }
+    rm_rf(g_lock_dir);
+    if (mkdir(g_lock_dir, 0755) == 0) {
+        g_have_lock = true;
+        write_pid_file(g_lock_dir);
+        return true;
+    }
+    return false;
+}
+
+static bool is_digits(const char *s)
+{
+    if (!s || !*s) return false;
+    for (; *s; s++)
+        if (*s < '0' || *s > '9') return false;
+    return true;
+}
+
+static bool read_arg_file(const char *path, char *out, size_t maxlen)
+{
+    out[0] = '\0';
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return true;
+    ssize_t n = read(fd, out, maxlen + 1);
+    close(fd);
+    if (n <= 0) { out[0] = '\0'; return true; }
+    while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r')) n--;
+    if ((size_t)n > maxlen) { wipe_buf(out, maxlen + 2); out[0] = '\0'; return false; }
+    out[n] = '\0';
+    if (strchr(out, '\n') || strchr(out, '\r')) { wipe_buf(out, maxlen + 2); out[0] = '\0'; return false; }
+    return true;
+}
+
+static void wipe_file(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_TRUNC | O_CLOEXEC);
+    if (fd >= 0) close(fd);
+}
+
+static void write_reply(const char *base, const char *id, const char *body)
+{
+    char tmp[PATH_MAX], dst[PATH_MAX];
+    if (snprintf(tmp, sizeof tmp, "%s/res/.reply.tmp.%ld", base, (long)getpid()) >= (int)sizeof tmp) return;
+    if (snprintf(dst, sizeof dst, "%s/res/reply", base) >= (int)sizeof dst) return;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    char hdr[64];
+    int hn = snprintf(hdr, sizeof hdr, "id=%s\n", id);
+    if (hn > 0) { ssize_t w = write(fd, hdr, (size_t)hn); (void)w; }
+    if (body && body[0]) {
+        size_t blen = strlen(body);
+        ssize_t w = write(fd, body, blen);
+        (void)w;
+        if (body[blen - 1] != '\n') {
+            w = write(fd, "\n", 1);
+            (void)w;
+        }
+    }
+    close(fd);
+    rename(tmp, dst);
+}
+
+static int wpa_talk(const char *cmd, char *out, size_t cap)
+{
+    const char *override = getenv("M6_WPA_SOCK");
+    const char *socks[5];
+    int ns = 0;
+    if (override && override[0]) socks[ns++] = override;
+    socks[ns++] = "/run/ws/wlan0";
+    socks[ns++] = "/run/wpa_supplicant/wlan0";
+    socks[ns++] = "/data/misc/wifi/sockets/wlan0";
+    socks[ns] = NULL;
+
+    if (cap < 2) return -1;
+    out[0] = '\0';
+    int fd = -1;
+    for (int i = 0; socks[i] && fd < 0; i++) {
+        if (access(socks[i], F_OK) != 0) continue;
+        int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (s < 0) return -1;
+        /* Abstract autobind address so wpa_supplicant can reply without /tmp files */
+        struct sockaddr_un local = { .sun_family = AF_UNIX };
+        if (bind(s, (struct sockaddr *)&local, sizeof(sa_family_t)) < 0) {
+            close(s);
+            return -1;
+        }
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        snprintf(a.sun_path, sizeof a.sun_path, "%s", socks[i]);
+        if (connect(s, (struct sockaddr *)&a, sizeof a) == 0)
+            fd = s;
+        else
+            close(s);
+    }
+    if (fd < 0) return -1;
+    if (send(fd, cmd, strlen(cmd), 0) < 0) { close(fd); return -1; }
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    int pr;
+    do { pr = poll(&p, 1, 2000); } while (pr < 0 && errno == EINTR && !g_stop);
+    if (pr <= 0 || !(p.revents & POLLIN)) { close(fd); return -1; }
+    ssize_t n = recv(fd, out, cap - 1, 0);
+    close(fd);
+    if (n < 0) return -1;
+    out[n] = '\0';
+    if (n > 3 && out[0] >= '0' && out[0] <= '9' && out[3] == ' ')
+        memmove(out, out + 4, (size_t)n - 3);
+    return 0;
+}
+
+static void dhcp_kick(void)
+{
+    if (access("/data/misc/wifi/sockets/wlan0", F_OK) == 0 &&
+        access("/run/ws/wlan0", F_OK) != 0)
+        return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) { dup2(devnull, 0); dup2(devnull, 1); dup2(devnull, 2); if (devnull > 2) close(devnull); }
+        execl("/bin/sh", "sh", "-c",
+              "(killall -USR2 udhcpc 2>/dev/null && killall -USR1 udhcpc 2>/dev/null) || "
+              "(udhcpc -i wlan0 -n -q >/dev/null 2>&1 &)",
+              (char *)NULL);
+        _exit(127);
+    } else if (pid > 0) {
+        int st = 0;
+        waitpid(pid, &st, 0);
+    }
+}
+
+static void sweep_stale(const char *req_dir)
+{
+    time_t now = time(NULL);
+    DIR *d = opendir(req_dir);
+    if (!d) return;
+    struct dirent *e;
+    char p[PATH_MAX];
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (snprintf(p, sizeof p, "%s/%s", req_dir, e->d_name) >= (int)sizeof p) continue;
+        struct stat st;
+        if (lstat(p, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (now - st.st_mtime > 60) rm_rf(p);
+    }
+    closedir(d);
+}
+
+static bool handle_one(const char *base, const char *req_dir, const char *name)
+{
+    if (name[0] == '.') return false;
+    const char *dot = strchr(name, '.');
+    if (!dot || dot == name || !dot[1]) return false;
+
+    char id[32], op[64];
+    size_t idlen = (size_t)(dot - name);
+    if (idlen >= sizeof id) return false;
+    memcpy(id, name, idlen);
+    id[idlen] = '\0';
+    if (!is_digits(id)) return false;
+    snprintf(op, sizeof op, "%s", dot + 1);
+
+    char src[PATH_MAX], claim[PATH_MAX];
+    if (snprintf(src, sizeof src, "%s/%s", req_dir, name) >= (int)sizeof src) return false;
+    struct stat st;
+    if (lstat(src, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    if (snprintf(claim, sizeof claim, "%s/.claim.%s.%ld", base, id, (long)getpid()) >= (int)sizeof claim)
+        return false;
+    if (rename(src, claim) != 0) return false;
+
+    char a2[164], a3[164], a4[516], fp[PATH_MAX];
+    bool ok2 = true, ok3 = true, ok4 = true;
+    if (snprintf(fp, sizeof fp, "%s/a2", claim) < (int)sizeof fp) ok2 = read_arg_file(fp, a2, 160);
+    if (snprintf(fp, sizeof fp, "%s/a3", claim) < (int)sizeof fp) ok3 = read_arg_file(fp, a3, 160);
+    if (snprintf(fp, sizeof fp, "%s/a4", claim) < (int)sizeof fp) {
+        ok4 = read_arg_file(fp, a4, 512);
+        wipe_file(fp);
+    }
+    rm_rf(claim);
+
+    char cmd[1024];
+    cmd[0] = '\0';
+    bool valid = ok2 && ok3 && ok4;
+    bool is_dhcp = false;
+
+    if (valid) {
+        if (!strcmp(op, "dhcp")) {
+            is_dhcp = true;
+        } else if (!strcmp(op, "status") || !strcmp(op, "scan") || !strcmp(op, "scan_results") ||
+                   !strcmp(op, "list_networks") || !strcmp(op, "disconnect") || !strcmp(op, "reconnect") ||
+                   !strcmp(op, "save_config") || !strcmp(op, "add_network")) {
+            snprintf(cmd, sizeof cmd, "%s", op);
+        } else if (!strcmp(op, "select_network") || !strcmp(op, "remove_network")) {
+            if (is_digits(a2)) snprintf(cmd, sizeof cmd, "%s %s", op, a2);
+            else valid = false;
+        } else if (!strcmp(op, "enable_network")) {
+            if (!strcmp(a2, "all") || is_digits(a2)) snprintf(cmd, sizeof cmd, "%s %s", op, a2);
+            else valid = false;
+        } else if (!strcmp(op, "set")) {
+            if (!strcmp(a2, "update_config") && !strcmp(a3, "1"))
+                snprintf(cmd, sizeof cmd, "set update_config 1");
+            else valid = false;
+        } else if (!strcmp(op, "set_network")) {
+            bool k_ok = !strcmp(a3, "ssid") || !strcmp(a3, "psk") ||
+                        !strcmp(a3, "key_mgmt") || !strcmp(a3, "scan_ssid");
+            if (is_digits(a2) && k_ok && a4[0] != '\0')
+                snprintf(cmd, sizeof cmd, "set_network %s %s %s", a2, a3, a4);
+            else valid = false;
+        } else {
+            valid = false;
+        }
+    }
+
+    wipe_buf(a2, sizeof a2);
+    wipe_buf(a3, sizeof a3);
+    wipe_buf(a4, sizeof a4);
+
+    if (!valid) {
+        write_reply(base, id, "FAIL\n");
+        wipe_buf(cmd, sizeof cmd);
+        return true;
+    }
+
+    if (is_dhcp) {
+        dhcp_kick();
+        write_reply(base, id, "OK\n");
+        return true;
+    }
+
+    /* Upper-case ONLY the leading verb token so SSID/PSK preserve case. */
+    for (char *p = cmd; *p && *p != ' '; p++)
+        if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
+
+    char out[16384];
+    int rc = wpa_talk(cmd, out, sizeof out);
+    wipe_buf(cmd, sizeof cmd);
+    write_reply(base, id, rc == 0 ? out : "FAIL\n");
+    return true;
+}
+
+static void drain_requests(const char *base, const char *req_dir)
+{
+    for (int pass = 0; pass < 8 && !g_stop; pass++) {
+        DIR *d = opendir(req_dir);
+        if (!d) return;
+        bool any = false;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL && !g_stop) {
+            if (handle_one(base, req_dir, e->d_name))
+                any = true;
+        }
+        closedir(d);
+        if (!any) break;
+    }
+}
+
+int main(void)
+{
+    const char *base = getenv("M6_WIFI_IPC_DIR");
+    if (!base || !base[0]) base = "/data/local/gabagool/wifi-ipc";
+
+    umask(022);
+    char req_dir[PATH_MAX], res_dir[PATH_MAX];
+    if (snprintf(req_dir, sizeof req_dir, "%s/req", base) >= (int)sizeof req_dir ||
+        snprintf(res_dir, sizeof res_dir, "%s/res", base) >= (int)sizeof res_dir)
+        return 1;
+    mkdir(base, 0775);
+    mkdir(req_dir, 0775);
+    mkdir(res_dir, 0775);
+
+    if (!take_lock(base)) {
+        fprintf(stderr, "m6-wifi-broker: another instance is running\n");
+        return 0;
+    }
+    atexit(release_lock);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sig;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    int ifd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    if (ifd < 0) {
+        perror("m6-wifi-broker: inotify_init1");
+        return 1;
+    }
+    if (inotify_add_watch(ifd, req_dir, IN_MOVED_TO | IN_CREATE) < 0) {
+        perror("m6-wifi-broker: inotify_add_watch");
+        close(ifd);
+        return 1;
+    }
+
+    sweep_stale(req_dir);
+    drain_requests(base, req_dir);
+
+    struct timespec last_sweep;
+    clock_gettime(CLOCK_MONOTONIC, &last_sweep);
+    char ibuf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+
+    while (!g_stop) {
+        struct pollfd pfd = { .fd = ifd, .events = POLLIN };
+        int pr = poll(&pfd, 1, 60000);
+        if (pr > 0 && (pfd.revents & POLLIN)) {
+            while (read(ifd, ibuf, sizeof ibuf) > 0) {}
+            drain_requests(base, req_dir);
+        }
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec - last_sweep.tv_sec >= 60) {
+            sweep_stale(req_dir);
+            last_sweep = now;
+        }
+    }
+
+    close(ifd);
+    release_lock();
+    return 0;
+}

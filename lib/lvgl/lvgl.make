@@ -4,11 +4,14 @@ LVGLLIB_SRC := $(shell find $(LVGLLIB_DIR)/src -name '*.c' -not -path '*/drivers
 ifneq (,$(findstring FIIO_M6_LINUX,$(TARGET)))
 ifeq (,$(findstring SIMULATOR,$(EXTRA_DEFINES) $(GCCOPTS)))
 LVGLLIB_ASM := $(LVGLLIB_DIR)/src/draw/sw/blend/neon/lv_blend_neon.S
+LVGL_OPT := -O3
 else
 LVGLLIB_ASM :=
+LVGL_OPT := -O2
 endif
 else
 LVGLLIB_ASM :=
+LVGL_OPT := -O2
 endif
 LVGLLIB_OBJ := $(call c2obj, $(LVGLLIB_SRC) $(LVGLLIB_ASM))
 LVGLLIB := $(BUILDDIR)/lib/liblvgl.a
@@ -20,7 +23,7 @@ CORE_LIBS += $(LVGLLIB)
 
 $(BUILDDIR)/lib/lvgl/%.o: $(LVGLLIB_DIR)/%.c
 	$(SILENT)mkdir -p $(dir $@)
-	$(call PRINTS,CC $(subst $(ROOTDIR)/,,$<))$(CC) $(GCCOPTS) $(TARGET) $(EXTRA_DEFINES) -w -O2 $(LVGL_CFLAGS) -c $< -o $@
+	$(call PRINTS,CC $(subst $(ROOTDIR)/,,$<))$(CC) $(GCCOPTS) $(TARGET) $(EXTRA_DEFINES) -w $(LVGL_OPT) $(LVGL_CFLAGS) -c $< -o $@
 
 $(BUILDDIR)/lib/lvgl/%.o: $(LVGLLIB_DIR)/%.S
 	$(SILENT)mkdir -p $(dir $@)

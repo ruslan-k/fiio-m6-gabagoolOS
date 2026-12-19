@@ -12674,6 +12674,12 @@ static void sloppy_run(void)
         }
         if (sl_idle_rest && ticks < 20) ticks = 20;
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        {
+            extern void m6_tick_set_idle(bool idle);
+            bool tick_idle = wallpaper_screen_dark && sl_idle_rest && !is_playing() &&
+                             !dark_tap_armed && !lv_anim_count_running() && !sl_bt_streaming();
+            m6_tick_set_idle(tick_idle);
+        }
         /* During active gestures or animations on M6, avoid coarse 10 ms tick
          * quantization (and 100% CPU yield() spinning when wait < 10 ms) by
          * polling the touchscreen fd for the exact millisecond wait. */
@@ -12709,10 +12715,23 @@ static void sloppy_run(void)
             }
             else lag_wait((uint32_t)(ticks * 1000 / HZ), (uint32_t)(waited / 1000));
             sl_cmd_tap_release();
-            if (btn != BUTTON_NONE) { touch_wake_event(btn, button_get_data()); handle_button(btn); }
+            if (btn != BUTTON_NONE) {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+                extern void m6_tick_set_idle(bool idle);
+                m6_tick_set_idle(false);
+#endif
+                touch_wake_event(btn, button_get_data());
+                handle_button(btn);
+            }
         }
     }
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    {
+        extern void m6_tick_set_idle(bool idle);
+        m6_tick_set_idle(false);
+    }
+#endif
     sl_power_end();
     tagcache_hold_scan(false);               /* nothing here holds the library check from now on */
     sl_flip_apply(false);

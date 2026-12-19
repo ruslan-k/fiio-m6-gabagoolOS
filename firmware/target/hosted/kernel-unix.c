@@ -119,6 +119,36 @@ static pthread_mutex_t wfi_mtx = PTHREAD_MUTEX_INITIALIZER;
  * UI's watchdog names them when the main loop is stuck */
 void (*volatile tick_task_now)(void);
 volatile unsigned int tick_skipped;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+static timer_t m6_tick_timerid;
+static bool m6_tick_timer_ready;
+static unsigned int m6_tick_base_ms = 10;
+static volatile int m6_tick_step = 1;
+static bool m6_tick_is_idle;
+
+/* Coalesce the 100 Hz kernel tick to 20 Hz (50 ms) while the screen is dark
+ * and playback is stopped, advancing current_tick by 5 per fire. Cuts idle
+ * timer + IPI0 wakeups by ~80% while keeping wall-clock tick rate exact. */
+void m6_tick_set_idle(bool idle)
+{
+    if (!m6_tick_timer_ready || idle == m6_tick_is_idle)
+        return;
+    tick_lock();
+    if (idle != m6_tick_is_idle)
+    {
+        unsigned int ms = idle ? (m6_tick_base_ms * 5u) : m6_tick_base_ms;
+        struct itimerspec ts;
+        ts.it_value.tv_sec = ts.it_interval.tv_sec = 0;
+        ts.it_value.tv_nsec = ts.it_interval.tv_nsec = (long)ms * 1000000L;
+        if (timer_settime(m6_tick_timerid, 0, &ts, NULL) == 0)
+        {
+            __atomic_store_n(&m6_tick_step, idle ? 5 : 1, __ATOMIC_RELAXED);
+            m6_tick_is_idle = idle;
+        }
+    }
+    tick_unlock();
+}
+#endif
 void timer_signal(union sigval arg)
 {
     (void)arg;
@@ -128,10 +158,15 @@ void timer_signal(union sigval arg)
      * 3 Nov, its log's time standing still). The tick still counts and
      * wakes the scheduler; its tasks run on the next one. */
     pthread_once(&tick_mtx_once, tick_mtx_init);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    int step = __atomic_load_n(&m6_tick_step, __ATOMIC_RELAXED);
+#else
+    const int step = 1;
+#endif
     if (pthread_mutex_trylock(&tick_mtx) == 0)
     {
         extern void (*tick_funcs[MAX_NUM_TICK_TASKS+1])(void);
-        current_tick++;
+        current_tick += step;
         for (void (**p)(void) = tick_funcs; *p; p++)
         {
             tick_task_now = *p;
@@ -142,7 +177,7 @@ void timer_signal(union sigval arg)
     }
     else
     {
-        __atomic_add_fetch(&current_tick, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&current_tick, step, __ATOMIC_RELAXED);
         tick_skipped++;
     }
     interrupt();
@@ -191,9 +226,17 @@ void tick_start(unsigned int interval_in_ms)
     ts.it_value.tv_sec = ts.it_interval.tv_sec = 0;
     ts.it_value.tv_nsec = ts.it_interval.tv_nsec = interval_in_ms*1000*1000;
 
-    /* add the timer */
-    ret |= timer_create(CLOCK_REALTIME, &sigev, &timerid);
+    /* add the timer (CLOCK_MONOTONIC avoids stalls on NTP/clock jumps) */
+    ret |= timer_create(CLOCK_MONOTONIC, &sigev, &timerid);
     ret |= timer_settime(timerid, 0, &ts, NULL);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    if (ret == 0)
+    {
+        m6_tick_timerid = timerid;
+        m6_tick_base_ms = interval_in_ms ? interval_in_ms : 10u;
+        m6_tick_timer_ready = true;
+    }
+#endif
 
     /* Grab the mutex already now and leave it to this thread. We don't
      * care about race conditions when signaling the condition (because

@@ -49,6 +49,14 @@ m6_stop_player() {
 # ask it to finish as soon as a deployment starts.  The caller still reaps it.
 m6_wait_player() {
     pid=$1
+    if [ -z "${M6_DEPLOY_TEST:-}" ] && [ -x /usr/sbin/m6-deploy-watch ]; then
+        /usr/sbin/m6-deploy-watch "$pid" "$DEPLOY_STOP" &
+        wpid=$!
+        if wait "$pid"; then rc=0; else rc=$?; fi
+        kill -TERM "$wpid" 2>/dev/null || :
+        wait "$wpid" 2>/dev/null || :
+        return "$rc"
+    fi
     while kill -0 "$pid" 2>/dev/null; do
         if [ -e "$DEPLOY_STOP" ]; then
             echo "GABA_NATIVE_DEPLOY_STOP_PLAYER pid=$pid"
