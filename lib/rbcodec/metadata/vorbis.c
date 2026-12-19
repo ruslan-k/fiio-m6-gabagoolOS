@@ -498,21 +498,22 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
              * value's length without the tag name; the block, base64'd, is
              * four thirds of its size plus the header. */
             if (pic_size > 0
-                && before_block_pos + base64_encoded_size(picframe_pos + 4) < after_block_pos
                 && 4 * (((uint64_t)picframe_pos + 4 + (uint64_t)pic_size + 2) / 3)
                    <= (uint64_t)len)
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header
                 const int picframe_pos_b64 = base64_encoded_size(picframe_pos + 4);
-
-                id3->has_embedded_albumart = true;
-                id3->albumart.type |= AA_FLAG_VORBIS_BASE64;
-                id3->albumart.pos = picframe_pos_b64 + before_block_pos;
-                /* Bytes from the picture's start to the end of the comment:
-                 * the consumer reads this many from the file, page headers
-                 * included, then lifts the picture out. */
-                id3->albumart.size = after_block_pos - id3->albumart.pos;
+                if (before_block_pos + picframe_pos_b64 < after_block_pos)
+                {
+                    id3->has_embedded_albumart = true;
+                    id3->albumart.type |= AA_FLAG_VORBIS_BASE64;
+                    id3->albumart.pos = picframe_pos_b64 + before_block_pos;
+                    /* Bytes from the picture's start to the end of the comment:
+                     * the consumer reads this many from the file, page headers
+                     * included, then lifts the picture out. */
+                    id3->albumart.size = after_block_pos - id3->albumart.pos;
+                }
             }
             continue;
         }

@@ -155,18 +155,13 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
             if(!id3->has_embedded_albumart) /* only use the first PICTURE */
             {
                 unsigned int buf_size = MIN(sizeof(id3->path), i);
-                unsigned int block_size = i;   /* the PICTURE block before any of it is read */
+                unsigned long block_size = i;   /* the PICTURE block before any of it is read */
 
                 id3->albumart.pos = lseek(fd, 0, SEEK_CUR);
 
                 int bytes_read = buf_size ? read(fd, buf, buf_size) : 0;
                 if (bytes_read <= 0)
-                {
-                    i = 0;
-                    if (lseek(fd, i, SEEK_CUR) < 0)
-                        return rc;
-                    break;
-                }
+                    return rc;
                 i -= bytes_read;
 
                 int picframe_pos = 0;
@@ -174,20 +169,20 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
                 if (!parse_flac_album_art(buf, bytes_read, &pic_type, &picframe_pos))
                     pic_type = AA_TYPE_UNKNOWN;   /* costs the cover, not the track */
 
-                /* The cover must fit the block, and the size field must be
-                 * in the buffer: deciding on file data we never read meant
-                 * trusting a seek we cannot verify. A huge cover therefore
-                 * goes without art, never with a bad offset. */
+                /* The cover must fit the block and the file, and the size field
+                 * must be in the buffer. A truncated or hostile cover goes
+                 * without art, never with a bad offset. */
                 int32_t pic_size = -1;
                 unsigned long header = (unsigned long)picframe_pos + 4;
                 if (picframe_pos > 0 && picframe_pos <= bytes_read - 4)
                     pic_size = get_long_be(&buf[picframe_pos]);
                 if (pic_size == 0)              /* nothing to show: not a cover */
                     pic_size = -1;
-                if(pic_type != AA_TYPE_UNKNOWN
-                   && pic_size >= 0
-                   && header <= block_size
-                   && (unsigned long)pic_size <= block_size - header) /* the picture is in this block */
+                if (pic_type != AA_TYPE_UNKNOWN
+                    && pic_size > 0
+                    && header <= block_size
+                    && (unsigned long)pic_size <= block_size - header
+                    && (off_t)(id3->albumart.pos + header + (unsigned long)pic_size) <= filesize(fd))
                 {
                     id3->albumart.type = pic_type;
                     id3->has_embedded_albumart = true;

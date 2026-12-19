@@ -43,7 +43,7 @@ static bool has(const char *rel, const char *text)
 static bool there(const char *rel) { struct stat st; return !lstat(at(rel), &st); }
 static void fresh(void)
 {
-    char cmd[300];
+    char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s' && mkdir -p '%s/.rockbox'", root, root);
     assert(!system(cmd));
 }

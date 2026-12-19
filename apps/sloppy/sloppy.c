@@ -9239,7 +9239,11 @@ static void key_do(int act)
 static bool remote_wanted;                  /* what was last asked: the harness reads it */
 static void remote_apply(void)
 {
+#ifdef HAVE_HEADPHONE_DETECTION
     bool on = global_settings.sloppy_remote_keys && headphones_inserted() && !global_settings.sloppy_line_out;
+#else
+    bool on = global_settings.sloppy_remote_keys && !global_settings.sloppy_line_out;
+#endif
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     if (bt_is_routed_fast()) on = false;
 #endif

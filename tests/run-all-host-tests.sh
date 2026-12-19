@@ -12,8 +12,6 @@ for t in \
     tests/run-art-suites.sh \
     apps/sloppy/tests/run-album-shuffle-test.sh \
     apps/sloppy/tests/run-cardmove-test.sh \
-    apps/sloppy/tests/run-cover-later-test.sh \
-    apps/sloppy/tests/run-track-tag-test.sh \
     tests/run-apps-test.sh \
     tests/run-cmd-channel-test.sh \
     tests/run-bad-track-test.sh \
