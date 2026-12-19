@@ -28,6 +28,9 @@ bool backlight_hw_init(void);
 void backlight_hw_on(void);
 void backlight_hw_off(void);
 void backlight_hw_brightness(int brightness);
+#if defined(BACKLIGHT_HIBY) && defined(HAVE_TOUCHSCREEN)
+void backlight_quiet_end(void);          /* a quiet start may light the screen now */
+#endif
 
 #ifdef HAVE_BUTTON_LIGHT
 void buttonlight_hw_on(void);

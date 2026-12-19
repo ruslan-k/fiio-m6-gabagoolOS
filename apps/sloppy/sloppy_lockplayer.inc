@@ -1,14 +1,11 @@
 /* GabagoolOS lock screen Now Playing card. GPLv2+.
- * Included by sloppy.c after the Now Playing sheet and the mini player.
- * The lock screen owns every touch while locked (sloppy_power.inc), so LVGL
- * never sees them: the power filter asks lp_hit() which control a contact
- * started on, feeds a slider its drag through lp_drag(), and calls
- * lp_activate() when the finger lifts (a button only if it did not move). */
+ * The lock screen owns every touch while locked, so LVGL never sees them:
+ * the power filter drives lp_hit(), lp_drag() and lp_activate() instead. */
 
 static void statusbar_update(void);
 static int volume_pct(void);
 
-enum { LP_BIG, LP_SMALL };
+enum { LP_BIG, LP_SMALL, LP_BLUR, LP_FULL };   /* the setting's values, in this order */
 #define LP_ART_BIG   LCD_WIDTH  /* edge to edge in the middle, like a wallpaper */
 #define LP_ART_SMALL  96
 #define LP_CARD_W    (LCD_WIDTH - 40)
@@ -25,13 +22,142 @@ static bool lp_image_wallpaper;         /* the lock wallpaper lp_theme() last sa
 static char lp_last_path[MAX_PATH];
 static uint16_t *lp_art_buf;             /* LP_ART_BIG squared, allocated on first use */
 static lv_image_dsc_t lp_art_dsc;
+/* Blurred and Full screen: the cover behind everything, the whole screen,
+ * made once a song (768 KB while a song is loaded, given back after) */
+static lv_obj_t *lp_bg, *lp_bg_img;
+static uint16_t *lp_bg_buf;
+static lv_image_dsc_t lp_bg_dsc;
 
 static int lp_layout(void)
 {
-    return global_settings.sloppy_lock_player == LP_SMALL ? LP_SMALL : LP_BIG;
+    int v = global_settings.sloppy_lock_player;
+    return v >= LP_BIG && v <= LP_FULL ? v : LP_BIG;
+}
+static bool lp_has_bg(void) { return lp_style == LP_BLUR || lp_style == LP_FULL; }
+static bool lp_small_art(void) { return lp_style == LP_SMALL || lp_style == LP_BLUR; }
+
+static int lp_art_size(void) { return lp_small_art() ? LP_ART_SMALL : LP_ART_BIG; }
+
+static void lp_bg_free(void)
+{
+    if (lp_bg_img) lv_image_set_src(lp_bg_img, NULL);
+    free(lp_bg_buf);
+    lp_bg_buf = NULL;
 }
 
-static int lp_art_size(void) { return lp_style == LP_SMALL ? LP_ART_SMALL : LP_ART_BIG; }
+/* One RGB565 pixel of src at (fx, fy) in 16.16, between its four neighbours;
+ * dither (0-255) rounds it up or down, so soft slopes don't band into tiles */
+static uint16_t lp_sample(const uint16_t *px, int stride, int w, int h, int32_t fx, int32_t fy, unsigned dither)
+{
+    if (fx < 0) fx = 0;
+    if (fy < 0) fy = 0;
+    int x0 = fx >> 16, y0 = fy >> 16;
+    if (x0 >= w - 1) { x0 = w - 1; fx = x0 << 16; }
+    if (y0 >= h - 1) { y0 = h - 1; fy = y0 << 16; }
+    int x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+    unsigned ax = (fx >> 8) & 255, ay = (fy >> 8) & 255;
+    uint16_t c[4] = { px[y0 * stride + x0], px[y0 * stride + x1], px[y1 * stride + x0], px[y1 * stride + x1] };
+    unsigned wt[4] = { (256 - ax) * (256 - ay), ax * (256 - ay), (256 - ax) * ay, ax * ay };
+    unsigned r = 0, g = 0, b = 0;
+    for (int i = 0; i < 4; i++) { r += (c[i] >> 11) * wt[i]; g += ((c[i] >> 5) & 63) * wt[i]; b += (c[i] & 31) * wt[i]; }
+    r = (r + dither * 256) >> 16; g = (g + dither * 256) >> 16; b = (b + dither * 256) >> 16;
+    return (uint16_t)(((r > 31 ? 31 : r) << 11) | ((g > 63 ? 63 : g) << 5) | (b > 31 ? 31 : b));
+}
+
+/* The cover behind the whole screen. Full: a centred square of it, cut at
+ * the sides to fill 480 x 800. Blurred: that made 24 x 40, softened, dimmed
+ * and drawn large again, which is a blur no one can tell from a real one. */
+static const unsigned char lp_bayer[4][4] = { { 8, 136, 40, 168 }, { 200, 72, 232, 104 },
+                                               { 56, 184, 24, 152 }, { 248, 120, 216, 88 } };
+static void lp_bg_make(const lv_image_dsc_t *src, bool blur)
+{
+    int sw = src->header.w, sh = src->header.h, stride = src->header.stride / 2;
+    int sq = sw < sh ? sw : sh, ox = (sw - sq) / 2, oy = (sh - sq) / 2;
+    const uint16_t *px = (const uint16_t *)src->data;
+    if (!lp_bg_buf) lp_bg_buf = malloc(LCD_WIDTH * LCD_HEIGHT * 2);
+    if (!lp_bg_buf || sq < 2) return;
+    int span = sq * LCD_WIDTH / LCD_HEIGHT;   /* the square's middle that fills the width */
+    if (blur)
+    {
+        /* each channel kept x64 (6 bits under the 565 step), or the soft
+         * slopes come out as flat tiles with steps between them */
+        enum { BW = 24, BH = 40, BN = BW * BH };
+        static uint16_t ch[3][BN], tmp[3][BN];
+        for (int y = 0; y < BH; y++)
+            for (int x = 0; x < BW; x++)
+            {
+                int x0 = ox + (sq - span) / 2 + x * span / BW, x1 = ox + (sq - span) / 2 + (x + 1) * span / BW;
+                int y0 = oy + y * sq / BH, y1 = oy + (y + 1) * sq / BH;
+                if (x1 <= x0) x1 = x0 + 1;
+                if (y1 <= y0) y1 = y0 + 1;
+                unsigned r = 0, g = 0, b = 0, n = 0;
+                for (int yy = y0; yy < y1; yy++)
+                    for (int xx = x0; xx < x1; xx++, n++)
+                    {
+                        uint16_t c = px[yy * stride + xx];
+                        r += c >> 11; g += (c >> 5) & 63; b += c & 31;
+                    }
+                ch[0][y * BW + x] = r * 64 / n; ch[1][y * BW + x] = g * 64 / n; ch[2][y * BW + x] = b * 64 / n;
+            }
+        for (int pass = 0; pass < 2; pass++, memcpy(ch, tmp, sizeof ch))   /* two box blurs, then 70 % */
+            for (int k = 0; k < 3; k++)
+                for (int y = 0; y < BH; y++)
+                    for (int x = 0; x < BW; x++)
+                    {
+                        unsigned v = 0, n = 0;
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                int xx = x + dx, yy = y + dy;
+                                if (xx < 0 || yy < 0 || xx >= BW || yy >= BH) continue;
+                                v += ch[k][yy * BW + xx]; n++;
+                            }
+                        v /= n;
+                        tmp[k][y * BW + x] = pass ? v * 7 / 10 : v;
+                    }
+        for (int y = 0; y < LCD_HEIGHT; y++)
+        {
+            int32_t fy = (int32_t)(((int64_t)(2 * y + 1) * BH << 15) / LCD_HEIGHT) - 32768;
+            if (fy < 0) fy = 0;
+            int y0 = fy >> 16, y1 = y0 + 1 < BH ? y0 + 1 : y0;
+            unsigned ay = (fy >> 8) & 255;
+            for (int x = 0; x < LCD_WIDTH; x++)
+            {
+                int32_t fx = (int32_t)(((int64_t)(2 * x + 1) * BW << 15) / LCD_WIDTH) - 32768;
+                if (fx < 0) fx = 0;
+                int x0 = fx >> 16, x1 = x0 + 1 < BW ? x0 + 1 : x0;
+                unsigned ax = (fx >> 8) & 255, d = lp_bayer[y & 3][x & 3], out[3];
+                for (int k = 0; k < 3; k++)
+                {
+                    unsigned top = ch[k][y0 * BW + x0] * (256 - ax) + ch[k][y0 * BW + x1] * ax;
+                    unsigned bot = ch[k][y1 * BW + x0] * (256 - ax) + ch[k][y1 * BW + x1] * ax;
+                    unsigned v = top * (256 - ay) + bot * ay;            /* x64 x 65536 */
+                    v = (v + d * 64 * 256) >> 22;                         /* back to the 565 step, dithered */
+                    out[k] = v;
+                }
+                if (out[0] > 31) out[0] = 31;
+                if (out[1] > 63) out[1] = 63;
+                if (out[2] > 31) out[2] = 31;
+                lp_bg_buf[y * LCD_WIDTH + x] = (uint16_t)(out[0] << 11 | out[1] << 5 | out[2]);
+            }
+        }
+    }
+    else
+        for (int y = 0; y < LCD_HEIGHT; y++)
+            for (int x = 0; x < LCD_WIDTH; x++)
+                lp_bg_buf[y * LCD_WIDTH + x] = lp_sample(px + oy * stride + ox + (sq - span) / 2, stride, span, sq,
+                    (int32_t)(((int64_t)(2 * x + 1) * span << 15) / LCD_WIDTH) - 32768,
+                    (int32_t)(((int64_t)(2 * y + 1) * sq << 15) / LCD_HEIGHT) - 32768, lp_bayer[y & 3][x & 3]);
+    lp_bg_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    lp_bg_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    lp_bg_dsc.header.w = LCD_WIDTH;
+    lp_bg_dsc.header.h = LCD_HEIGHT;
+    lp_bg_dsc.header.stride = LCD_WIDTH * 2;
+    lp_bg_dsc.data = (const uint8_t *)lp_bg_buf;
+    lp_bg_dsc.data_size = LCD_WIDTH * LCD_HEIGHT * 2;
+    lv_image_cache_drop(&lp_bg_dsc);
+    lv_image_set_src(lp_bg_img, &lp_bg_dsc);
+}
 
 /* Box-filter the Now Playing art (a centered square of it) to the card. */
 static void lp_art_scale(const lv_image_dsc_t *src)
@@ -70,16 +196,26 @@ static void lp_art_scale(const lv_image_dsc_t *src)
     lv_image_set_src(lp_art_img, &lp_art_dsc);
 }
 
+static void lp_theme(bool image_wallpaper);
 static void lp_set_art(struct mp3entry *id3)
 {
     np_set_art(id3);                    /* loads the playing track's art into np_img */
-    lp_art_ready = !lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN) &&
+    bool have = !lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN);
+    lp_art_ready = have && lp_style != LP_FULL &&
                    (lp_art_buf || (lp_art_buf = malloc(LP_ART_BIG * LP_ART_BIG * 2)));
     if (lp_art_ready)
         lp_art_scale(&np_img);
     hidden_if_changed(lp_art_img, !lp_art_ready);
     hidden_if_changed(lp_art_note, lp_art_ready);
     bg_if_changed(lp_art, lv_obj_get_style_bg_color(np_art, 0));
+    if (lp_bg)
+    {
+        if (have) lp_bg_make(&np_img, lp_style == LP_BLUR);
+        else lp_bg_free();               /* no cover: the wallpaper */
+        hidden_if_changed(lp_bg, !lp_bg_buf || lv_obj_has_flag(lp_card, LV_OBJ_FLAG_HIDDEN));
+        if (lp_style == LP_FULL) lp_art_ready = lp_bg_buf != NULL;   /* made: not again every refresh */
+        lp_theme(lp_image_wallpaper);
+    }
 }
 
 static lv_obj_t *lp_button(int k, const char *symbol, int size, const lv_font_t *font)
@@ -114,19 +250,51 @@ static bool lp_art_up(void)
 {
     return lp_style == LP_BIG && lp_card && !lv_obj_has_flag(lp_card, LV_OBJ_FLAG_HIDDEN);
 }
+/* True while Blurred or Full screen has the cover behind the whole screen. */
+static bool lp_bg_up(void)
+{
+    return lp_bg && !lv_obj_has_flag(lp_bg, LV_OBJ_FLAG_HIDDEN);
+}
 
 static void lp_build(lv_obj_t *overlay)
 {
     if (lp_art && lv_obj_get_parent(lp_art) == overlay) lv_obj_delete(lp_art);
     lp_art = NULL;
+    if (lp_bg) lv_obj_delete(lp_bg);
+    lp_bg = lp_bg_img = NULL;
+    lp_bg_free();
     if (lp_card) lv_obj_delete(lp_card);
     lp_style = lp_layout();
     lp_last_path[0] = 0;
-    bool big = lp_style == LP_BIG;
+    bool big = lp_style == LP_BIG, wide = big || lp_style == LP_FULL;   /* wide: the song centred, no art in the card */
+    if (lp_has_bg())
+    {
+        /* under everything, the unlock bar too (child 0 until now) */
+        lp_bg = box(overlay);
+        lv_obj_set_size(lp_bg, LCD_WIDTH, LCD_HEIGHT);
+        lv_obj_set_pos(lp_bg, 0, 0);
+        lv_obj_move_to_index(lp_bg, 0);
+        lp_bg_img = lv_image_create(lp_bg);
+        lv_obj_set_pos(lp_bg_img, 0, 0);
+        if (lp_style == LP_FULL)          /* dark at the top and the bottom, for the clock and the buttons */
+            for (int k = 0; k < 2; k++)
+            {
+                lv_obj_t *f = box(lp_bg);
+                lv_obj_set_size(f, LCD_WIDTH, k ? 400 : 320);
+                lv_obj_align(f, k ? LV_ALIGN_BOTTOM_MID : LV_ALIGN_TOP_MID, 0, 0);
+                lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
+                lv_obj_set_style_bg_color(f, lv_color_black(), 0);
+                lv_obj_set_style_bg_grad_color(f, lv_color_black(), 0);
+                lv_obj_set_style_bg_grad_dir(f, LV_GRAD_DIR_VER, 0);
+                lv_obj_set_style_bg_main_opa(f, k ? LV_OPA_TRANSP : 166, 0);
+                lv_obj_set_style_bg_grad_opa(f, k ? 205 : LV_OPA_TRANSP, 0);
+            }
+        lv_obj_add_flag(lp_bg, LV_OBJ_FLAG_HIDDEN);
+    }
     int art = lp_art_size(), inner = LP_CARD_W - 40;
 
     lp_card = box(overlay);
-    lv_obj_set_size(lp_card, LP_CARD_W, big ? 256 : 312);
+    lv_obj_set_size(lp_card, LP_CARD_W, wide ? 256 : 312);
     lv_obj_align(lp_card, LV_ALIGN_BOTTOM_MID, 0, -60);   /* above the unlock bar */
     lv_obj_set_style_radius(lp_card, SL_R_XL, 0);
     lv_obj_set_style_bg_opa(lp_card, LV_OPA_COVER, 0);
@@ -144,6 +312,8 @@ static void lp_build(lv_obj_t *overlay)
         lv_obj_move_to_index(lp_art, 1);
         lv_obj_add_flag(lp_art, LV_OBJ_FLAG_HIDDEN);
     }
+    else if (lp_style == LP_FULL)        /* the cover is the screen: none in the card */
+        lv_obj_add_flag(lp_art, LV_OBJ_FLAG_HIDDEN);
     else
     {
         lv_obj_set_style_radius(lp_art, SL_R_MD, 0);
@@ -157,29 +327,29 @@ static void lp_build(lv_obj_t *overlay)
                        0xffffff);
     lv_obj_set_style_text_opa(lp_art_note, LV_OPA_60, 0);
     lv_obj_center(lp_art_note);
-    int tx = big ? 0 : art + 16, tw = big ? inner : inner - art - 16;
+    int tx = wide ? 0 : art + 16, tw = wide ? inner : inner - art - 16;
     lp_title = text(lp_card, "", &ss_semibold_23, 0xffffff);
     lp_artist = text(lp_card, "", &ss_regular_18, 0xffffff);
     lv_obj_set_width(lp_title, tw);
     lv_obj_set_width(lp_artist, tw);
     label_lines(lp_title, 1);
     label_lines(lp_artist, 1);
-    if (big)
+    if (wide)
     {
         lv_obj_set_style_text_align(lp_title, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_align(lp_artist, LV_TEXT_ALIGN_CENTER, 0);
     }
-    lv_obj_set_pos(lp_title, tx, big ? 0 : 14);
-    lv_obj_set_pos(lp_artist, tx, big ? 32 : 50);
+    lv_obj_set_pos(lp_title, tx, wide ? 0 : 14);
+    lv_obj_set_pos(lp_artist, tx, wide ? 32 : 50);
 
-    int bar_y = big ? 70 : art + 20;
+    int bar_y = wide ? 70 : art + 20;
     lp_track = lp_bar(0, bar_y, inner, &lp_fill);
     lp_t0 = text(lp_card, "", &ss_regular_16, 0xffffff);
     lp_t1 = text(lp_card, "", &ss_regular_16, 0xffffff);
     lv_obj_set_pos(lp_t0, 0, bar_y + 12);
     lv_obj_align(lp_t1, LV_ALIGN_TOP_RIGHT, 0, bar_y + 12);
 
-    int row = bar_y + 36, gap = big ? 116 : 104;
+    int row = bar_y + 36, gap = wide ? 116 : 104;
     lv_obj_align(lp_button(0, LV_SYMBOL_PREV, 64, &sl_sym_28),
                  LV_ALIGN_TOP_MID, -gap, row + 4);
     lv_obj_align(lp_button(1, LV_SYMBOL_PLAY, 72, &sl_sym_40),
@@ -212,7 +382,7 @@ static void lp_clock_update(void)
     static const char *const months[] = { "January", "February", "March", "April", "May",
         "June", "July", "August", "September", "October", "November", "December" };
     struct tm *tm = get_time();
-    char b[40];
+    char b[64];
     int hour = tm->tm_hour;
     if (global_settings.timeformat)
     {
@@ -223,7 +393,7 @@ static void lp_clock_update(void)
         snprintf(b, sizeof b, "%02d:%02d", hour, tm->tm_min);
     label_if_changed(lp_clock, b);
     if (tm->tm_wday >= 0 && tm->tm_wday < 7 && tm->tm_mon >= 0 && tm->tm_mon < 12)
-        snprintf(b, sizeof b, "%s %d %s", sl_tr(days[tm->tm_wday]), tm->tm_mday, sl_tr(months[tm->tm_mon]));
+        sl_date_line(b, sizeof b, days[tm->tm_wday], tm->tm_mday, tm->tm_mon, months[tm->tm_mon]);
     else
         b[0] = 0;
     label_if_changed(lp_date, sl_case(b));
@@ -242,8 +412,8 @@ static void lp_clock_update(void)
 static void lp_theme(bool image_wallpaper)
 {
     lp_image_wallpaper = image_wallpaper;
-    bool photo = image_wallpaper;         /* behind the clock: the big art starts below it */
-    image_wallpaper |= lp_art_up();     /* the big art is a picture behind the card */
+    bool photo = image_wallpaper || lp_bg_up();   /* behind the clock: the big art starts below it, the cover behind all doesn't */
+    image_wallpaper |= lp_art_up() || lp_bg_up();   /* the art is a picture behind the card */
     if (lp_clock)
     {
         /* Zune: the time in the lighter face, and the card square */
@@ -259,7 +429,8 @@ static void lp_theme(bool image_wallpaper)
     lv_obj_set_style_bg_color(lp_card, image_wallpaper ? lv_color_black() : lv_color_hex(C_CARD), 0);
     /* glass over a photo; over the art alone it is denser, as it also
      * crosses the page under the art (grey on the light theme) */
-    lv_obj_set_style_bg_opa(lp_card, photo ? LV_OPA_50 : image_wallpaper ? LV_OPA_70 : LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(lp_card, lp_style == LP_FULL && lp_bg_up() ? LV_OPA_TRANSP   /* the fade under it is enough */
+                                     : photo ? LV_OPA_50 : image_wallpaper ? LV_OPA_70 : LV_OPA_COVER, 0);
     uint32_t ink = image_wallpaper ? 0xffffff : C_TEXT;
     uint32_t sub = image_wallpaper ? 0xc7d8df : C_SUB;
     lv_obj_set_style_text_color(lp_title, lv_color_hex(ink), 0);
@@ -326,6 +497,11 @@ static void lp_refresh(void)
         lv_obj_update_flag(lp_card, LV_OBJ_FLAG_HIDDEN, !show);
         if (lp_style == LP_BIG)
             lv_obj_update_flag(lp_art, LV_OBJ_FLAG_HIDDEN, !show);
+        if (lp_bg)
+        {
+            if (!show) { lp_bg_free(); lp_last_path[0] = 0; }   /* nothing loaded: its memory back, made again for the next */
+            lv_obj_update_flag(lp_bg, LV_OBJ_FLAG_HIDDEN, !show || !lp_bg_buf);
+        }
         lp_theme(lp_image_wallpaper);
     }
     if (!show) return;

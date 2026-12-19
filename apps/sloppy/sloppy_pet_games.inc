@@ -158,7 +158,7 @@ static void pet_game_finish(bool won)
     pet_refresh();
 }
 
-/* ------------------------------------------------------------ drawing */
+/* drawing */
 static void pet_game_ground(int y)
 {
     pet_px(0, y, PET_GAME_W, 2, 1);
@@ -255,7 +255,7 @@ static void pet_mem_tile(int index, int *x, int *y)
     *y = 14 + (index / 2) * 40;
 }
 
-/* --------------------------------------------------------------- catch */
+/* catch */
 static void pet_bug_respawn(void)
 {
     pet_bug_x = (14 + (int)pet_rand(100)) * 16;
@@ -370,7 +370,7 @@ static void pet_catch_tap(int lx, int ly)
     if (pet_game_hits >= 5 || pet_game_misses >= 3) pet_game_finish(pet_game_hits >= 5);
 }
 
-/* ---------------------------------------------------------------- cups */
+/* cups */
 static int pet_cup_slot_x(int slot) { return 24 + slot * 40; }
 
 static void pet_cup_positions(uint32_t elapsed, int cx[3], int lift[3], int ghost[3])
@@ -481,7 +481,7 @@ static void pet_cups_tap(int lx, int ly)
     if (best != pet_game_target) pet_game_show_float("EMPTY!", cx[best], 62, 900);
 }
 
-/* -------------------------------------------------------------- memory */
+/* memory */
 /* Star, Heart, Diamond, Moon: C, E, G and the C above, as percent of C5. */
 static const uint8_t pet_gem_pitch[4] = { 100, 126, 150, 200 };
 static int pet_mem_sung = -1;           /* demo beat whose note has played */
@@ -594,7 +594,7 @@ static void pet_mem_tap(int lx, int ly)
     }
 }
 
-/* ---------------------------------------------------- left or right */
+/* left or right */
 static void pet_head_render(uint32_t now)
 {
     /* Drawn at 6x: a big close-up of the pet for the classic game. */
@@ -858,7 +858,7 @@ static void pet_rhy_render(uint32_t now)
     }
 }
 
-/* ---------------------------------------------------------------- loop */
+/* loop */
 static void pet_game_render(void)
 {
     if (!pet_game_canvas) return;

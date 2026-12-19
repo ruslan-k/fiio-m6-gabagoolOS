@@ -17,8 +17,11 @@ bool sloppy_shutdown_screen(int why);
  * when GabagoolOS takes it from here: it restarts into it once the USB
  * screen has gone. False when the classic UI owns the screen: it asks. */
 bool sloppy_boot_changed(void);
-/* a line in the breadcrumb log on the card, /.rockbox/sloppy/sloppy.log */
+/* a line in the breadcrumb log on the card, /.rockbox/gabagool/sloppy.log */
 void sl_log(const char *fmt, ...);
 /* a card error from any thread (errno): read-only (EROFS) asks for a check, once */
 void sloppy_card_error(int err);
+/* Rockbox drew a message box straight onto the screen (splash.c), shown for
+ * ticks: the whole screen is drawn again a second after, so none of it stays */
+void sl_splash_drawn(int ticks);
 #endif

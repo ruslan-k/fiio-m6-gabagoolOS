@@ -1,13 +1,8 @@
-/* Romaji to kana for the Japanese keyboard. GPLv2+. Included by sloppy_kb.inc.
- *
- * Letters typed in romaji (Hepburn, and the kunrei and word-processor
- * spellings a Japanese keyboard takes too: si, tu, zi, hu ...) become
- * hiragana as they are typed; the bar offers them as hiragana, as words in
- * kanji when the reading is one of ja_words, and as katakana. A doubled
- * consonant is a small tsu (kitte), "nn" or n before a consonant is ん
- * (konnichiha, sanpo, n' before a vowel), x or l before a vowel the small
- * kana (xya), and "-" the long mark. Every character here is in the card's
- * cjk packs (sloppy_xfont.inc). */
+/* Romaji to kana for the Japanese keyboard. GPLv2+. Included by sloppy_kb.inc. Hepburn plus kunrei
+ * and word-processor spellings (si, tu, zi, hu) become hiragana as typed; the bar offers hiragana,
+ * kanji from ja_words, and katakana. A doubled consonant is a small tsu, "nn" or n before a
+ * consonant is ん (n' before a vowel), x or l a small kana, "-" the long mark. Every character is in
+ * the cjk packs (sloppy_xfont.inc). */
 
 /* romaji, kana: sorted by romaji (ja_find bisects it) */
 static const char *const ja_roma[][2] = {

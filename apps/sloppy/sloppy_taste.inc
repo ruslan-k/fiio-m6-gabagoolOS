@@ -1,32 +1,10 @@
-/*
- *  Your taste, for For you and Radio:
- *
- *   - songs you swiped: Your taste deals a few songs from the card as cards,
- *     each playing from its middle; swipe right for one you like, left for
- *     one you don't, up for one you love. For you deals them once by
- *     itself; Your taste deals more, each card picked by what the swipes
- *     so far say you like (the taste model, below). Radio leans towards the
- *     artists you liked and away from the ones you passed, Loved takes the
- *     songs you liked, and For you > Picked for you lists the ones the
- *     model rates highest.
- *   - artists you never want to hear ("Don't play this artist" on a song's
- *     sheet): left out of Radio, Shuffle all and the smart playlists. For
- *     you > Hidden artists lets them back.
- *   - Loved: your Spotify Liked Songs found on the card (the computer
- *     helper's liked.tsv, see sloppy_spotify.inc), the songs you liked
- *     here, then what you play most.
- *
- *  Both lists are text files under /.rockbox/sloppy, kept by file and by
- *  name so a rebuilt library keeps them: taste.txt ("+path" liked, "*path"
- *  loved, "-path" passed, or "#skipped", oldest first) and
- *  hidden-artists.txt (an artist a line).
- *
- *  The snippets are the music quiz's clips (sloppy_quiz.inc): the song you
- *  were playing stops, and comes back where it was when you leave.
- */
+/* Your taste, for For you and Radio. Under /.rockbox/gabagool, by path so a rebuilt library keeps
+ * them: taste.txt ("+path" liked, "*path" loved, "-path" passed, "#skipped", oldest first) and
+ * hidden-artists.txt (an artist a line). Snippets are the quiz's clips (sloppy_quiz.inc); the song
+ * playing resumes on leaving. */
 
-#define TS_TASTE ROCKBOX_DIR "/sloppy/taste.txt"
-#define TS_HIDDEN ROCKBOX_DIR "/sloppy/hidden-artists.txt"
+#define TS_TASTE ROCKBOX_DIR "/gabagool/taste.txt"
+#define TS_HIDDEN ROCKBOX_DIR "/gabagool/hidden-artists.txt"
 #define TS_HIDDEN_MAX 64
 #define TS_RATED_MAX 400
 #define TS_DECK 15                       /* cards dealt at a time */
@@ -83,7 +61,7 @@ static void ts_load(void)
 
 static bool ts_save_file(const char *path, bool taste)
 {
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     char tmp[MAX_PATH];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -167,29 +145,11 @@ static void ts_love(int t, bool love)
     ts_save_file(TS_TASTE, true);
 }
 
-/* ------------------------------------------------- the taste model */
-/* What you like, learned from every swipe. A song is a few things at once:
- * itself, its artist, its album artist (when that is someone else), its
- * album, its genre and its decade. Each of those keeps two counts, likes
- * and passes, and a guess at how much you like it, (likes + 1) / (likes +
- * passes + 2): a coin that starts fair. One pass for an artist pulls the
- * guess from 1/2 to 1/3, three pull it to 1/5, so their other songs come up
- * far less, but one bad song bans no one. A love counts twice. A newer
- * swipe counts more: one TM_HALF swipes old counts half. What you play and
- * what you skip in ordinary listening count too, much more weakly.
- *
- * A song's score adds its parts' guesses up as log-odds, each drawn from
- * around itself as widely as it is unsure (Thompson sampling), so what you
- * have not heard yet still gets a look in. The next card is the best of
- * forty candidates: at first drawn from the whole library, then more and
- * more from near the songs you liked (their artist's other albums, their
- * genre's, found in two sorted lists of the albums), up to three in four
- * once twenty are liked. A card now and then goes to the least known
- * candidate instead, so it keeps finding new music: one in four at first,
- * fewer as it learns (one in ten by a hundred swipes, one in sixteen at
- * four hundred). Nothing is saved but taste.txt, a line a swipe as it is
- * made: the counts are worked out again from it, by file path, so a
- * rebuilt library keeps them. */
+/* the taste model */
+/* Taste model: a song is itself, artist, album artist, album, genre and decade, each with like and
+ * pass counts (a love counts twice, TM_HALF decay, plays and skips weakly) and a guess (likes + 1)
+ * / (likes + passes + 2), summed as log-odds and Thompson-sampled. Only taste.txt is saved; counts
+ * are rebuilt from it. */
 enum { TM_SONG, TM_ARTIST, TM_ALBUM_ARTIST, TM_ALBUM, TM_GENRE, TM_DECADE, TM_KINDS };
 /* why a card was dealt, for the line on it */
 enum { TM_WHY_NONE, TM_WHY_NEW, TM_WHY_ARTIST, TM_WHY_ALBUM, TM_WHY_GENRE, TM_WHY_DECADE, TM_WHY_OTHER };
@@ -529,7 +489,7 @@ static int *ts_unhidden(const int *tracks, int n, int *out_n)
     return l;
 }
 
-/* ------------------------------------------------------------- Loved */
+/* Loved */
 static int ts_loved(int **out)
 {
     ts_load();
@@ -584,7 +544,7 @@ static void loved_page(void)
                 "Your taste, like them on Spotify or play your favourites, and they collect here.", list, n, b);
 }
 
-/* --------------------------------------------------- Picked for you */
+/* Picked for you */
 /* Songs not swiped yet, best first by the model's plain guess (no noise),
  * at most three an artist; none of them hidden, buried or short. */
 #define TS_PICKS 60
@@ -725,23 +685,10 @@ static void taste_reset_page(void)
     page_push(p);
 }
 
-/* ------------------------------------------------- the swipe deck */
-/* The cards are a stack: the song on top and the two after it under it,
- * smaller and dimmer, a strip of each showing below. The top card follows
- * the finger, turning round a point under it, and the ones under it come
- * up as it goes. Let go far enough, or with a flick, and it flies off the
- * way it was thrown; otherwise it springs back.
- *
- * Each card on screen is a picture of itself (RGB565 plus alpha, made by
- * LVGL from the real card, and again if its cover comes later): turning a
- * picture is one transform a frame, where turning the live card drew it
- * into a layer first, every frame. At rest the top card is not turned at
- * all and draws as a plain copy. The card under it is drawn from copies at
- * four steps of its size, made one a tick while the stack sits still, so a
- * drag never scales anything; the one at the bottom only ever shows as a
- * strip, so it is a plain shape (its picture is made, hidden, for when it
- * comes up). Nothing heavy waits for the frame a card lands in: the next
- * card is picked and pictured on the ticks after. */
+/* the swipe deck */
+/* The stack: the top card and the two after it, smaller below. Each is a picture of itself (RGB565
+ * plus alpha), so turning is one transform a frame, not a layer render; the card under uses copies
+ * at four sizes made while still, and the bottom one is a plain shape. */
 #define TD_CARD_W 360
 /* tall enough for the cover and both lines at any text size, with a clear
  * bottom edge: that edge is what shows of the cards underneath */
@@ -763,11 +710,9 @@ static int td_card_h(void)
 #define TD_OFF 470                       /* px across: off the screen, turned */
 #define TD_LIFT 8                        /* held: 3 % bigger */
 #define TD_BTN_Y (TD_TOP + TD_CARD_H + 2 * TD_PEEK + 24)
-/* the lifted card's shadow: elevation 3's (SL_E3) blur and strength, a
- * soft card-shaped box a little below the card, not turned with it. Only
- * its edges can show, so it is three strips (left, right, bottom), made
- * once a page: a few thousand pixels a frame, where a shadow box cost LVGL
- * a fresh blur every frame. */
+/* the lifted card's shadow: SL_E3's blur and strength, a soft box a little below, not turned. Only
+ * its edges show, so it is three strips made once a page, where a shadow box cost LVGL a fresh blur
+ * every frame. */
 #define TD_SH_BLUR 14                    /* px each side of the edge it fades over */
 #define TD_SH_DY 8                       /* px down */
 #define TD_SH_OPA 110
@@ -831,10 +776,9 @@ static struct
 } td;
 static void tm_free(void);
 static void tm_let_go(void) { if (!td.page) tm_free(); }
-/* What was playing when the deck came up: it is paused while the deck is
- * open, so the cards' clips are the only audio, and plays on after (it
- * froze on a swipe over playing music, 3 Nov: with the music stopped, the
- * player has the memory and the time for the deck). */
+/* What was playing when the deck came up is paused while it is open, so the clips are the only
+ * audio, and plays on after: with music playing, a swipe could freeze the player short of memory
+ * and time. */
 static bool td_resume;
 static long td_test_kb;                  /* the harness: free memory as the R1 would have it, 0 the real one */
 
@@ -1319,12 +1263,9 @@ static inline void td_bilerp(const uint16_t *sp, const uint8_t *sa, int ss, int 
     if ((q[0] & q[1] & q[sw] & q[sw + 1]) == 255) *oa = 255;   /* most of the card: solid */
     else *oa = (uint8_t)(((q[0] * (32 - wx) + q[1] * wx) * (32 - wy) + (q[sw] * (32 - wx) + q[sw + 1] * wx) * wy) >> 10);
 }
-/* A picture turned by rot (0.1 degree) and scaled by sc round (px, py),
- * into dst; *oxp, *oyp: where dst's top left lands, from that point. fine:
- * bilinear throughout. Not fine (while it moves): the nearest pixel inside,
- * still bilinear at its edges and round corners, so the outline stays
- * smooth and only the picture's insides are coarser while it moves; about
- * a third of the work. */
+/* A picture turned by rot (0.1 degree) and scaled by sc round (px, py) into dst; *oxp, *oyp: where
+ * dst's top left lands. fine: bilinear throughout; else the nearest pixel inside, bilinear at edges
+ * and round corners, about a third of the work. */
 static void td_turn_into(const lv_draw_buf_t *src, lv_draw_buf_t *dst, int rot, int sc, bool fine,
                          float px, float py, int *oxp, int *oyp, int y_from, int y_to)
 {
@@ -1417,10 +1358,8 @@ static void td_turn_into(const lv_draw_buf_t *src, lv_draw_buf_t *dst, int rot, 
     *oyp = oy;
 }
 #undef TD_SPREAD
-/* The top card at rot and sc: its own picture when straight, else the
- * turned copy, made again only when the turn moves on a step (half a
- * degree): between steps the card only moves, a plain copy. The copy is the
- * quick kind while it moves and made fine once it is held still. */
+/* The top card at rot and sc: its own picture when straight, else the turned copy, made again only
+ * per half-degree step; the quick kind while it moves, fine once held still. */
 static bool td_show_top(struct td_slot *s, int rot, int sc)
 {
     if ((!rot && sc == 256) || !td.turn)
@@ -2381,12 +2320,9 @@ static void taste_page(bool first)
     lv_obj_set_style_radius(td.ghost, sl_zune() ? 0 : SL_R_PILL, 0);
     lv_obj_add_flag(td.ghost, LV_OBJ_FLAG_HIDDEN);
     td.ghost_in = 256;
-    /* The deck's pictures are about 5.7 MB, a card ~0.5 MB: with the
-     * library up and Bluetooth on the R1 had 3.7 MB free, and every swipe
-     * stalled while it swapped (a device log, 3 Nov). Short of memory, the
-     * ready-made steps of the card under and the second turned copy are
-     * not made (each is drawn as it is needed instead), nor, shorter
-     * still, the turned copy. */
+    /* The deck's pictures are about 5.7 MB, a card ~0.5 MB; with 3.7 MB free every swipe stalled
+     * swapping. Short of memory, the card-under steps and the second turned copy are drawn as
+     * needed; shorter still, the turned copy too. */
     long free_kb = td_test_kb ? td_test_kb : sl_mem_available_kb();
     bool lean = free_kb >= 0 && free_kb < 16 * 1024, leaner = free_kb >= 0 && free_kb < 10 * 1024;
     if (lean)
@@ -2417,7 +2353,7 @@ static bool ts_first_visit(void)
     return !ts.asked && sl_lib.n_tracks >= 20;
 }
 
-/* ---------------------------------------------------- hidden artists */
+/* hidden artists */
 static lv_obj_t *hidden_page_obj, *hidden_body;
 static void hidden_fill(void);
 static void hidden_show_cb(lv_event_t *e)
@@ -2464,14 +2400,11 @@ static void hidden_page(void)
     page_push(p);
 }
 
-/* ------------------------------------------------- star ratings */
-/* One to five stars a song, given by holding the heart on Now Playing.
- * Loved is five: five stars put a song in Loved, fewer take it out, and a
- * loved song without stars of its own reads as five. Kept by path in
- * ratings.txt, a line a song ("4<tab>/Music/A/01 x.flac"), read into a byte
- * a song once the library is in and again when it is read anew; a song not
- * in the library keeps its line. */
-#define RT_FILE ROCKBOX_DIR "/sloppy/ratings.txt"
+/* star ratings */
+/* One to five stars, by holding the heart on Now Playing. Five is Loved: five stars put a song in
+ * Loved, fewer take it out, a loved song without stars reads as five. Kept by path in ratings.txt
+ * ("4<tab>/Music/A/01 x.flac"), a byte a song in memory; a song not in the library keeps its line. */
+#define RT_FILE ROCKBOX_DIR "/gabagool/ratings.txt"
 static unsigned char *rt_stars;              /* sl_lib.n_tracks bytes, 0 none */
 static int rt_n;
 static unsigned rt_epoch;                    /* lib_epoch + 1 it was read for; 0 never */
@@ -2498,7 +2431,7 @@ static void rt_load(void)
 static void rt_save(void)
 {
     char line[MAX_PATH + 8], p[MAX_PATH];
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int in = open(RT_FILE, O_RDONLY);
     int fd = open(RT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     bool ok = fd >= 0;
@@ -2528,10 +2461,9 @@ static int rt_get(int t)
     if (rt_stars[t]) return rt_stars[t];
     return ts_rating(t) == 1 ? 5 : 0;
 }
-/* Songs > Sort by > Top rated: by_title's n songs again with the most
- * stars first, the loved ones with no stars of their own after the fives
- * (as on For you > Top rated), each run in the order it came. One block:
- * the n songs, then a byte a row for its stars; NULL with no memory. */
+/* Songs > Sort by > Top rated: by_title's n songs with the most stars first, unrated loved songs
+ * after the fives, each run in its order. One block: the n songs, then a star byte a row; NULL with
+ * no memory. */
 static int *rt_song_order(const int *by_title, int n)
 {
     rt_load();

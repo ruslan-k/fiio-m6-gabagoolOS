@@ -1,8 +1,7 @@
-/* Metronome: a tempo from 30 to 250 beats a minute, set with - and +, by
- * tapping it in, or by name. The bar's beats light in a row, the first a
- * little louder and higher. The beat runs on LVGL's tick and catches up
- * from the time it should have sounded, so a slow frame never drags the
- * tempo. Included by sloppy.c after the shared helpers. */
+/* Metronome: 30 to 250 beats a minute, set with - and +, by tapping or by name; the first beat of
+ * the bar a little louder and higher. The beat runs on LVGL's tick and catches up from when it
+ * should have sounded, so a slow frame never drags the tempo. Included by sloppy.c after the shared
+ * helpers. */
 #define MN_MIN 30
 #define MN_MAX 250
 #define MN_DOT 24

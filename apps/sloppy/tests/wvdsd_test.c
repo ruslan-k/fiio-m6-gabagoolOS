@@ -1,19 +1,6 @@
-/* DSD in WavPack: libwavpack/wvdsd.c and dsd.c's WavPack path, against
- * the DSF files they were made from (gen_dsd.py; WavPack 5.6.0 made the
- * .wv files in tests/wvdsd/).
- *   1. every mode (raw, fast, high), stereo, false stereo, mono, DSD64
- *      and DSD128 unpacks bit for bit to the source's DSD and each
- *      block's CRC matches;
- *   2. the metadata parser hands DSD WavPack to the DSD decoder at the
- *      right rate and length;
- *   3. dsd.c's PCM from the .wv is sample for sample what it makes from
- *      the source .dsf (the same CIC decimation);
- *   4. a seek lands on the block holding the target and decodes on from
- *      there exactly;
- *   5. damaged files (bytes flipped, cut short, garbage) never read out of
- *      bounds or hang, and keep their length;
- *   6. decode speed per mode.
- * usage: wvdsd_test <vector-dir> <dsf-dir> */
+/* DSD in WavPack: libwavpack/wvdsd.c and dsd.c's WavPack path against the DSF files the .wv
+ * files were made from (gen_dsd.py, WavPack 5.6.0): bit-exact unpack, metadata, PCM, seeks,
+ * damaged files and speed. usage: wvdsd_test <vector-dir> <dsf-dir> */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

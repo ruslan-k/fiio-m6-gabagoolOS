@@ -1290,7 +1290,7 @@ static int replaygain_setting_mode(int type)
         type = global_settings.playlist_shuffle ?
             REPLAYGAIN_TRACK : REPLAYGAIN_ALBUM;
 #ifdef HAVE_SLOPPY_UI
-        /* SloppyOS's album shuffle plays whole albums: album gain */
+        /* GabagoolOS's album shuffle plays whole albums: album gain */
         if (global_settings.sloppy_shuffle_albums)
             type = REPLAYGAIN_ALBUM;
 #endif

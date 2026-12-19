@@ -145,11 +145,9 @@ static void sl_power_tap_wake_apply(void)
 
 static void sl_power_take_display(void)
 {
-    /* Raw LVGL input bypasses action.c, which normally refreshes Rockbox's
-     * backlight timer. Disable both native timers for this UI session so
-     * they cannot expire behind our idle policy (including while charging).
-     * Keeping native timeout == 0 also ensures the target sends raw touch
-     * data while our screen is dark; we swallow that wake contact ourselves. */
+    /* Raw LVGL input bypasses action.c's backlight refresh: native timers off so
+     * they can't expire behind our idle policy. Timeout 0 also keeps raw touch
+     * coming while our screen is dark; we swallow that wake contact ourselves. */
     backlight_set_timeout(0);
 #if CONFIG_CHARGING
     backlight_set_timeout_plugged(0);
@@ -170,11 +168,9 @@ static void sl_power_take_display(void)
 /* With the backlight off nothing is visible, so stop LVGL from redrawing:
  * timers, the mini player and games kept rendering and flushing to a dark
  * panel. LVGL counts enable/disable calls, so change it only on a flip. */
-/* Below brightness 1, for the dark (PS24, #126): the backlight cannot go
- * lower, so the brightness sliders run SL_NIGHT_STEPS further, into a
- * black veil over everything. Each step lets through 4/5 of the light of
- * the one before; the darkest, about a sixth of brightness 1. It takes no
- * touches, and a screenshot is taken without it. */
+/* Below brightness 1 the backlight can't go lower: the sliders run SL_NIGHT_STEPS
+ * further into a black veil, each step 4/5 of the light before (the darkest about
+ * a sixth). It takes no touches and stays out of screenshots. */
 #define SL_NIGHT_STEPS 8
 static lv_obj_t *sl_night_veil;
 static int sl_night_level(void)
@@ -199,10 +195,8 @@ static void sl_night_apply(void)
     lv_obj_update_flag(sl_night_veil, LV_OBJ_FLAG_HIDDEN, !n);
     lv_obj_move_foreground(sl_night_veil);
 }
-/* Rounded screen corners (Customization > Theme, P62): four little black
- * quarter rings over everything, made once, smoothed at their edge. A
- * corner of 24 px is all it draws over; nothing under it moves. Kept out
- * of screenshots, as the veil is. */
+/* Rounded screen corners: four smoothed black quarter rings of 24 px over
+ * everything, made once; nothing under them moves. Kept out of screenshots. */
 static lv_obj_t *sl_corner[4];
 /* corner k's mask (0 top left, 1 top right, 2 bottom left, 3 bottom right),
  * made the first time it is asked for; the screensaver's cover wears them too */
@@ -289,11 +283,14 @@ static void sl_power_set_drawing(bool on)
  * that stopped waking it (minutes in, Tap to wake on) shows up there */
 static void santa_wake(const char *by);   /* sloppy_santa.inc */
 static const char *sl_power_by = "something";
+/* Low Battery Mode is on (what it does: lowbat_tick in sloppy.c) */
+static bool sl_lowbat(void) { return global_settings.sloppy_lowbat != 0; }
 static uint32_t sl_power_dark_ms;
 static void sl_power_apply(void)
 {
     if (!sl_power_running || sl_power_suspended)
         return;
+    if (sl_power.mode != SL_POWER_DARK) sl_quiet_end();   /* woken: the light may come on */
     /* Lock screen off (Customization > Lock screen): every way into it (a
      * tap, a key, Power on a dark screen) lands back where the player was.
      * The screensaver keeps its place over it while music plays. */
@@ -302,6 +299,7 @@ static void sl_power_apply(void)
     wallpaper_screen_dark = sl_power.mode == SL_POWER_DARK;
     sl_power_set_drawing(!wallpaper_screen_dark);
     int level = global_settings.brightness;
+    if (sl_lowbat()) level = MIN(level, MAX_BRIGHTNESS_SETTING / 2);
     if (sl_power.mode == SL_POWER_DIM || (sl_power.saver && sl_power.mode == SL_POWER_LOCKED))
         level = (level * 65 + 50) / 100; /* a slight, relative dim; the screensaver keeps it */
     if (level < MIN_BRIGHTNESS_SETTING) level = MIN_BRIGHTNESS_SETTING;
@@ -380,6 +378,11 @@ static void sl_power_restore_display(void)
 static void sl_power_begin(void)
 {
     sl_power_state_init(&sl_power, sl_ms());
+    if (sl_quiet_start)
+    {
+        sl_power_state_set(&sl_power, SL_POWER_DARK, sl_ms());
+        sl_log("power: a quiet start, dark until woken");
+    }
     sl_power_running = true;
     sl_power_suspended = false;
     sl_power_take_display();
@@ -397,7 +400,7 @@ static void sl_power_lock(const char *why)
 }
 
 /* A charger plugged in while the screen is dark lights it on the lock
- * screen, so the charge bubble is seen (#130); it goes dark again after
+ * screen, so the charge bubble is seen; it goes dark again after
  * the lock screen's usual 15 s. */
 static void sl_power_cable_wake(void)
 {
@@ -463,7 +466,7 @@ static uint32_t sl_power_sleep_ms(void)
 {
     static const uint32_t choices[] = { 30000u, 60000u, 120000u };
     int i = global_settings.sloppy_sleep;
-    return choices[i >= 0 && i < 3 ? i : 1];
+    return sl_lowbat() ? choices[0] : choices[i >= 0 && i < 3 ? i : 1];
 }
 
 static bool sl_keys_locked;               /* Volume down + Power: sl_keys_lock_toggle */
@@ -483,6 +486,7 @@ static void sl_power_tick(void)
      * hand still darkens it) */
     if (sl_power.mode == SL_POWER_ACTIVE && (sl_reading_lyrics() || arc_playing())) sl_power.activity_at = sl_ms();   /* and a game being played */
     if (sl_power.mode == SL_POWER_ACTIVE && car_keeps_lit()) sl_power.activity_at = sl_ms();   /* car mode on the car's power */
+    if (sl_power.mode <= SL_POWER_LOCKED && rx_sheet_up()) sl_power.activity_at = sl_ms();   /* LocalSend asking: lit till it's answered */
     static bool forced;
     if (!sl_power.power_down) forced = false;   /* armed again for the next hold */
     if (sl_power.power_down && !forced && !sl_keys_locked && sl_ms() - sl_power.power_at >= SL_POWER_FORCE_MS)
@@ -505,10 +509,8 @@ static void sl_power_tick(void)
 
 static int wallpaper_id(bool lock);
 static void wallpaper_nexus_tap_at(int x, int y);
-/* The Nexus wallpaper answers touches on the lock screen too: the lock
- * screen takes every contact before LVGL, so it passes them on here. A
- * burst where the finger lands, and another each time a drag has gone a
- * little way, in the overlay's own coordinates (it follows the finger up). */
+/* The Nexus wallpaper on the lock screen, which takes every contact before LVGL:
+ * a burst where the finger lands and each little way a drag goes, in overlay coordinates. */
 static void sl_power_nexus_touch(bool start, int x, int y)
 {
     static int bx, by;
@@ -525,12 +527,20 @@ static bool sl_power_filter_touch(bool down, int x, int y)
 {
     if (!sl_power_running || sl_power_suspended) return false;
     if (po_is_open()) return false;      /* the power off slider takes every touch */
+    /* LocalSend's ask over the lock screen: its Accept and Decline take
+     * their own taps */
+    static bool sheet_contact;
+    if (down && !sheet_contact && !sl_power.touch_down && rx_sheet_hit(x, y)) sheet_contact = true;
+    if (sheet_contact)
+    {
+        if (!down) sheet_contact = false;
+        sl_power.activity_at = sl_ms();
+        return false;
+    }
     static int last_x, last_y;
     static int control = -1;            /* a Now Playing control under the finger */
-    /* A contact that starts on a slider is not the slider's until it moves
-     * sideways: going up first, it is an unlock swipe after all (the
-     * sliders sit where a thumb starts one), and what it previewed is put
-     * back. */
+    /* A contact on a slider is not the slider's until it moves sideways: going up
+     * first it is an unlock swipe, and what it previewed is put back. */
     static bool slider_pending;
     static int slider_volume;
     /* what one contact delivered: a swipe logged as 0 px tells a frozen
@@ -610,11 +620,9 @@ static bool sl_power_filter_touch(bool down, int x, int y)
     return consume;
 }
 
-/* Volume down held, then Power (or Power held, then Volume down): the
- * player's own keys lock, a hold switch for a pocket, until the same again.
- * Volume, Play and Next do nothing and Power's hold offers no slider; a
- * press of Power still lights or darkens the screen, and a headset's or
- * Bluetooth's controls still work. Not kept over a restart. */
+/* Volume down + Power (either order) locks the player's keys until the same again.
+ * Power still lights or darkens the screen; headset and Bluetooth controls still
+ * work. Not kept over a restart. */
 static void sl_keys_lock_toggle(void)
 {
     sl_keys_locked = !sl_keys_locked;
@@ -622,12 +630,9 @@ static void sl_keys_lock_toggle(void)
     sl_keys_note(sl_keys_locked ? "Buttons locked" : "Buttons unlocked");
 }
 static void sl_torture_stop(const char *why);     /* sloppy_torture.inc */
-/* which volume keys are down, from every key event: a press reports all
- * the keys held, a release the ones let go. Only Volume up's own codes
- * once counted, so it let go together with another key (a game's keys,
- * sideways) stayed down here, and every press of Power after took a
- * screenshot (23 Nov). Every key event comes here first, Clicker's and
- * those in USB mode too; the power key's own leave it be. */
+/* which volume keys are down: a press reports all keys held, a release the ones
+ * let go (a combined release must clear both, or Power takes screenshots).
+ * Every key event comes here first, Clicker's and USB mode's too. */
 static bool sl_vol_up_down, sl_vol_down_down;
 static void sl_vol_keys_seen(long btn)
 {
@@ -647,7 +652,7 @@ static bool sl_power_filter_button(long btn)
     /* Power held, then volume up: a screenshot (a PNG in /Screenshots,
      * sloppy_shot.inc), and the power key's release does nothing more */
     /* (Rockbox may report the two held as one code, both bits set) */
-    /* Volume up held, then Power: the same, in Sonix's order. The power
+    /* Volume up held, then Power: the same, in the other order. The power
      * press is taken as a hold already used, so its release does nothing */
     static bool down_combo;
     bool up_down = sl_vol_up_down, down_down = sl_vol_down_down;
@@ -693,10 +698,8 @@ static bool sl_power_filter_button(long btn)
         }
         return true;
     }
-    /* the press that woke the system from suspend arrives cut in half,
-     * or the person presses again because nothing seemed to happen (on
-     * our R1 the press came through 1 to 3.6 s after the wake): the
-     * screen is lit already, so for 4 s the key does nothing more */
+    /* the press that woke the system arrives up to 3.6 s late, or is pressed
+     * again: the screen is lit already, so for 4 s the key does nothing more */
     if (key == BUTTON_POWER && sl_sleep_woke_ms && sl_ms() - sl_sleep_woke_ms < 4000) return true;
     if (key == BUTTON_POWER)
     {

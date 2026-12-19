@@ -1,12 +1,6 @@
 /* GabagoolOS pet mixtape. GPLv2+. Included by sloppy.c after the graveyard.
- *
- * The pet makes you a tape from what it has learned while listening with
- * you: its favourite artist opens side A, the other artists it has heard a
- * lot come next, and the style its species loves (found by genre in the tag
- * database) fills the rest. A pet that has not heard enough yet grabs songs
- * at random. Nothing from the Skip Graveyard makes the cut. The tape is the
- * same all day, until you ask for a new one; save it and it is a real
- * playlist in the Playlists folder. */
+ * The tape: the pet's favourite artist, its other frequent artists, then its species' style by
+ * genre; random if it has heard too little, never a buried song. Same all day until remade. */
 
 #define MIX_MAX 14
 #define MIX_POOL 400
@@ -131,7 +125,7 @@ static void mix_record(void)
     sl_log("mixtape: %d songs (favorite %s)", mix_n, fav ? fav : "none");
 }
 
-/* ---- the cassette ---------------------------------------------------------- */
+/* the cassette */
 static lv_obj_t *mix_rect(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t color)
 {
     lv_obj_t *o = box(parent);
@@ -222,7 +216,7 @@ static void mix_cassette(lv_obj_t *body)
         mix_rect(lip, 30 + k * 62 + (k > 1 ? 20 : 0), 20, 16, 16, LV_RADIUS_CIRCLE, 0x1b1a1f);
 }
 
-/* ---- the page ------------------------------------------------------------ */
+/* the page */
 static void mix_fill(void);
 
 static void mix_play_cb(lv_event_t *e)

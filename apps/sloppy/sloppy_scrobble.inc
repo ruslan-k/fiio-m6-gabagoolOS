@@ -1,11 +1,5 @@
-/* Scrobbling: what you play goes to ListenBrainz and Last.fm over Wi-Fi,
- * and to the Audioscrobbler log (/.scrobbler.log) a computer can upload.
- * Listening history decides when a play counts (sloppy_history.inc calls
- * scr_counted); sloppy_net.c keeps the queue, the token and the requests
- * on its own thread, so nothing here waits on the card or the network.
- * Last.fm signs in with a phone (a QR code) or a name and password; the
- * session it gives never runs out, and when Last.fm ends it the page and a
- * notification say so while the songs wait.
+/* Scrobbling to ListenBrainz, Last.fm and /.scrobbler.log. sloppy_net.c keeps the queue,
+ * token and requests on its own thread, so nothing here waits on the card or network.
  * Included from sloppy.c after the Wi-Fi page, whose keyboard it uses. */
 #include "sloppy_history_state.h"
 
@@ -81,8 +75,8 @@ static void scr_refresh(void)
     if (!scr_page_obj) return;
     const struct sl_scrobble_status *s = &scr_st;
     char b[128];
-    set_link_text(scr_token_row, sl_tr(!s->has_token ? "Not set" : s->token_bad ? "Not accepted, enter it again" : "Saved"),
-                  sl_tr(!s->has_token ? "Not set" : s->token_bad ? "Not accepted" : "Saved"));
+    set_link_text(scr_token_row, !s->has_token ? sl_tr("Not set") : s->token_bad ? sl_tr("Not accepted, enter it again") : sl_trk("Saved (token)", "Saved"),
+                  !s->has_token ? sl_tr("Not set") : s->token_bad ? sl_tr("Not accepted") : sl_trk("Saved (token)", "Saved"));
     if (s->test == SL_SCROB_GOOD) snprintf(b, sizeof b, "%s %s", sl_tr("Signed in as"), s->user);
     else snprintf(b, sizeof b, "%s", sl_tr(s->test == SL_SCROB_TESTING ? "Checking..." :
                   s->test == SL_SCROB_BAD ? "Not accepted" :
@@ -165,7 +159,7 @@ static void scr_poll(void)
     if (auth_moved) lfm_page_refresh();
 }
 
-/* ---------------------------------------------------------- the token */
+/* the token */
 static void scr_tok_save_cb(lv_event_t *e)
 {
     (void)e;
@@ -207,7 +201,7 @@ static void scr_token_page(void)
     page_push(p);
 }
 
-/* ---------------------------------------------------------- Last.fm sign-in */
+/* Last.fm sign-in */
 static lv_obj_t *lfm_page_obj, *lfm_body, *lfm_pw_page, *lfm_user_ta, *lfm_pass_ta;
 static void lfm_page_deleted(lv_event_t *e)
 {
@@ -364,7 +358,7 @@ static void scr_lfm_out_cb(lv_event_t *e)
     toast("Signed out of Last.fm");
 }
 
-/* ------------------------------------------------------------ the page */
+/* the page */
 static void scr_lb_set(int on) { global_settings.sloppy_listenbrainz = on; scr_apply(); scr_refresh(); }
 static void scr_log_set(int on) { global_settings.sloppy_scrobble_log = on; scr_apply(); }
 static void scr_token_cb(lv_event_t *e) { (void)e; scr_token_page(); }
@@ -400,7 +394,7 @@ static void scr_page(void)
     scr_token_row = set_link_sub(c, LV_SYMBOL_EDIT, 0x66738a, "User token", "Not set", "Not set", scr_token_cb, NULL);
     scr_test_row = set_action_sub(c, LV_SYMBOL_OK, 0x3aa856, "Test token", "Check the token with ListenBrainz", scr_test_cb, NULL);
     opt_note(body, "Find your token on listenbrainz.org: sign in, open Settings and copy the User token. "
-                   "Or save it from a computer as .rockbox/sloppy/listenbrainz.token.");
+                   "Or save it from a computer as .rockbox/gabagool/listenbrainz.token.");
     c = set_group(body, "Status");
     for (int i = 0; i < 3; i++) scr_lines[i] = set_text(c, "", i == 2 ? NOTE_WARN_COLOR : C_SUB);
     c = set_group(body, "Last.fm");

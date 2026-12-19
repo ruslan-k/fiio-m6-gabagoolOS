@@ -1,7 +1,6 @@
-/* The explicit queue against a copy of Rockbox's playlist index bookkeeping
- * (apps/playlist.c: add_track_to_playlist_unlocked, remove_track_unlocked,
- * playlist_move, get_next_index, playlist_next, randomise, sort). Only the
- * index arithmetic is copied; file names are "t<n>" and "q<n>". */
+/* The explicit queue against a copy of apps/playlist.c's index bookkeeping
+ * (insert, remove, move, next, randomise, sort). Only the index arithmetic is
+ * copied; file names are "t<n>" and "q<n>". */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -242,8 +241,8 @@ static int next(void)
 
 int main(void)
 {
-    /* 1. The reported bug: an album in order, then "Add to queue". Plain
-     * PLAYLIST_INSERT (the old code) sends the song to the end. */
+    /* 1. An album in order, then "Add to queue": plain PLAYLIST_INSERT sends
+         * the song to the end. */
     new_list(10, 2);
     assert(playlist_insert_track(NULL, "q1", PLAYLIST_INSERT, true, true) == 10);
     new_list(10, 2);

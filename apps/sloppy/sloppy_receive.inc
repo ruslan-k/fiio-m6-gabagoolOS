@@ -1,7 +1,5 @@
-/* Music in over Wi-Fi, the interface's side: the transfer page with its QR
- * code and its progress, LocalSend's "Accept N songs from ...?" sheet, and
- * the library update when a transfer ends. sloppy_share.c serves both on
- * its own threads; this reads its state with the UI tick and never waits.
+/* Music in over Wi-Fi, the interface's side. sloppy_share.c serves on its own
+ * threads; this reads its state with the UI tick and never waits.
  * Included from sloppy.c after the Wi-Fi page. */
 #include "sloppy_qr.h"
 #include "sloppy_share.h"
@@ -10,9 +8,11 @@
 static struct sl_rx_status rx_st;
 static bool rx_ls_up;                     /* LocalSend serving, as its last job said */
 static bool rx_sheet;                     /* the ask is on screen */
+static unsigned rx_sheet_gen;             /* the sheet's use it is (acts_gen): another sheet over it puts it away */
+static bool rx_reask;                     /* asked again once that sheet is gone */
 static lv_obj_t *rx_card, *rx_title, *rx_bar, *rx_line;   /* the transfer page's progress */
 
-/* ------------------------------------------------------------ a QR code */
+/* a QR code */
 /* drawn, not stored as pixels: a dark square for each run of dark modules */
 static void qr_draw_cb(lv_event_t *e)
 {
@@ -59,7 +59,7 @@ static lv_obj_t *qr_tile(lv_obj_t *parent, const char *txt, int size)
     return o;
 }
 
-/* ------------------------------------------------------------ the transfer page */
+/* the transfer page */
 static void rx_fmt_mb(char *b, size_t n, uint64_t bytes)
 {
     if (bytes < 10ull << 20) snprintf(b, n, "%u.%u MB", (unsigned)(bytes >> 20), (unsigned)((bytes & 0xfffff) * 10 >> 20));
@@ -151,13 +151,23 @@ static void rx_page_build(lv_obj_t *p, lv_obj_t *body)
     if (rx_st.state == SL_RX_RECEIVING) rx_page_update(&rx_st);
 }
 
-/* ------------------------------------------------------------ LocalSend's ask */
+/* LocalSend's ask */
 static void rx_ask_cb(lv_event_t *e)
 {
     int k = (int)(intptr_t)lv_event_get_user_data(e);
     rx_sheet = false;
     acts_close();
     sl_share_answer(k == 1);
+    if (k == 1) toast("Receiving now. A note comes when it's all in.");   /* the page with the bar may be far away */
+}
+static bool rx_sheet_up(void) { return rx_sheet && acts_open_now; }
+static bool rx_sheet_hit(int x, int y)
+{
+    if (!rx_sheet_up() || !acts) return false;
+    lv_area_t a;
+    lv_obj_get_coords(acts, &a);
+    lv_point_t pt = { x, y };
+    return lv_area_is_point_on(&a, &pt, 0);
 }
 static void rx_ask(void)
 {
@@ -175,9 +185,11 @@ static void rx_ask(void)
     acts_row_cb(LV_SYMBOL_CLOSE, "Decline", rx_ask_cb, 0);
     acts_show();
     rx_sheet = true;
+    rx_sheet_gen = acts_gen;
+    rx_reask = false;
 }
 
-/* ------------------------------------------------------------ with the UI tick */
+/* with the UI tick */
 static void rx_ls_set(int on)
 {
     global_settings.sloppy_localsend = on;
@@ -193,9 +205,11 @@ static void rx_poll(void)
     bool moved = s.seq != rx_st.seq;
     rx_st = s;
     /* the ask, once; gone (scrim tapped, timed out) is a no */
-    if (s.state == SL_RX_ASK && !rx_sheet && moved) rx_ask();
+    if (s.state == SL_RX_ASK && !rx_sheet && (moved || (rx_reask && !acts_open_now))) rx_ask();
     else if (rx_sheet && s.state != SL_RX_ASK) { rx_sheet = false; acts_close(); }
+    else if (rx_sheet && acts_gen != rx_sheet_gen) { rx_sheet = false; rx_reask = true; }   /* another sheet took its place */
     else if (rx_sheet && !acts_open_now) { rx_sheet = false; sl_share_answer(false); }
+    if (s.state != SL_RX_ASK) rx_reask = false;
     if (s.state == SL_RX_DONE || s.state == SL_RX_ENDED)
     {
         char m[160];

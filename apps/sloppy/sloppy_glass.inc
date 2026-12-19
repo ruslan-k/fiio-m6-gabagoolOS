@@ -1,7 +1,5 @@
-/* Liquid glass, shared by the power off slider and Now Playing: a pane a
- * little lighter than what is behind it, light caught across its top half,
- * shade along its bottom, and a rim that is bright where light would catch
- * the top edge and fades round both ends. */
+/* Liquid glass, shared by the power off slider and Now Playing: a pane a little
+ * lighter than what is behind it, lit across its top, shaded along its bottom, rimmed. */
 
 /* The glass's rim: bright where light would catch the top edge, fading
  * down both ends; the border underneath carries a faint line round. */
@@ -89,25 +87,14 @@ static lv_obj_t *sl_glass_pane(lv_obj_t *parent, int w, int h, lv_opa_t fill)
 }
 
 
-/* ------------------------------------------------------------ the lens */
-/* Liquid glass, worked out per pixel from what is behind it, the way
- * Apple's reads: the content stays the hero, the glass barely there.
- *
- *   the body is what is behind, frosted already or magnified a little,
- *   lifted a touch towards white so it reads as a surface, or over light
- *   content dimmed instead, so white on it still reads;
- *   the last few pixels in from the edge bend: they show what lies just
- *   beyond the edge, pulled in round the rim (a thick pane's lens), red
- *   and blue a hair apart;
- *   the rim itself is one crisp line of light, brightest on the two
- *   corners that face the light and its reflection (top left, bottom
- *   right), with a faint shade just inside it, so the pane has thickness;
- *   underneath, a wide faint shadow lifts it off the page.
- *
- * The shape is a rounded rectangle; distances come from its signed
- * distance function. The result is dithered into RGB565, with an alpha
- * plane or, without one, laid over the picture behind so the pane's
- * canvas is opaque. */
+/* the lens */
+/* Liquid glass, per pixel from what is behind it: the body frosted or magnified,
+ * lifted towards white (dimmed over light content); the last pixels in from the
+ * edge bend in what lies beyond it, red and blue a hair apart; a crisp rim,
+ * brightest top left and bottom right; a wide faint shadow under it.
+ * The shape is a rounded rectangle's signed distance function. The result is
+ * dithered into RGB565, with an alpha plane or, without one, laid over the
+ * picture behind so the canvas is opaque. */
 
 struct sl_lens_src
 {
@@ -287,10 +274,9 @@ static inline uint16_t sl_lens_shade(const struct sl_lens_src *s, const struct s
     return (uint16_t)((ir > 31 ? 31 : ir) << 11 | (ig > 63 ? 63 : ig) << 5 | (ib > 31 ? 31 : ib));
 }
 
-/* A pane of w x h with corner radius rad, drawn into a canvas cw x ch
- * whose top left is at sx, sy on screen; the pane sits m in from the
- * canvas's edges, the shadow uses the margin. rgb is cw x ch RGB565;
- * alpha, if given, cw x ch A8 right after it, as LVGL's RGB565A8 wants. */
+/* A pane w x h, corner radius rad, m in from the edges of a canvas cw x ch at sx, sy
+ * on screen (the shadow uses the margin). rgb is cw x ch RGB565; alpha, if given,
+ * cw x ch A8 right after it, as LVGL's RGB565A8 wants. */
 static void sl_lens(const struct sl_lens_src *s, int sx, int sy, int cw, int ch, int m, float rad,
                     const struct sl_lens_look *k, uint16_t *rgb, uint8_t *alpha)
 {
@@ -329,10 +315,8 @@ static void sl_lens(const struct sl_lens_src *s, int sx, int sy, int cw, int ch,
         }
 }
 
-/* A lens that moves (a knob being dragged) keeps the same shape from
- * frame to frame: its shape is worked out once, for each size it takes,
- * and a move only looks through it again. With alpha only; the same
- * pixels as sl_lens. */
+/* A moving lens (a dragged knob) has its shape worked out once per size; a move
+ * only looks through it again. With alpha only; the same pixels as sl_lens. */
 struct sl_lens_cache
 {
     int cw, ch, m;
@@ -372,10 +356,9 @@ static void sl_lens_moved(struct sl_lens_cache *c, const struct sl_lens_src *s, 
         c->col = (int *)(c->ay + ch);
         c->row = c->col + cw;
         float blur = k->blur < m - k->drop - 1 ? k->blur : m - k->drop - 1;
-        /* The shape is the same mirrored, but for the two lit corners and
-         * the shadow, which falls lower: each pixel of the bottom and the
-         * right halves is its mirror's, the bend turned round, unless it is
-         * lit or (below) shadow. Exactly the pixels sl_lens_geo gives. */
+        /* Mirrored but for the two lit corners and the lower shadow: each pixel of
+         * the bottom and right halves is its mirror's, the bend turned round, unless
+         * lit or shadow. Exactly the pixels sl_lens_geo gives. */
         for (int y = 0; y < ch; y++)
             for (int x = 0; x < cw; x++)
             {

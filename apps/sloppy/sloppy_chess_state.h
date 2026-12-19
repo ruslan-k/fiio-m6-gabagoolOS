@@ -412,7 +412,7 @@ static inline void sl_chess_san(struct sl_chess_pos *p, const struct sl_chess_mo
     *w = 0;
 }
 
-/* ------------------------------------------------------------ opponent */
+/* opponent */
 static const int16_t ch_value[7] = { 0, 100, 320, 330, 500, 900, 0 };
 /* Piece-square tables from White's side, rank 0 first. */
 static const int8_t ch_pst[7][64] = {
@@ -816,7 +816,7 @@ static inline bool sl_chess_think(struct sl_chess_pos *p, int level, uint32_t se
     return sl_chess_think_timed(p, level, seed, out, NULL, 0);
 }
 
-/* ---------------------------------------------------------- game record */
+/* game record */
 #define SL_CHESS_MAGIC 0x32534843u    /* CHS2: five levels */
 #define SL_CHESS_MAGIC_V1 0x31534843u /* CHS1: Easy, Medium, Hard */
 struct sl_chess_game {

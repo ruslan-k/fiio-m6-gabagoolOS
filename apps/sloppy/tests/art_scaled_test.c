@@ -1,14 +1,6 @@
-/* The live tiles' covers, made beside the UI loop (sl_art_apply_scaled_async
- * in sloppy_art.c), with the real reader thread against a real folder:
- * - a cover read and scaled on the thread lands in its box at the next poll,
- *   the size asked for, its pixels the thumbnail's;
- * - a box deleted before its cover comes gets nothing, and the picture is
- *   freed (run under AddressSanitizer to see no leak);
- * - with every job slot held, the next cover is made at once, as before;
- * - a thumbnail that cannot be read fills no box and frees its slot;
- * - USB mode (sc_settle) waits for a read under way, and no longer.
- * Build and run with run-art-scaled-test.sh (the sim include flags, no other
- * sources: it includes sloppy_art.c itself). */
+/* The live tiles' covers made beside the UI loop (sl_art_apply_scaled_async), with the real reader
+ * thread against a real folder: placement, a deleted box, full slots, unreadable thumbnails, USB
+ * settle. run-art-scaled-test.sh builds it with the sim flags alone: it includes sloppy_art.c. */
 #include "sloppy_art.c"
 const char *volatile sl_at_where;   /* the hang watchdog's breadcrumb, in sloppy.c */
 #include <sys/time.h>

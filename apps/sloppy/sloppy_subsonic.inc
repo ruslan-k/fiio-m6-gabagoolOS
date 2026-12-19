@@ -1,14 +1,6 @@
-/* A music server: Music > Server browses a Subsonic, OpenSubsonic,
- * Navidrome, Jellyfin or Emby server (artists, albums by newest, recent,
- * random or starred, playlists, search, starred) and plays from it
- * through the card: a song comes down first (the next few while it
- * plays), then Rockbox plays the file. What came down stays as a cache,
- * browsed here with no Wi-Fi; albums and playlists can be kept offline
- * for good. Plays go back to the server (scrobble) through the listening
- * history's hooks. The requests, downloads and covers are
- * sloppy_subjob.inc's worker; this page only asks and looks. Settings >
- * Music servers adds a server, tests it and sets the quality and the
- * cache's size. Included by sloppy.c after Podcasts. */
+/* A music server (Subsonic, OpenSubsonic, Navidrome, Jellyfin, Emby), played
+ * through the card: a song comes down first, then Rockbox plays the file. The
+ * requests are sloppy_subjob.inc's worker; this page only asks and looks. */
 #include "sloppy_subsonic.h"
 #define SUB_TINT 0x2f9e8f                 /* the server's own colour: its icon, an album with no cover */
 #define SUB_ARTISTS_PER 60                /* artist rows a page */

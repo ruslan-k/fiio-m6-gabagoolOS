@@ -1,14 +1,6 @@
-/* GabagoolOS search: text matching and a handwriting recognizer for single
- * letters. No LVGL or Rockbox. GPLv2+.
- *
- * Matching folds case, common Latin accents and Hebrew final letters, and
- * wants every word of the query to start a word in the song's title, artist
- * or album ("blu hou" finds "Blue Hours").
- *
- * Handwriting uses the $P point-cloud recognizer (Vatavu, Anthony and
- * Wobbrock, 2012): the strokes become one cloud of points, and the closest
- * letter template wins. Stroke order and direction don't matter, so a
- * letter can be drawn the way a person learned it. */
+/* GabagoolOS search: text matching and single-letter handwriting. No LVGL or Rockbox.
+ * GPLv2+. Every query word must start a word of the title, artist or album, folding
+ * case, Latin accents and Hebrew final letters. Handwriting: the $P point-cloud recognizer (Vatavu, Anthony and Wobbrock, 2012). */
 #ifndef SLOPPY_SEARCH_STATE_H
 #define SLOPPY_SEARCH_STATE_H
 #include <math.h>
@@ -16,7 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
-/* ------------------------------------------------------------ matching */
+/* matching */
 #define SL_Q_MAX 64
 
 #include "sloppy_fold.h"
@@ -92,7 +84,7 @@ static inline int sl_q_score(char *const words[], int n_words,
     return total;
 }
 
-/* ------------------------------------------------------- handwriting */
+/* handwriting */
 #define SL_P_N 32            /* points per cloud */
 #define SL_P_MAX_IN 600      /* raw touch points kept */
 

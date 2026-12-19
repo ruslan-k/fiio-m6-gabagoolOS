@@ -1,12 +1,7 @@
-/* The Arcade's NES core and its front end (apps/sloppy/nes) on the
- * hand-made cartridge in nes_testrom.h: the picture, the scroll, the sound
- * at two rates, the pad, the battery save, a saved state, the files it
- * must refuse, and every byte it allocates given back. No LVGL, no
- * Rockbox: nes_stubs/ puts the file calls on a temporary folder.
- * run-nes-test.sh builds it (and again with the sanitizers).
- *
- * The core and glue are built with malloc, calloc, realloc, strdup and free
- * renamed to the t_ ones here, which count what is live. */
+/* The Arcade's NES core and front end (apps/sloppy/nes) on the hand-made cartridge in
+ * nes_testrom.h: picture, scroll, sound at two rates, pad, battery save, saved state, refused
+ * files, and every allocation given back (malloc and friends renamed to the counting t_ ones). No
+ * LVGL or Rockbox; run-nes-test.sh builds it, also with sanitizers. */
 #include <assert.h>
 #include <fcntl.h>
 #include <stdio.h>

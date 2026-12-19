@@ -1,13 +1,8 @@
-/* GabagoolOS: music in over Wi-Fi, from a browser (the transfer page) or
- * from LocalSend. See sloppy_share.h. Plain POSIX, no Rockbox headers: the
- * card is the C library's, under sl_net_card_root(). GPLv2+.
- *
- * LocalSend: protocol v2 as published at github.com/localsend/protocol,
- * receiver side, plain HTTP (the "protocol" we announce is "http", which
- * every LocalSend app speaks to a peer that asks for it): multicast
- * discovery on 224.0.0.167:53317, register and info, prepare-upload (the
- * player asks its owner first), upload (sha256 checked when the sender
- * gives one) and cancel. */
+/* Music in over Wi-Fi, from a browser (the transfer page) or LocalSend (see sloppy_share.h). Plain
+ * POSIX, the card under sl_net_card_root(). GPLv2+. LocalSend protocol v2 as published at
+ * github.com/localsend/protocol, receiver side, plain HTTP (announced as "http", which every app
+ * speaks on request): multicast discovery on 224.0.0.167:53317, register, info, prepare-upload (the
+ * owner is asked), upload (sha256 checked when given) and cancel. */
 #define _GNU_SOURCE 1
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -43,6 +38,9 @@ int sl_share_io_s = 15;                  /* a client that sends nothing for this
 #define SH_CONNS 4                       /* uploads at once (LocalSend sends in parallel) */
 #define SH_FILES 256                     /* files in one session */
 #define SH_IDLE_MS 60000                 /* a session nothing has come for in this long ends */
+/* a LocalSend session nothing has come for in this long gives way to a new send: its sender is gone (a
+ * killed app, Wi-Fi lost, a file it skipped without a cancel); its sockets time out at 15 s */
+unsigned sl_share_stale_ms = 20000;
 #define SH_ASK_MS 60000                  /* the owner has this long to answer */
 #define SH_RESERVE (16ull << 20)         /* room kept free on the card */
 
@@ -53,7 +51,7 @@ static uint32_t sh_ms(void)
     return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 }
 
-/* ------------------------------------------------------------ SHA-256 */
+/* SHA-256 */
 struct sh_sha { uint32_t h[8]; uint64_t len; uint8_t buf[64]; size_t n; };
 static const uint32_t sh_k[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -116,7 +114,7 @@ static void sh_sha_hex(struct sh_sha *s, char out[65])
     for (int i = 0; i < 8; i++) snprintf(out + i * 8, 9, "%08x", (unsigned)s->h[i]);
 }
 
-/* ------------------------------------------------------------ names */
+/* names */
 bool sl_share_is_music(const char *name)
 {
     static const char *const ok[] = { "mp3", "mp2", "mp1", "flac", "m4a", "m4b", "aac", "alac", "ogg", "oga", "opus",
@@ -148,7 +146,7 @@ void sl_share_clean_path(char *out, size_t n, const char *rel)
         char part[128];
         size_t k = 0;
         /* a name too long for the card loses the end of its stem, never its
-         * extension: the type checked is the type written (audit, 3 Dec) */
+         * extension: the type checked is the type written */
         size_t ext = 0;
         if (len >= sizeof part)
         {
@@ -188,7 +186,7 @@ void sl_share_clean_path(char *out, size_t n, const char *rel)
     }
 }
 
-/* ------------------------------------------------------------ the session */
+/* the session */
 struct sh_file {
     char id[96], token[24], name[192], sha[65];
     uint64_t size;
@@ -244,6 +242,9 @@ static void sh_end_locked(int state, const char *why)
 static bool sh_begin_locked(int kind, const char *from, const char *ip)
 {
     if (ss.active && sh_ms() - ss.last_ms > SH_IDLE_MS) sh_end_locked(SL_RX_ENDED, "Nothing more came");
+    if (ss.active && kind == SL_RX_LOCALSEND && sh_st.kind == SL_RX_LOCALSEND && sh_st.state == SL_RX_RECEIVING
+        && sh_ms() - ss.last_ms > sl_share_stale_ms)
+        sh_end_locked(SL_RX_ENDED, "Nothing more came");
     if (ss.active) return false;
     ss.active = true;
     ss.gen++;
@@ -279,7 +280,7 @@ static long long sh_free(void)
     return (long long)v.f_bavail * (long long)v.f_frsize;
 }
 
-/* ------------------------------------------------------------ HTTP */
+/* HTTP */
 struct sh_conn {
     int fd;
     char ip[48];
@@ -419,7 +420,7 @@ static bool sh_body_all(struct sh_conn *c, char *out, size_t cap)
     return true;
 }
 
-/* ------------------------------------------------------------ JSON, enough for LocalSend */
+/* JSON, enough for LocalSend */
 struct sh_js { const char *p; int depth; };
 static void js_ws(struct sh_js *j) { while (*j->p == ' ' || *j->p == '\t' || *j->p == '\r' || *j->p == '\n') j->p++; }
 static void js_utf8(char *out, size_t cap, size_t *o, unsigned cp)
@@ -534,7 +535,7 @@ static void js_escape(char *out, size_t cap, const char *s)
     out[o] = '\0';
 }
 
-/* ------------------------------------------------------------ writing a file */
+/* writing a file */
 /* mkdir -p for the folders of path (the C library's path) */
 static void sh_mkdirs(char *path)
 {
@@ -616,7 +617,7 @@ static int sh_receive(struct sh_conn *c, const char *rel, uint64_t size, const c
     return code;
 }
 
-/* ------------------------------------------------------------ the transfer page's API */
+/* the transfer page's API */
 static void sh_web(struct sh_conn *c)
 {
     char v[400];
@@ -687,7 +688,7 @@ static void sh_web(struct sh_conn *c)
     sh_json(c->fd, 404, "{\"error\":\"not found\"}");
 }
 
-/* ------------------------------------------------------------ LocalSend */
+/* LocalSend */
 static void ls_info(char *out, size_t cap, bool announce)
 {
     char a[140];
@@ -895,7 +896,7 @@ static void sh_ls(struct sh_conn *c)
     sh_json(c->fd, 404, "{}");
 }
 
-/* ------------------------------------------------------------ the servers */
+/* the servers */
 struct sh_server {
     volatile bool run;
     bool up;
@@ -1158,7 +1159,7 @@ void sl_share_ls_stop(void)
     if (!sh_srv[0].up) sh_drain();
 }
 
-/* ------------------------------------------------------------ the interface's side */
+/* the interface's side */
 void sl_share_status(struct sl_rx_status *s)
 {
     pthread_mutex_lock(&sh_lock);

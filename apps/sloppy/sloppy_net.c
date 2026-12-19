@@ -1,8 +1,6 @@
 /* GabagoolOS networking. Plain POSIX on purpose: no Rockbox headers, so
- * open/read/write here are the C library's, not Rockbox's path-rewriting
- * wrappers, and nothing here touches the Rockbox kernel. Wi-Fi uses the
- * tools HiBy's own firmware uses (wpa_supplicant/wpa_cli, udhcpc, ntpdate,
- * thttpd with its upload CGIs, shairport). The DLNA renderer is ours. */
+ * open/read/write are the C library's, not Rockbox's path-rewriting wrappers.
+ * Wi-Fi uses HiBy's own tools (wpa_cli, udhcpc, ntpdate, thttpd, shairport). */
 #define _GNU_SOURCE 1                   /* strcasestr */
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -65,10 +63,8 @@ static void net_sleep_ms(int ms)
     while (nanosleep(&ts, &ts) && errno == EINTR) {}
 }
 
-/* the card root as the C library sees it: Rockbox calls it "/". While the
- * card is a computer's (USB mode, from the handover until it is mounted
- * again) there is none: a root nothing can be made under, so no worker
- * writes to the card, nor under its empty mount point. */
+/* the card root as the C library sees it (Rockbox's "/"). In USB mode there is
+ * none: a root nothing can be made under, so nothing writes to the empty mount point. */
 #define NET_NO_CARD "/dev/null/card-away"
 static const char *net_root(void)
 {
@@ -109,10 +105,9 @@ static void net_start_failed(const char *name)
     snprintf(net_start_error, sizeof net_start_error, "%s: %s", name, strerror(errno));
 }
 
-/* Programs start with vfork(). fork() has to reserve a copy of the whole
- * Rockbox process, which on the R1 fails with ENOMEM once playback buffers
- * and the library are loaded, so the radio "failed" with nothing run. The
- * children below only make system calls before execv(), as vfork needs. */
+/* Programs start with vfork(): fork() reserves a copy of the whole process and
+ * fails with ENOMEM on the R1 once playback buffers and the library are loaded.
+ * The children only make system calls before execv(), as vfork needs. */
 
 /* Run a program, keep up to cap-1 bytes of what it prints. Returns its exit
  * status, or -1 when it could not run or took longer than timeout_ms. */
@@ -213,15 +208,10 @@ static void net_local_ip(char *ip, size_t n)
     freeifaddrs(list);
 }
 
-/* ------------------------------------------------------- the wireless chip */
-/* HiBy's 2.0 picks its driver from the PMIC's note of the SoC
- * (/module_driver/r1_wireless_select.sh): X1600E has the Broadcom chip,
- * X1600EN and X1600HN an AIC8800D40. The 1.6 system has no AIC driver (and
- * its PMIC driver does not write the id); the boot menu built on 2.0 has
- * HiBy's own: aic8800_bsp and btlpm load at boot, and wifi_on.sh,
- * wifi_off.sh, bt_enable_aic.sh and bt_disable power each radio on demand
- * (the "power gate", /run/aic_combo_power_gate). The file is read as hex
- * whichever way it is written ("0x4a00", "4a00" or decimal 18944). */
+/* the wireless chip */
+/* The PMIC's SoC id picks the Wi-Fi chip: X1600E has the Broadcom, X1600EN and
+ * X1600HN an AIC8800D40. The 1.6 PMIC driver writes no id. The file is read as
+ * hex whichever way it is written ("0x4a00", "4a00" or decimal 18944). */
 int sl_net_soc_fake = -1;
 int sl_net_soc_parse(const char *b)
 {
@@ -325,7 +315,7 @@ void sl_net_wireless_probe(char *out, size_t n)
              drivers[0] ? drivers : "none loaded");
 }
 
-/* ---------------------------------------------------------------- Wi-Fi */
+/* Wi-Fi */
 static const char *wifi_last_error;
 const char *sl_net_wifi_last_error(void)
 {
@@ -503,10 +493,8 @@ static int wpa_saved_id(const char *ssid)
     return -1;
 }
 
-/* An AIC8800 unit on the 2.0 system: HiBy's own power gate. wifi_on.sh
- * loads aic8800_fdrv, sets the MAC, starts the supplicant and DHCP;
- * wifi_off.sh stops them and unloads the driver, so the chip draws
- * nothing. No SDIO bind here: that is the Broadcom driver's. */
+/* An AIC8800 unit on the 2.0 system: HiBy's power gate. wifi_on.sh loads the
+ * driver and starts the supplicant and DHCP; wifi_off.sh unloads it. No SDIO bind. */
 static bool aic_wifi_power(bool on)
 {
     if (on)
@@ -544,6 +532,26 @@ static bool aic_wifi_power(bool on)
     return true;
 }
 
+static void wifi_status(struct sl_wifi_status *s, char *state, size_t n);
+/* wifi_up.sh's udhcpc asks before the link is up, then waits 3 s between asks
+ * and 20 s after three: once the supplicant has joined, make it ask at once. */
+static void wifi_dhcp_nudge(void)
+{
+    struct sl_wifi_status st;
+    char state[24];
+    for (int i = 0; i < 16; i++)          /* up to 8 s: a saved network joins in about 4 */
+    {
+        net_sleep_ms(500);
+        wifi_status(&st, state, sizeof state);
+        if (st.connected) return;
+        if (!strcmp(state, "COMPLETED"))
+        {
+            net_sh(NULL, 0, 3000, "killall -USR1 udhcpc");
+            return;
+        }
+    }
+}
+
 bool sl_net_wifi_power(bool on)
 {
     wifi_last_error = NULL;
@@ -560,16 +568,12 @@ bool sl_net_wifi_power(bool on)
         const char *down[] = { "wifi_down.sh", NULL };
         net_run(NULL, 0, 5000, down);
 
-        /* Boot menus older than the one in bootloader/hibyos_linux.c
-         * unbind SDIO; the bind below is the only way back, and it has
-         * failed on every R1 log so far. Run the stock init step first:
-         * on some boots its bind node does not exist until it runs. */
+        /* Older boot menus unbind SDIO; the bind below is the only, unreliable, way back.
+         * Run the stock init step first: on some boots the bind node needs it. */
         const char *init[] = { "/etc/init.d/S43wifi_bcm_init_config", "start", NULL };
         net_run(NULL, 0, 5000, init);
-        /* wifi_down.sh ends with "rfkill block wifi", which powers the
-         * radio off; only wifi_up.sh unblocks it, and that runs after the
-         * bind. The bootloader runs wifi_down.sh too, so unblock first and
-         * give the chip a moment to come back on the SDIO bus. */
+        /* wifi_down.sh (the bootloader runs it too) ends with "rfkill block wifi" and
+         * only wifi_up.sh, after the bind, unblocks: unblock first, wait for the SDIO bus. */
         net_sh(NULL, 0, 3000, "rfkill unblock wifi");
         for (int i = 0; i < 30 && access("/sys/bus/sdio/devices/mmc0:0001:2", F_OK); i++)
             net_sleep_ms(100);
@@ -612,7 +616,7 @@ bool sl_net_wifi_power(bool on)
         }
         for (int i = 0; i < 20; i++)
         {
-            if (wpa_ready()) return true;
+            if (wpa_ready()) { wifi_dhcp_nudge(); return true; }
             net_sleep_ms(500);
         }
         wifi_last_error = "wpa_supplicant did not answer";
@@ -788,10 +792,8 @@ bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
     }
     snprintf(id, sizeof id, "%d", nid);
     if (!wpa_ok("select_network", id, NULL, NULL)) goto failed;
-    /* What the supplicant got to says why a join failed. The udhcpc that
-     * wifi_up.sh started may be resting up to 20 s between attempts, or
-     * hold a lease from the last network: once the link is up, make it
-     * drop that lease (USR2) and ask this network at once (USR1). */
+    /* What the supplicant got to says why a join failed. udhcpc may rest 20 s
+     * or hold the last network's lease: once the link is up, USR2 drops it, USR1 asks. */
     struct sl_wifi_status st;
     char state[24];
     bool dhcp_asked = false;
@@ -894,7 +896,7 @@ void sl_net_share_stop(void)
 }
 #endif /* NET_DEMO */
 
-/* -------------------------------------------------------------- AirPlay */
+/* AirPlay */
 /* shairport writes raw PCM into a FIFO; a reader thread moves it into a
  * ring the mixer drains. One writer, one reader: the indices are enough. */
 #define AP_FIFO "/tmp/sloppy-airplay"
@@ -998,7 +1000,7 @@ size_t sl_net_airplay_read(int16_t *dst, size_t frames)
 
 uint32_t sl_net_airplay_idle_ms(void) { return net_ms() - ap_last_ms; }
 
-/* ----------------------------------------------------------------- DLNA */
+/* DLNA */
 /* A small UPnP MediaRenderer: SSDP discovery, a device description and the
  * three services, SOAP control. What a phone sends is downloaded to the card
  * and then played by Rockbox like any other file. */
@@ -1163,7 +1165,7 @@ static bool dl_fetch(const char *url, const char *base, char *file, size_t filen
     char cur[1024];
     strncpy(cur, url, sizeof cur - 1);
     cur[sizeof cur - 1] = '\0';
-    for (int hop = 0; hop < 8; hop++)   /* GitHub alone takes three since the account was renamed (old name, latest, the file's store): four left none to spare */
+    for (int hop = 0; hop < 8; hop++)   /* a GitHub release takes three (old repo name, latest, the file's store): four left none to spare */
     {
         if (strncasecmp(cur, "http://", 7)) return false;   /* https needs TLS; phones on a LAN use http */
         for (const char *q = cur; *q; q++) if ((unsigned char)*q <= 0x20 || *q == 0x7f) return false;   /* no second line in our request */
@@ -1181,7 +1183,7 @@ static bool dl_fetch(const char *url, const char *base, char *file, size_t filen
         if (getaddrinfo(host, port, &hints, &ai)) return false;
         /* a cast comes from a phone or server on the network, never from the
          * player itself: its own services are not for a stranger to reach
-         * through us (audit, 3 Dec) */
+         * through us */
         bool self = ai->ai_family == AF_INET ? (ntohl(((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr) >> 24) == 127
                   : ai->ai_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr);
         if (self) { freeaddrinfo(ai); return false; }
@@ -1816,11 +1818,9 @@ void sl_net_dlna_stop(void)
     dl_downloading = false;
 }
 
-/* -------------------------------------------------------- internet radio */
-/* wget writes the stream to a pipe; this thread decodes it with libmad and
- * fills a ring the mixer drains (sloppy_radio.inc), as AirPlay's does. When
- * the ring is full the thread waits, wget's pipe fills and TCP slows the
- * station down: nothing is dropped and nothing piles up. */
+/* internet radio */
+/* wget writes the stream to a pipe; this thread decodes it into a ring the mixer
+ * drains. A full ring blocks the thread, so TCP slows the station: nothing drops. */
 #include "mad/global.h"
 #include "mad/stream.h"
 #include "mad/frame.h"
@@ -1884,17 +1884,9 @@ static int rd_open(const char *url)
 }
 #ifndef NET_DEMO
 #include <dlfcn.h>
-/* HTTPS through the OpenSSL the R1's own system carries
- * (/usr/lib/libssl.so.1.1), loaded when first wanted: no build-time
- * dependency, and wget only when it is missing. The system has no CA
- * bundle, so ours comes on the card (.rockbox/certs/ca.pem). A request
- * that carries a password or token (nr_http_req) goes ahead only when the
- * server proves who it is: a certificate from that bundle for its name, or,
- * for a server on the home network (often self-signed), the same
- * certificate it showed the first time (.rockbox/sloppy/tls-pins). The
- * radio streams carry no secrets and still take any certificate. Audit,
- * 3 Dec: before this, anyone on a shared Wi-Fi could pose as the owner's
- * music server and read the password. */
+/* HTTPS through the system's libssl.so.1.1 with our CA bundle (.rockbox/certs/ca.pem).
+ * A secret goes only to a server with a bundle certificate for its name, or on the
+ * home network the one it showed first (tls-pins); radio streams take any certificate. */
 static struct {
     bool tried, ok;
     void *(*method)(void);
@@ -2006,7 +1998,7 @@ static bool tls_peer_ok(void *ssl, const char *host)
     char hex[65];
     for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
     char path[256], line[320];
-    snprintf(path, sizeof path, "%s/.rockbox/sloppy/tls-pins", net_root());
+    snprintf(path, sizeof path, "%s/.rockbox/gabagool/tls-pins", net_root());
     pthread_mutex_lock(&tls_pin_lock);
     bool known = false, same = false;
     FILE *f = fopen(path, "r");
@@ -2031,11 +2023,9 @@ static ssize_t rd_recv(int fd, void *buf, size_t n)
     return recv(fd, buf, n, 0);
 }
 
-/* A stream over plain HTTP, read by us: busybox wget turns away the
- * "ICY 200 OK" many stations answer with, and its errors say little. An
- * HTTP/1.0 GET, redirects followed; the socket comes back past the
- * headers. -1 on failure; -2 with *https set when it moves to HTTPS,
- * which only wget speaks. Runs on the radio thread: it may wait. */
+/* Plain HTTP read by us: busybox wget turns away the "ICY 200 OK" many stations
+ * send. The socket comes back past the headers; -1 on failure, -2 with *https
+ * set when it moves to HTTPS. Runs on the radio thread: it may wait. */
 static int rd_http(const char *url, char *https, size_t https_cap, char *why, size_t why_cap, bool raw)
 {
     char at[512];
@@ -2323,14 +2313,9 @@ static void rd_aac(size_t have)
 out:
     (void)h;                              /* the library's one static decoder: nothing to free */
 }
-/* ------------------------------------------------------------ HLS
- * A live stream cut into segments a playlist names (Apple's HTTP Live
- * Streaming, what many public broadcasters send): a thread of its own
- * fetches the playlist again as it grows, takes each new segment, and
- * writes the audio in it (AAC or MP3, out of MPEG-TS, or packed with an
- * ID3 tag in front) into a socket the radio thread reads like any stream.
- * A master playlist's variant nearest 160 kb/s with AAC is chosen.
- * Encrypted streams and fragmented MP4 segments are said by name. */
+/* HLS: a thread of its own refetches the playlist and writes each new segment's
+ * audio (AAC or MP3, from MPEG-TS or packed audio) into a socket the radio thread
+ * reads. Variant nearest 160 kb/s AAC; encrypted and fMP4 streams are refused by name. */
 #define RD_HLS_CAP (512 * 1024)           /* a segment, at most: 10 s at 320 kb/s and room over */
 #define RD_HLS_SEGS 64
 static pthread_t rd_hls_thread;
@@ -2616,13 +2601,9 @@ static void rd_hls_stop(void)
     rd_hls = false;
 }
 
-/* ------------------------------------------------------------ FLAC and Ogg
- * FLAC streams, native ("fLaC" and its metadata, then frames) or in Ogg,
- * through the copy of Rockbox's FLAC decoder in flac/; Vorbis in Ogg
- * through the copy of Tremor in tremor/ when it is built in; Opus in Ogg
- * through the copy of Rockbox's Opus decoder in opus/. The samples
- * come as 29-bit integers; 16 are kept. Mono plays on both sides; a
- * stream of more than two channels is said by name. */
+/* FLAC and Ogg: FLAC native or in Ogg (flac/), Vorbis (tremor/, when built in)
+ * and Opus (opus/). Samples come as 29-bit integers; 16 are kept. Mono plays on
+ * both sides; more than two channels is refused by name. */
 #define RD_BIG (96 * 1024)                /* a frame or packet in hand, and room to look past it */
 static FLACContext rd_fc;
 static int32_t *rd_flac_dec;              /* two channels of MAX_BLOCKSIZE */
@@ -2696,8 +2677,8 @@ static void rd_flac(size_t have0)
     for (bool last = false; !last; )
     {
         /* a header near the end of the buffer: what is left moves to the
-         * front first, so the wait below can always make progress (audit,
-         * 3 Dec: a stream could spin here, then read past the buffer) */
+         * front first, so the wait below always makes progress and never
+         * reads past the buffer */
         if (at + 4 + 34 > RD_BIG) { memmove(buf, buf + at, have - at); have -= at; at = 0; }
         while (have < at + 4) if (!rd_run || !rd_more(buf, &have, RD_BIG)) goto end;
         last = buf[at] & 0x80;
@@ -3131,14 +3112,10 @@ size_t sl_net_radio_read(int16_t *dst, size_t frames)
     return frames;
 }
 
-/* -------------------------------------------------------------- remote */
-/* One small HTTP server: the page at / (an app a phone can keep on its
- * home screen: its manifest and icons), the cover playing now, and
- * /api/... handed one at a time to the interface thread, which owns the
- * player. A request it does not answer in three seconds gets a 503, so a
- * busy player never hangs a phone. A few connections are read at once: a
- * browser opens one ahead that may say nothing for seconds, and it must
- * not hold up the next poll. */
+/* remote */
+/* One small HTTP server: the page, the cover, and /api/... handed one at a time
+ * to the interface thread (503 after three seconds unanswered). Several
+ * connections are read at once: a browser's idle spare must not block a poll. */
 #include "sloppy_remote_page.h"
 static int rm_sock = -1;
 static volatile bool rm_run;
@@ -3383,10 +3360,8 @@ static bool rm_header(const char *req, const char *name, char *out, size_t n)
     }
     return false;
 }
-/* Asked by the page this player serves, at its own address: never by
- * another web site a phone has open (a link or a form there would press
- * our buttons), nor through a name that is really someone else's (a
- * DNS-rebinding page reading the library). Phones open us by our address. */
+/* Only the page this player serves, at its own address: not another site a
+ * phone has open, nor a DNS-rebinding name. Phones open us by our address. */
 static bool rm_trusted(const char *req)
 {
     char v[200];
@@ -3402,19 +3377,15 @@ static bool rm_trusted(const char *req)
     if (rm_header(req, "Origin", v, sizeof v) && (strncmp(v, "http://", 7) || strcmp(v + 7, host))) return false;
     return true;
 }
-/* ---- pairing: a phone new to the player asks (/pair), the player shows
- * a code of six digits for two minutes, and the phone sends it back
- * (/pair?code=). Right, it gets a token of its own in a cookie, kept on
- * the card too, and every request but the page, its manifest and icons
- * and /pair must carry it (401 without). Five wrong codes and the code is
- * gone and /pair says wait (429) for a minute: a guesser gets five tries
- * a minute at a million codes. Forget (the Wi-Fi page) drops them all. */
+/* ---- pairing: /pair shows a six-digit code for two minutes; /pair?code= right
+ * gives a cookie token (kept on the card) that all but the page and /pair need (401).
+ * Five wrong codes: code gone, 429 for a minute, so five tries a minute at a million. */
 #define RM_PAIRS 8
 #define RM_TOK 32                            /* hex digits: 128 random bits */
 #define RM_CODE_MS 120000
 #define RM_TRIES 5
 #define RM_LOCK_MS 60000
-#define RM_PAIR_FILE "/.rockbox/sloppy/remote-phones"
+#define RM_PAIR_FILE "/.rockbox/gabagool/remote-phones"
 static pthread_mutex_t rm_pair_lock = PTHREAD_MUTEX_INITIALIZER;
 static char rm_tok[RM_PAIRS][RM_TOK + 1];    /* under rm_pair_lock; oldest first */
 static int rm_ntok;
@@ -3423,11 +3394,9 @@ static char rm_pcode[8];                     /* the code on screen; "" none */
 static uint32_t rm_pcode_until, rm_plock_until;
 static unsigned rm_pcode_serial;
 static int rm_pfails;
-/* The code belongs to the phone that asked for it: only that address may
- * type it, and only its wrong guesses count, so another machine on the
- * Wi-Fi can neither spend the owner's tries nor lock the owner out
- * (audit, 3 Dec). A code dismissed on the player keeps that address from
- * asking again until the remote is restarted or Forget. */
+/* Only the address a code was shown for may type it or spend its tries, so no
+ * other machine can lock the owner out. A dismissed code blocks that address
+ * until the remote restarts or Forget. */
 #define RM_REFUSED 8
 static char rm_pcode_ip[64], rm_plock_ip[64], rm_refused[RM_REFUSED][64];
 static int rm_nrefused;
@@ -3900,16 +3869,10 @@ void sl_net_remote_answer(const char *json)
     pthread_mutex_unlock(&rm_lock);
 }
 
-/* ----------------------------------------------------------- scrobbling */
-/* ListenBrainz and the Audioscrobbler log, on one worker thread. Files,
- * from the card root:
- *   /.rockbox/sloppy/scrobble.tsv        listens waiting for ListenBrainz
- *   /.rockbox/sloppy/listenbrainz.token  the user token, and nothing else
- *   /.scrobbler.log                      the Audioscrobbler log for Last.fm
- * The R1 has no curl or openssl program; its busybox (1.31.1) wget speaks
- * HTTPS with its own TLS, which does not check the server's certificate.
- * api.listenbrainz.org answers its ECDHE-ECDSA-AES128-GCM-SHA256 with
- * X25519. Nothing is sent without a token, and the token is never logged. */
+/* scrobbling */
+/* ListenBrainz and the Audioscrobbler log, on one worker thread. The R1 has no
+ * curl or openssl program; busybox (1.31.1) wget's TLS checks no certificate.
+ * Nothing is sent without a token, and the token is never logged. */
 #define SCR_QUEUE   SL_CAST_DIR "/scrobble.tsv"
 #define SCR_TOKEN   SL_CAST_DIR "/listenbrainz.token"
 #define SCR_LOG     "/.scrobbler.log"
@@ -3924,10 +3887,8 @@ void sl_net_remote_answer(const char *json)
 #define SCR_LFM_SESSION SL_CAST_DIR "/lastfm.session"
 #define LFM_TOKEN_MS    (10u * 60u * 1000u)   /* how long a phone sign-in is waited for */
 #include "sloppy_lastfm_state.h"
-/* The API account's key and secret are not in the program or its source.
- * A release carries them in SCR_KEYS on the card, scrambled (sloppy-dev/
- * make-keys.py writes it): without the file, Last.fm says "Not in this
- * build" and the rest of scrobbling works. The tests set their own. */
+/* The Last.fm key and secret are never in the source: a release carries them
+ * scrambled in SCR_KEYS (make-keys.py); without it Last.fm says "Not in this build". */
 #define SCR_KEYS    SL_CAST_DIR "/keys.bin"
 const char *sl_lastfm_key = "", *sl_lastfm_secret = "";
 unsigned sl_lastfm_poll_ms = 4000;      /* how often a phone sign-in is asked after */
@@ -4169,10 +4130,9 @@ static int scr_http_as(const char *url, const char *body, char *out, size_t cap,
         status = 200;
     }
 #else
-    /* The system's OpenSSL first: it checks who the server is (tls_peer_ok)
-     * before the token or password goes out. busybox wget's TLS checks
-     * nothing, so it is used only when OpenSSL is missing altogether, never
-     * when a server failed to prove itself (audit, 3 Dec). */
+    /* The system's OpenSSL first: it checks the server (tls_peer_ok) before a
+     * secret goes out. wget checks nothing: only when OpenSSL is missing, never
+     * after a server failed to prove itself. */
     char hdr[112] = "";
     if (auth[0]) snprintf(hdr, sizeof hdr, "%s\r\n", auth);
     struct scr_buf sb = { out, cap, 0 };
@@ -4202,7 +4162,7 @@ static int scr_http_as(const char *url, const char *body, char *out, size_t cap,
     }
     else if (r.https_failed)
     {
-        /* no OpenSSL on this player at all: wget, as before */
+        /* no OpenSSL on this player at all: wget */
         const char *argv[] = { "/bin/sh", "-c", body && auth[0] ?
             "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --header \"$1\" --post-data \"$2\" \"$3\" 2>&1" : body ?
             "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --post-data \"$2\" \"$3\" 2>&1" :
@@ -4215,7 +4175,8 @@ static int scr_http_as(const char *url, const char *body, char *out, size_t cap,
     }
     else
     {
-        scr_say("net: no answer in %u ms", (unsigned)(net_ms() - t1));
+        scr_say("net: no answer in %u ms (%s)", (unsigned)(net_ms() - t1), r.why[0] ? r.why : "no reason given");
+        snprintf(out, cap, "%s", r.why);   /* the token check's line says it too (scr_reason) */
         status = -1;
     }
 #endif
@@ -4239,10 +4200,8 @@ int sl_net_get(const char *url, char *out, size_t cap)
 }
 #endif
 
-/* A GET for the library jobs (sloppy_libjob.c): the answer's text into
- * out, or its bytes into the file at path (the C library's) when path is
- * given. Returns the HTTP status, -1 with no answer. ua names us, as
- * MusicBrainz asks. Blocking, up to timeout_ms: its own thread only. */
+/* A GET for the library jobs: text into out, or bytes into path when given.
+ * HTTP status, -1 with no answer. Blocking up to timeout_ms: its own thread only. */
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
 int (*sl_net_http_fake)(const char *url, char *out, size_t cap, const char *path);
 #endif
@@ -4269,16 +4228,11 @@ int sl_net_http_get(const char *url, const char *ua, char *out, size_t cap, cons
 #endif
 }
 
-/* A GET whose answer goes to sink as it comes, a slice at a time, never
- * kept whole: a podcast feed of megabytes is read by its parser in 4 KB.
- * wget writes the body to one pipe and its report (-S: the status lines)
- * to another. sink returning false, *stop set or timeout_ms with nothing
- * coming ends it. Returns the HTTP status, -1 with no answer. Blocking:
- * a worker thread's. */
-/* The same for a request that carries a password or token in its address
- * (Subsonic): over HTTPS through the system's OpenSSL, which makes the
- * server prove who it is first (tls_peer_ok); wget only on a player with
- * no OpenSSL at all, never after a server failed to prove itself. */
+/* A GET streamed to sink a slice at a time, never kept whole (a feed of
+ * megabytes is parsed in 4 KB). sink false, *stop or timeout_ms idle ends it.
+ * HTTP status, -1 with no answer. Blocking: a worker thread's. */
+/* The same with a secret in the address (Subsonic): OpenSSL checks the server
+ * first; wget only with no OpenSSL at all, never after a failed check. */
 int sl_net_http_stream_checked(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                                void *ctx, volatile bool *stop)
 {
@@ -4302,12 +4256,63 @@ bool sl_net_tls_checked(void)
     return tls_load() && tls.checks;
 #endif
 }
+/* what wget's report (-S, errors to the same pipe) says went wrong: its own
+ * error line, else the last status; never past a '?', where a token may be */
+static void net_why(const char *report, int status, char *out, size_t cap)
+{
+    if (!out || !cap) return;
+    const char *w = strstr(report, "wget: ");
+    if (w)
+    {
+        size_t n = strcspn(w, "\r\n?");
+        snprintf(out, cap, "%.*s", (int)(n < 90 ? n : 90), w);
+    }
+    else if (report[0] && !strstr(report, "HTTP/"))
+        snprintf(out, cap, "%.*s", (int)strcspn(report, "\r\n?"), report);   /* our own words (sl_net_dl_start_follow) */
+    else if (status > 0) snprintf(out, cap, "HTTP %d", status);
+    else snprintf(out, cap, "no answer");
+}
+static int net_wget_stream(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
+                           void *ctx, volatile bool *stop, char *why, size_t why_cap);
 int sl_net_http_stream(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                        void *ctx, volatile bool *stop)
 {
+    return net_wget_stream(url, ua, timeout_ms, sink, ctx, stop, NULL, 0);
+}
+#if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
+bool sl_net_follow_real;
+#endif
+/* the _follow ones go our own way: a web address, and OpenSSL to go with it */
+static bool net_follow_own(const char *url)
+{
+    if (strncasecmp(url, "https://", 8) && strncasecmp(url, "http://", 7)) return false;
+#ifdef NET_DEMO
+    return sl_net_follow_real;
+#else
+    return tls_load();
+#endif
+}
+int sl_net_http_stream_follow(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
+                              void *ctx, volatile bool *stop, char *why, size_t why_cap)
+{
+    if (why && why_cap) why[0] = '\0';
+    if (!net_follow_own(url)) return net_wget_stream(url, ua, timeout_ms, sink, ctx, stop, why, why_cap);
+    struct sl_net_req r;
+    memset(&r, 0, sizeof r);
+    r.method = "GET"; r.url = url; r.ua = ua; r.timeout_ms = timeout_ms; r.stop = stop; r.sink = sink; r.ctx = ctx;
+    r.any_host = true;
+    int status = sl_net_http_req(&r);
+    if (why && why_cap && status != 200) snprintf(why, why_cap, "%s", r.why[0] ? r.why : status > 0 ? "" : "no answer");
+    if (why && why_cap && status > 0 && status != 200 && !r.why[0]) snprintf(why, why_cap, "HTTP %d", status);
+    return status > 0 ? status : -1;
+}
+static int net_wget_stream(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
+                           void *ctx, volatile bool *stop, char *why, size_t why_cap)
+{
+    if (why && why_cap) why[0] = '\0';
 #ifdef NET_DEMO
     (void)ua; (void)timeout_ms;
-    if (!sl_net_http_fake || (stop && *stop)) return -1;
+    if (!sl_net_http_fake || (stop && *stop)) { if (why && why_cap) snprintf(why, why_cap, "no answer"); return -1; }
     size_t cap = 4 * 1024 * 1024;
     char *buf = malloc(cap);
     if (!buf) return -1;
@@ -4319,6 +4324,7 @@ int sl_net_http_stream(const char *url, const char *ua, int timeout_ms, bool (*s
     if (status == 200 && sink) for (size_t at = 0; at < n; at += 4096)
         if (!sink(ctx, buf + at, n - at < 4096 ? n - at : 4096) || (stop && *stop)) break;
     free(buf);
+    if (why && why_cap && status != 200) { if (status > 0) snprintf(why, why_cap, "HTTP %d", status); else snprintf(why, why_cap, "no answer"); }
     return status;
 #else
     int body[2], rep[2];
@@ -4377,10 +4383,15 @@ int sl_net_http_stream(const char *url, const char *ua, int timeout_ms, bool (*s
     close(body[0]);
     close(rep[0]);
     waitpid(pid, NULL, 0);
-    if (killed && !enough) return -1;    /* timed out, or stopped */
+    if (killed && !enough)               /* timed out, or stopped */
+    {
+        if (why && why_cap) snprintf(why, why_cap, stop && *stop ? "stopped" : "nothing came for %d s", timeout_ms / 1000);
+        return -1;
+    }
     int status = 0;
     for (const char *h = strstr(report, "HTTP/1."); h; h = strstr(h + 1, "HTTP/1.")) status = atoi(h + 9);
     if (!status && strstr(report, "server returned error")) status = 500;
+    if (status != 200) net_why(report, status, why, why_cap);
     return status ? status : -1;
 #endif
 }
@@ -4389,11 +4400,9 @@ size_t sl_net_http_fake_len;
 int (*sl_net_dl_fake)(const char *url, const char *path, long long have);
 #endif
 
-/* A download that goes on by itself: wget -c into path, so a part
- * already there is continued (a server that will not resume sends it
- * whole, which wget writes over the part). The worker that starts it
- * polls; stopping it leaves the part for next time. Never blocks, except
- * sl_net_dl_stop (up to a second, for wget to go). */
+/* A background download: wget -c continues a part already there (a server that
+ * won't resume sends it whole, over the part). The starter polls; stopping keeps
+ * the part. Never blocks, except sl_net_dl_stop (up to a second). */
 bool sl_net_dl_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path)
 {
     memset(d, 0, sizeof *d);
@@ -4436,7 +4445,7 @@ struct dlc_job {
     int status;
     int fd;                               /* the part, open for writing */
     long long have;                       /* bytes it had before */
-    bool started, write_err, cert_bad;
+    bool started, write_err, cert_bad, any_host;
     struct sl_net_req r;
     char url[2048], ua[96], range[48];
 };
@@ -4467,6 +4476,7 @@ static void *dlc_run(void *arg)
     j->r.method = "GET"; j->r.url = j->url; j->r.ua = j->ua; j->r.timeout_ms = 30000;
     j->r.stop = &j->stop; j->r.sink = dlc_sink; j->r.ctx = j;
     j->r.headers = j->have ? j->range : NULL;
+    j->r.any_host = j->any_host;          /* a Range is no sign-in */
     int status = sl_net_http_req(&j->r);
     j->cert_bad = j->r.cert_bad;
     if (j->cert_bad) sl_log("download: the server could not prove who it is; nothing was asked of it");
@@ -4479,6 +4489,7 @@ static void *dlc_run(void *arg)
     j->done = true;
     return NULL;
 }
+static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path, bool any_host);
 bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *ua, const char *path)
 {
     bool own = !strncasecmp(url, "https://", 8);
@@ -4488,6 +4499,19 @@ bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *u
     own = own && tls_load();
 #endif
     if (!own) return sl_net_dl_start(d, url, ua, path);
+    return dlc_start(d, url, ua, path, false);
+}
+bool sl_net_dl_start_follow(struct sl_net_dl *d, const char *url, const char *ua, const char *path)
+{
+    if (!net_follow_own(url)) return sl_net_dl_start(d, url, ua, path);
+    return dlc_start(d, url, ua, path, true);
+}
+void sl_net_dl_why(const struct sl_net_dl *d, char *out, size_t cap)
+{
+    net_why(d->report, d->status, out, cap);
+}
+static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path, bool any_host)
+{
     memset(d, 0, sizeof *d);
     d->fd = -1;
     snprintf(d->path, sizeof d->path, "%s", path);
@@ -4495,6 +4519,7 @@ bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *u
     if (!j) return false;
     if (snprintf(j->url, sizeof j->url, "%s", url) >= (int)sizeof j->url) { free(j); return false; }
     snprintf(j->ua, sizeof j->ua, "%s", ua ? ua : "GabagoolOS");
+    j->any_host = any_host;
     j->fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
     struct stat st;
     if (j->fd < 0 || fstat(j->fd, &st)) { if (j->fd >= 0) close(j->fd); free(j); return false; }
@@ -4517,6 +4542,7 @@ static int dlc_end(struct sl_net_dl *d, bool stop)
     else if (!j->done) return 0;
     pthread_join(j->th, NULL);            /* stopping: up to a second, a receive's wait */
     int status = stop ? -1 : j->status;
+    if (status <= 0 || (status != 200 && status != 206)) snprintf(d->report, sizeof d->report, "%s", j->r.why);
     free(j);
     d->job = NULL;
     d->pid = 0;
@@ -4695,8 +4721,15 @@ static int nr_connect(const char *host, const char *port, struct sl_net_req *r)
     hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(host, port, &hints, &ai) || !ai) return -1;
     int s = -1;
+    /* IPv4 first: a network may hand out IPv6 addresses but route none. Each
+     * address gets a few seconds, not all of them, while more are left to try */
+    for (int pass = 0; pass < 2 && s < 0; pass++)
     for (struct addrinfo *a = ai; a && s < 0 && !(r->stop && *r->stop); a = a->ai_next)
     {
+        if ((a->ai_family == AF_INET) != (pass == 0)) continue;
+        bool more = false;
+        for (struct addrinfo *b = a->ai_next; b && !more; b = b->ai_next) more = (b->ai_family == AF_INET) == (pass == 0);
+        int halves = more || pass == 0 ? 16 : 2 * (r->timeout_ms / 1000 + 1);   /* 8 s while others wait */
         s = socket(a->ai_family, SOCK_STREAM, 0);
         if (s < 0) continue;
         fcntl(s, F_SETFD, FD_CLOEXEC);
@@ -4704,7 +4737,7 @@ static int nr_connect(const char *host, const char *port, struct sl_net_req *r)
         int c = connect(s, a->ai_addr, a->ai_addrlen), err = 0, ready = 0;
         struct pollfd pw = { s, POLLOUT, 0 };
         socklen_t el = sizeof err;
-        for (int t = 0; c < 0 && (errno == EINPROGRESS || errno == EINTR) && t < 2 * (r->timeout_ms / 1000 + 1) && !ready && !(r->stop && *r->stop); t++)
+        for (int t = 0; c < 0 && (errno == EINPROGRESS || errno == EINTR) && t < halves && !ready && !(r->stop && *r->stop); t++)
             ready = poll(&pw, 1, 500) == 1;
         if (c < 0 && (!ready || getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) || err)) { close(s); s = -1; continue; }
         fcntl(s, F_SETFL, 0);
@@ -4721,10 +4754,8 @@ static int nr_connect(const char *host, const char *port, struct sl_net_req *r)
 #endif
     return s;
 }
-/* The answer's head: GitHub's redirects carry 5.6 KB of it (a 4 KB
- * Content-Security-Policy line among them) and a Location of 900 letters
- * to another host. 4 KB of head and 600 of Location ended every software
- * update check here before it began. */
+/* The answer's head: GitHub's redirects carry 5.6 KB (a 4 KB CSP line) and a
+ * Location of 900 letters to another host. */
 #define NR_HEAD_MAX (16 * 1024)
 static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
 {
@@ -4732,22 +4763,24 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
     r->status = 0;
     r->https_failed = false;
     r->cert_bad = false;
+    r->why[0] = '\0';
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
     if (sl_net_req_fake) return sl_net_req_fake(r);
 #endif
+#define NR_WHY(...) snprintf(r->why, sizeof r->why, __VA_ARGS__)
     char at[2048];
-    if (snprintf(at, sizeof at, "%s", r->url) >= (int)sizeof at) return -1;
+    if (snprintf(at, sizeof at, "%s", r->url) >= (int)sizeof at) { NR_WHY("the address is too long"); return -1; }
     char first_host[200] = "";
-    for (int hop = 0; hop < 8; hop++)   /* GitHub alone takes three since the account was renamed (old name, latest, the file's store): four left none to spare */
+    for (int hop = 0; hop < 8; hop++)   /* a GitHub release takes three (old repo name, latest, the file's store): four left none to spare */
     {
-        if (r->stop && *r->stop) return -1;
+        if (r->stop && *r->stop) { NR_WHY("stopped"); return -1; }
         bool secure = !strncasecmp(at, "https://", 8);
-        if (!secure && strncasecmp(at, "http://", 7)) return -1;
+        if (!secure && strncasecmp(at, "http://", 7)) { NR_WHY("not a web address"); return -1; }
         char host[200], port[8], hosthdr[210];
         snprintf(port, sizeof port, secure ? "443" : "80");
         const char *h = at + (secure ? 8 : 7), *slash = strchr(h, '/');
         size_t hl = slash ? (size_t)(slash - h) : strlen(h);
-        if (!hl || hl >= sizeof host) return -1;
+        if (!hl || hl >= sizeof host) { NR_WHY("no host in the address"); return -1; }
         memcpy(host, h, hl);
         host[hl] = '\0';
         snprintf(hosthdr, sizeof hosthdr, "%s", host);
@@ -4758,18 +4791,18 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         if (!first_host[0]) snprintf(first_host, sizeof first_host, "%s", host);
         /* a request that carries no sign-in may follow a redirect to another
          * host (a release's file is served from GitHub's storage) */
-        else if (strcasecmp(first_host, host) && r->headers && r->headers[0]) return 310;
+        else if (strcasecmp(first_host, host) && r->headers && r->headers[0] && !r->any_host) { NR_WHY("a redirect to another host"); return 310; }
         const char *path = slash ? slash : "/";
         struct nr_conn c = { -1, NULL };
 #ifdef NET_DEMO
-        if (secure) { r->https_failed = true; return -1; }
+        if (secure) { r->https_failed = true; NR_WHY("no OpenSSL here"); return -1; }
 #else
-        if (secure && !tls_load()) { r->https_failed = true; return -1; }
+        if (secure && !tls_load()) { r->https_failed = true; NR_WHY("no OpenSSL here"); return -1; }
 #endif
         uint32_t t0 = net_ms();
         c.s = nr_connect(host, port, r);
         if (r->trace) sl_log("%s: %s %s after %u ms", r->trace, host, c.s < 0 ? "not reached (name or connection)" : "connected", (unsigned)(net_ms() - t0));
-        if (c.s < 0) return -1;
+        if (c.s < 0) { NR_WHY("%.60s not reached (name or connection)", host); return -1; }
 #ifndef NET_DEMO
         if (secure)
         {
@@ -4789,7 +4822,15 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
                 setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, &t1, sizeof t1);
             }
             if (r->trace) sl_log("%s: TLS %s after %u ms", r->trace, c.ssl ? "up" : "did not start", (unsigned)(net_ms() - t0));
-            if (!c.ssl) { if (ssl) tls.ssl_free(ssl); nr_close(&c); r->https_failed = !r->cert_bad; return -1; }
+            if (!c.ssl)
+            {
+                if (r->cert_bad) NR_WHY("%.60s could not prove who it is", host);
+                else NR_WHY("TLS did not start with %.60s", host);
+                if (ssl) tls.ssl_free(ssl);
+                nr_close(&c);
+                r->https_failed = !r->cert_bad;
+                return -1;
+            }
         }
 #endif
         size_t blen = r->body ? strlen(r->body) : 0;
@@ -4803,7 +4844,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         if (n > 0 && n < (int)sizeof head) n += snprintf(head + n, sizeof head - (size_t)n, "\r\n");
         bool sent = n > 0 && n < (int)sizeof head && !nr_send(&c, head, (size_t)n) && (!blen || !nr_send(&c, r->body, blen));
         memset(head, 0, sizeof head);     /* it held the token */
-        if (!sent) { if (r->trace) sl_log("%s: the request could not be sent", r->trace); nr_close(&c); return -1; }
+        if (!sent) { if (r->trace) sl_log("%s: the request could not be sent", r->trace); NR_WHY("the request did not go to %.60s", host); nr_close(&c); return -1; }
         /* the head of the answer, then the body as it comes */
         char buf[4096];
         size_t got = 0;
@@ -4812,7 +4853,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         char *end = NULL;
         while (!end)
         {
-            if (r->stop && *r->stop) { nr_close(&c); return -1; }
+            if (r->stop && *r->stop) { NR_WHY("stopped"); nr_close(&c); return -1; }
             k = nr_recv(&c, hd + got, hd_cap - 1 - got);
             if (k == -2) { if (++quiet * 1000 >= r->timeout_ms) break; continue; }
             if (k <= 0) break;
@@ -4822,7 +4863,13 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
             end = strstr(hd, "\r\n\r\n");
             if (!end && got + 1 >= hd_cap) break;
         }
-        if (!end) { if (r->trace) sl_log("%s: no answer's head from %s after %u ms (%u bytes came)", r->trace, host, (unsigned)(net_ms() - t0), (unsigned)got); nr_close(&c); return -1; }
+        if (!end)
+        {
+            if (r->trace) sl_log("%s: no answer's head from %s after %u ms (%u bytes came)", r->trace, host, (unsigned)(net_ms() - t0), (unsigned)got);
+            NR_WHY("no answer from %.60s in %u ms (%u bytes came)", host, (unsigned)(net_ms() - t0), (unsigned)got);
+            nr_close(&c);
+            return -1;
+        }
         *end = '\0';
         size_t body_at = (size_t)(end + 4 - hd);
         status = !strncmp(hd, "HTTP/1.", 7) ? atoi(hd + 9) : 0;
@@ -4852,7 +4899,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
             char next[2048];
             if (!strncasecmp(loc, "http://", 7) || !strncasecmp(loc, "https://", 8)) snprintf(next, sizeof next, "%s", loc);
             else if (loc[0] == '/') snprintf(next, sizeof next, "%.*s%s", (int)(h - at + hl), at, loc);
-            else return status;
+            else { NR_WHY("HTTP %d from %.60s, to an address it can't follow", status, host); return status; }
             snprintf(at, sizeof at, "%s", next);
             continue;
         }
@@ -4861,7 +4908,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         quiet = 0;
         while (ok && !done)
         {
-            if (r->stop && *r->stop) { nr_close(&c); return -1; }
+            if (r->stop && *r->stop) { NR_WHY("stopped"); nr_close(&c); return -1; }
             k = nr_recv(&c, buf, sizeof buf);
             if (k == -2) { if (++quiet * 1000 >= r->timeout_ms) { ok = false; break; } continue; }
             if (k < 0) { ok = false; break; }
@@ -4871,10 +4918,13 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         }
         nr_close(&c);
         if (r->trace && !ok) sl_log("%s: the body stopped after %u ms (%s)", r->trace, (unsigned)(net_ms() - t0), b.refused ? "not taken" : quiet ? "nothing more came" : "cut off");
-        if (!ok && !b.refused) return -1;   /* cut off; a sink that had enough is not an error */
+        if (!ok && !b.refused) { NR_WHY("%.60s stopped sending after %u ms", host, (unsigned)(net_ms() - t0)); return -1; }   /* cut off; a sink that had enough is not an error */
+        if (!status) NR_WHY("%.60s did not answer in HTTP", host);
         return status ? status : -1;
     }
+    NR_WHY("more than seven redirects");
     return -1;
+#undef NR_WHY
 }
 int sl_net_http_req(struct sl_net_req *r)
 {
@@ -4935,10 +4985,8 @@ static void scr_playing_now(const struct sl_listen *l)
     if (status == 401) { sw.token_bad = true; scr_error("ListenBrainz did not accept the token", true); }
 }
 
-/* One request with the oldest listens; only what ListenBrainz accepted
- * leaves the queue. It refuses a whole request for one bad listen, so
- * after a 400 they go one at a time until the bad one is found and
- * dropped. */
+/* The oldest listens in one request. ListenBrainz refuses a whole request for
+ * one bad listen, so after a 400 they go one at a time until it is dropped. */
 static void scr_submit(void)
 {
     static struct sl_listen l[SCR_BATCH];
@@ -5232,7 +5280,7 @@ static void lfm_submit(void)
 {
     static struct sl_listen l[SL_LFM_BATCH];
     static struct sl_lfm_param p[SL_LFM_PARAMS];
-    static char num[SL_LFM_BATCH][3][16], out[4096];
+    static char num[SL_LFM_BATCH][3][16], out[32768];   /* Last.fm echoes every scrobble back: 20 can pass 16 KB */
     static int split;
     pthread_mutex_lock(&scr_files);
     int n = scr.hold ? 0 : scr_read(SCR_LFM_QUEUE, &sw.lfm_queued, l, split ? 1 : SL_LFM_BATCH);
@@ -5248,7 +5296,13 @@ static void lfm_submit(void)
     int status = lfm_call(p, k, out, sizeof out, &err);
     unsigned ms = (unsigned)(net_ms() - t0);
     int accepted = 0, ignored = 0, drop = 0;
-    if (status == 200 && !err && sl_lfm_counts(out, &accepted, &ignored))
+    bool counted = status == 200 && !err && sl_lfm_counts(out, &accepted, &ignored);
+    if (!counted && status == 200 && !err && strlen(out) >= sizeof out - 2)
+    {
+        counted = true;                  /* an answer longer than ours, its counts cut off: they went, don't send them twice */
+        accepted = n;
+    }
+    if (counted)
     {
         drop = n;
         sw.lfm_failures = 0;
@@ -5672,12 +5726,9 @@ bool sl_net_scrobble_flush(int ms)
     }
 }
 
-/* ------------------------------------------------------------ erasing */
-/* What "Erase GabagoolOS data" set aside at the start (.rockbox/sloppy-
- * erased0..9, a thumbnail a cover, so thousands of files on a big card),
- * deleted here on a thread of its own at the lowest priority, so the
- * player is in use at once. A folder left half done (the player went off)
- * is picked up at the next start. */
+/* erasing */
+/* What "Erase GabagoolOS data" set aside (.rockbox/gabagool-erased0..9, thousands
+ * of files) is deleted on a lowest-priority thread; a half-done one resumes at start. */
 #include <dirent.h>
 #include <sys/resource.h>
 static volatile int erase_files;          /* deleted so far, for the log and the tests */
@@ -5712,7 +5763,7 @@ static void *erase_run(void *arg)
     snprintf(base, sizeof base, "%s/.rockbox", net_root() ? net_root() : "");
     for (int i = 0; i < 10; i++)
     {
-        snprintf(path, sizeof path, "%s/sloppy-erased%d", base, i);
+        snprintf(path, sizeof path, "%s/gabagool-erased%d", base, i);
         erase_tree(path, sizeof path);
     }
     erase_running = false;
@@ -5727,7 +5778,7 @@ bool sl_net_erase_start(void)
     struct stat st;
     for (int i = 0; i < 10 && !any; i++)
     {
-        snprintf(path, sizeof path, "%s/.rockbox/sloppy-erased%d", net_root(), i);
+        snprintf(path, sizeof path, "%s/.rockbox/gabagool-erased%d", net_root(), i);
         any = !stat(path, &st);
     }
     if (!any) return false;

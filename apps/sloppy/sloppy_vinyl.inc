@@ -1,14 +1,6 @@
-/* Vinyl mode for Now Playing. GPLv2+. Included by sloppy.c after the lyrics.
- *
- * The cover gives way to a turntable. The record is drawn once: grooves,
- * track gaps and a sheen that stays put, like light on a real record. Only
- * the label (the cover, cut into a circle) turns, at 33 1/3 rpm, so each
- * frame repaints a 150 px square rather than the whole disc. The tone arm
- * tracks the song's progress, dropping in with a crackle on a new song.
- * Put a finger on the record and the song is under it (sloppy_scratch.h):
- * the music stops with the record, plays backwards and forwards with it,
- * at its speed, and spins up again on release. One turn is 1.8 s of music,
- * as on a real one. */
+/* Vinyl mode for Now Playing. GPLv2+. Included by sloppy.c after the lyrics. The
+ * record is drawn once and only the label turns, so each frame repaints a 150 px
+ * square, not the whole disc. Scratching is sloppy_scratch.h; a turn is 1.8 s of music. */
 #include "pcmbuf.h"
 #include "sloppy_scratch.h"
 
@@ -37,9 +29,13 @@ static const lv_point_t vnl_pivot = { W - 30, 100 };   /* below the Lyrics butto
 #define VNL_ARM_LEN 262.0f
 #define VNL_ARM_REST 86.0f
 
-static bool vnl_on(void) { return global_settings.sloppy_np_vinyl == 1; }
+/* The round button over the cover (Customization > Now Playing > Cover
+ * button): the tape (sloppy_tape.inc), this turntable, or no button. On or
+ * off it keeps, whichever it is. */
+static int np_btn_kind(void) { int k = global_settings.sloppy_np_button; return k >= 0 && k <= 3 ? k : 0; }   /* 3: the Departures board (sloppy_board.inc) */
+static bool vnl_on(void) { return global_settings.sloppy_np_vinyl == 1 && np_btn_kind() == 1; }
 
-/* ---- the needle on the song ---------------------------------------------- */
+/* the needle on the song */
 static bool vnl_needle, vnl_unpaused;
 /* Put the scratch filter between pcmbuf and the mixer while the turntable
  * shows. Its ring is 1 MB, so it only exists then. */
@@ -270,7 +266,7 @@ static void vnl_tick(lv_timer_t *t)
     else if (d > 0.4f || d < -0.4f) { vnl_arm_deg = vnl_arm_goal; vnl_place_arm(vnl_arm_deg); }
 }
 
-/* ---- scratching ---------------------------------------------------------- */
+/* scratching */
 static int32_t vnl_touch_angle(bool *on_record)
 {
     lv_point_t p = { 0, 0 };
@@ -340,12 +336,15 @@ static void vnl_touch_cb(lv_event_t *e)
     }
 }
 
-/* ---- on and off ------------------------------------------------------------ */
+/* on and off */
 static void vnl_btn_style(void)
 {
     if (!vnl_btn) return;
-    lv_obj_set_style_bg_color(vnl_btn, lv_color_hex(vnl_on() ? C_ACCENT : 0x000000), 0);
-    lv_obj_set_style_bg_opa(vnl_btn, vnl_on() ? LV_OPA_COVER : LV_OPA_30, 0);
+    bool on = global_settings.sloppy_np_vinyl == 1;
+    if (np_btn_kind() == 2) lv_obj_add_flag(vnl_btn, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(vnl_btn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_bg_color(vnl_btn, lv_color_hex(on ? C_ACCENT : 0x000000), 0);
+    lv_obj_set_style_bg_opa(vnl_btn, on ? LV_OPA_COVER : LV_OPA_30, 0);
     ng_buttons();                        /* glass over the cover, or not */
 }
 
@@ -446,11 +445,11 @@ static void vnl_apply(lv_obj_t *np_parent, bool drop)
 static void vnl_btn_cb(lv_event_t *e)
 {
     (void)e;
-    global_settings.sloppy_np_vinyl = vnl_on() ? 0 : 1;
+    global_settings.sloppy_np_vinyl = global_settings.sloppy_np_vinyl == 1 ? 0 : 1;
     settings_save();
     vnl_arm_deg = VNL_ARM_REST;           /* the needle drops in from its rest */
     vnl_apply(np, true);
-    now_playing_retheme();               /* Centred keeps the square for the turntable */
+    now_playing_retheme();               /* Centred keeps the square for the turntable; the tape comes or goes */
 }
 
 static void vnl_wake(void)
@@ -471,13 +470,55 @@ static void vnl_track_changed(void)
     if (np_open && is_playing()) sfx_play(SFX_VINYL_DROP);
 }
 
-static void vnl_build_button(lv_obj_t *parent)
+/* the button's picture: a little cassette for the tape, a record for the turntable */
+static void vnl_btn_icon(void)
 {
-    vnl_btn = box(parent);
-    lv_obj_set_size(vnl_btn, 56, 56);
-    lv_obj_set_pos(vnl_btn, 72, 10);
-    lv_obj_set_style_radius(vnl_btn, SL_R_FULL, 0);
-    lv_obj_t *disc = box(vnl_btn);           /* a little record for an icon */
+    static lv_obj_t *ic;                     /* the picture alone: the glass lens behind it is ng_buttons' */
+    if (!vnl_btn) return;
+    if (ic && lv_obj_get_parent(ic) == vnl_btn) lv_obj_delete(ic);
+    ic = box(vnl_btn);
+    lv_obj_set_size(ic, 56, 56);
+    lv_obj_center(ic);
+    if (np_btn_kind() == 0)
+    {
+        lv_obj_t *c = box(ic);
+        lv_obj_set_size(c, 34, 24);
+        lv_obj_center(c);
+        lv_obj_set_style_radius(c, 4, 0);
+        lv_obj_set_style_border_width(c, 2, 0);
+        lv_obj_set_style_border_color(c, lv_color_hex(0xe8e8ee), 0);
+        lv_obj_t *lab = box(c);              /* the label's window */
+        lv_obj_set_size(lab, 20, 8);
+        lv_obj_align(lab, LV_ALIGN_CENTER, 0, -2);
+        lv_obj_set_style_radius(lab, 4, 0);
+        lv_obj_set_style_border_width(lab, 2, 0);
+        lv_obj_set_style_border_color(lab, lv_color_hex(0xe8e8ee), 0);
+        for (int k = 0; k < 2; k++)          /* its reels */
+        {
+            lv_obj_t *r = box(lab);
+            lv_obj_set_size(r, 4, 4);
+            lv_obj_align(r, LV_ALIGN_CENTER, k ? 4 : -4, 0);
+            lv_obj_set_style_radius(r, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(r, lv_color_hex(0xe8e8ee), 0);
+            lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+        }
+        return;
+    }
+    if (np_btn_kind() == 3)                  /* two rows of little flaps */
+    {
+        for (int r = 0; r < 2; r++)
+            for (int k = 0; k < 4; k++)
+            {
+                lv_obj_t *f = box(ic);
+                lv_obj_set_size(f, 7, 10);
+                lv_obj_set_pos(f, 13 + k * 8, 16 + r * 13);
+                lv_obj_set_style_radius(f, 1, 0);
+                lv_obj_set_style_bg_color(f, lv_color_hex(r ? 0xe8e8ee : 0xf5b32a), 0);
+                lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
+            }
+        return;
+    }
+    lv_obj_t *disc = box(ic);           /* a little record for an icon */
     lv_obj_set_size(disc, 32, 32);
     lv_obj_center(disc);
     lv_obj_set_style_radius(disc, LV_RADIUS_CIRCLE, 0);
@@ -491,6 +532,14 @@ static void vnl_build_button(lv_obj_t *parent)
     lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(dot, lv_color_hex(0xf0602f), 0);
     lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+}
+static void vnl_build_button(lv_obj_t *parent)
+{
+    vnl_btn = box(parent);
+    lv_obj_set_size(vnl_btn, 56, 56);
+    lv_obj_set_pos(vnl_btn, 72, 10);
+    lv_obj_set_style_radius(vnl_btn, SL_R_FULL, 0);
+    vnl_btn_icon();
     on_click(vnl_btn, vnl_btn_cb, NULL);
     lv_obj_remove_flag(vnl_btn, LV_OBJ_FLAG_EVENT_BUBBLE);
     vnl_btn_style();

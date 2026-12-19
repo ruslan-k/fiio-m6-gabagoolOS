@@ -1,13 +1,6 @@
-/* An NES cartridge for the tests, assembled by hand: no game, nobody's
- * copyright. It shows columns of a solid blue tile and a red checker tile,
- * scrolls them one pixel a frame, plays a steady square wave on pulse 1
- * (440 Hz), marks its battery RAM with 0x42 at $6000 and puts the pad it
- * reads each frame at $6001, in the NES's own bit order (A first, so
- * Right and A held read 0x81). iNES, mapper 0 (NROM), one 16 KB program
- * bank at $C000 (and $8000), one 8 KB bank of tiles, a battery.
- *
- * nest_make() builds it; nest_* sizes and offsets are for the tests' own
- * broken copies (cut short, an unknown chip, a disk). */
+/* A hand-assembled NES cartridge for the tests (no game, nobody's copyright): blue and red
+ * columns scrolling a pixel a frame, 440 Hz on pulse 1, 0x42 at $6000 and the pad at $6001 in the
+ * NES's bit order (Right+A read 0x81). iNES mapper 0, 16 KB program at $C000, 8 KB tiles, battery. */
 #include <stdint.h>
 #include <string.h>
 #define NEST_PRG  16384

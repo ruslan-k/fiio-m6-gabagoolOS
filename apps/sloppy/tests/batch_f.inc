@@ -1,15 +1,8 @@
-/* Gate 1 batch F: personalisation and system. Now Playing's album line,
- * the clock's place, rounded corners, the screensaver, the screen turned
- * round, erasing GabagoolOS's data, the battery log, car mode and the
- * phone keypad. Included from ui_test.c after batch_e.inc, whose helpers
- * (and ui_audit.inc's) it uses.
- *
- *   f_tests()                                            in the suite
- *   SLOPPY_F_TESTS=1                                     batch F alone
- *   SLOPPY_F_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after   the screenshots
- *
- * SL_F_BASE (defined only when building the tree before batch F, for the
- * "before" shots) leaves out everything that names batch F's code. */
+/* Gate 1 batch F: personalisation and system (Now Playing's album line, the clock's place, corners,
+ * screensaver, rotation, erasing data, battery log, car mode, phone keypad). Included from
+ * ui_test.c after batch_e.inc, whose helpers it uses. f_tests() in the suite; SLOPPY_F_TESTS=1
+ * alone; SLOPPY_F_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after for shots. SL_F_BASE (the "before"
+ * tree) leaves out what names batch F's code. */
 
 static bool f_au_dirty;
 static void f_shot(const char *dir, const char *name, const char *look, const char *tag) {
@@ -25,7 +18,7 @@ static void f_np_open(void) {
 }
 
 #ifndef SL_F_BASE
-/* ---------------------------------------------------------- R2: the album line */
+/* the album line */
 static void f_np_album_tests(void) {
     int was = global_settings.sloppy_np_album;
     for (int style = 0; style < 3; style++) {
@@ -60,7 +53,7 @@ static void f_np_album_tests(void) {
     printf("PASS: Now Playing: Title, Album and Artist as an option, in Glass, Classic and Centred; the controls move down 12, nothing overlaps.\n");
 }
 
-/* ---------------------------------------------------------- P61: the clock's place */
+/* the clock's place */
 static bool f_overlap(lv_obj_t *a, lv_obj_t *b) {
     if (lv_obj_has_flag(a, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_flag(b, LV_OBJ_FLAG_HIDDEN)) return false;
     lv_area_t x = f_box(a), y = f_box(b), r;
@@ -96,7 +89,7 @@ static void f_clock_tests(void) {
     printf("PASS: status bar: the clock at the left, in the middle or at the right, the battery and the rest kept clear of it.\n");
 }
 
-/* ---------------------------------------------------------- P62: rounded corners */
+/* rounded corners */
 static void f_corner_tests(void) {
     int th0 = global_settings.sloppy_theme;
     global_settings.sloppy_theme = 1; appearance_reload((void *)2); frame(700);   /* light: the corners show black on white */
@@ -132,7 +125,7 @@ static void f_corner_tests(void) {
     printf("PASS: rounded corners: the four corners masked smooth and black over every page, nothing else touched; off again leaves the screen as it was.\n");
 }
 
-/* ---------------------------------------------------------- PS22: the battery log */
+/* the battery log */
 static int f_fake_size(const char *p) { int fd = open(p, O_RDONLY); if (fd < 0) return -1; int n = (int)lseek(fd, 0, SEEK_END); sim_close(fd); return n; }   /* close is POSIX in the tests */
 /* a day: off the charger at 100 % for 10 h down to 40, 2 h charging to 90, 1 h off to 84 */
 static void f_bl_day(long now) {
@@ -185,9 +178,9 @@ static void f_batlog_tests(void) {
         static const char was[] = "           CPU0\n  9:        100   INTC  ost\n 45:          3   GPIO  power-key\n 52:         10   GPIO  touch\n";
         static const char now[] = "           CPU0\n  9:        100   INTC  ost\n 45:          4   GPIO  power-key\n 52:         10   GPIO  touch\n 60:          1   RTC  alarm\n";
         sleep_test_woke_by(was, now);
-        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: counted up: 45: 4 GPIO power-key"));
-        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: counted up: 60: 1 RTC alarm"));
-        assert(!fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "counted up: 52:") && !fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "counted up: 9:"));
+        assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: counted up: 45: 4 GPIO power-key"));
+        assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: counted up: 60: 1 RTC alarm"));
+        assert(!fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "counted up: 52:") && !fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "counted up: 9:"));
     }
     {   /* sleep when dark: what keeps it awake, how long it sleeps, and the sleep itself */
         struct sl_sleep_why w = { .dark_ms = SL_SLEEP_AFTER_MS };
@@ -204,10 +197,6 @@ static void f_batlog_tests(void) {
         assert(sl_sleep_secs(10, 60) == 540);                        /* wakes when Auto power off is due */
         assert(sl_sleep_secs(60, 60) == SL_SLEEP_MAX_S);
         assert(sl_sleep_secs(10, 600) == 0 && sl_sleep_secs(10, 900) == 0);
-        /* what is tried while it sleeps goes in turns of an hour's sleeps */
-        assert(sl_sleep_turn(0) == 0 && sl_sleep_turn(SL_SLEEP_TURN_SLEEPS - 1) == 0);
-        assert(sl_sleep_turn(SL_SLEEP_TURN_SLEEPS) == 1 && sl_sleep_turn(2 * SL_SLEEP_TURN_SLEEPS) == 2);
-        assert(sl_sleep_turn(3 * SL_SLEEP_TURN_SLEEPS) == 3 && sl_sleep_turn(4 * SL_SLEEP_TURN_SLEEPS) == 0);
 
         bool dark_was = wallpaper_screen_dark; uint32_t at_was = sl_power_dark_ms; int off_was = global_settings.poweroff;
         int status_was = test_status, lib_was = lib_state; bool ch_was = test_charging, wifi_was = global_settings.sloppy_wifi, bt_was = sl_bt_state.enabled;
@@ -216,26 +205,26 @@ static void f_batlog_tests(void) {
         int s0 = test_sleeps, off0 = poweroffs, mode_was = sl_power.mode, sleep_was = global_settings.sloppy_deep_sleep;
         /* switched off, it never sleeps and says nothing */
         global_settings.sloppy_deep_sleep = 0; sl_sleep_next_ms = sl_ms(); sl_power_dark_ms = sl_ms() - 10 * 60000u; sl_sleep_tick();
-        assert(test_sleeps == s0 && !fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: not sleeping"));
+        assert(test_sleeps == s0 && !fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: not sleeping"));
         global_settings.sloppy_deep_sleep = 1;
         sl_sleep_next_ms = sl_ms();
         test_charging = true; sl_power_dark_ms = sl_ms() - 30000; sl_sleep_tick(); assert(test_sleeps == s0);   /* half a minute: not yet */
-        assert(!fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: not sleeping"));
+        assert(!fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: not sleeping"));
         sl_power_dark_ms += 30000 - 61000; sl_sleep_tick(); assert(test_sleeps == s0);   /* the same stretch, a minute on */
-        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: not sleeping, a cable is in"));
+        assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: not sleeping, a cable is in"));
         test_charging = false; test_sleep_for = -1; sl_sleep_tick();
         assert(test_sleeps == s0 + 1 && test_sleep_asked == 10 * 60 - 61);   /* until Auto power off */
-        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "(the clock)") && sl_sleep_slept_s == 539);
+        assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "(the clock)") && sl_sleep_slept_s == 539);
         sl_sleep_tick(); assert(test_sleeps == s0 + 1);   /* awake a while after the clock, the battery looked at */
         assert(poweroffs == off0);
         /* ten seconds on, the dark stretch with the sleep in it is ten minutes: Auto power off, done here */
         sl_sleep_next_ms = sl_ms(); sl_sleep_tick();
         assert(poweroffs == off0 + 1 && test_sleeps == s0 + 1);
-        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "sleep: auto power off, dark and silent 10 min (8 of them asleep)"));
+        assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: auto power off, dark and silent 10 min (8 of them asleep)"));
         /* a key wakes it: the screen lights, the stretch ends */
         global_settings.poweroff = 0; sl_power_dark_ms = sl_ms() - 70000; sl_sleep_next_ms = sl_ms();
         test_sleep_for = 42; sl_sleep_tick();
-        assert(test_sleeps == s0 + 2 && test_sleep_asked == SL_SLEEP_MAX_S && fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "awake after 42 s (something else woke it)"));
+        assert(test_sleeps == s0 + 2 && test_sleep_asked == SL_SLEEP_MAX_S && fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "awake after 42 s (something else woke it)"));
         assert(sl_power.mode == SL_POWER_LOCKED && sl_sleep_woke_ms);
         test_sleep_for = -1; sl_sleep_woke_ms = 0;
         sl_power_state_set(&sl_power, mode_was, sl_ms()); sl_power_apply();
@@ -248,21 +237,21 @@ static void f_batlog_tests(void) {
         const char *late = "auto power off is late: set to 10 min, dark and silent 13 min, its timer last put back 7 s ago";
         wallpaper_screen_dark = true; global_settings.poweroff = 10; test_poweroff_idle = 7 * HZ;
         sl_power_dark_ms = sl_ms() - 11 * 60000u; sl_poweroff_late();
-        assert(!fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "auto power off is late"));
+        assert(!fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "auto power off is late"));
         global_settings.poweroff = 0; sl_power_dark_ms = sl_ms() - 13 * 60000u; sl_poweroff_late();
-        assert(!fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "auto power off is late"));
+        assert(!fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "auto power off is late"));
         global_settings.poweroff = 10; sl_poweroff_late();
-        assert(fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", late));
-        int size = f_fake_size(ROCKBOX_DIR "/sloppy/sloppy.log");
+        assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", late));
+        int size = f_fake_size(ROCKBOX_DIR "/gabagool/sloppy.log");
         sl_poweroff_late();
-        assert(f_fake_size(ROCKBOX_DIR "/sloppy/sloppy.log") == size);   /* once */
+        assert(f_fake_size(ROCKBOX_DIR "/gabagool/sloppy.log") == size);   /* once */
         /* the backstop: at twice the time, off; not with a cable in, not while music comes from elsewhere */
         int off0 = poweroffs;
         sl_power_dark_ms = sl_ms() - 19 * 60000u; sl_poweroff_late(); assert(poweroffs == off0);
         sl_power_dark_ms = sl_ms() - 20 * 60000u; test_charging = true; sl_poweroff_late(); assert(poweroffs == off0);
         test_charging = false; st_active = true; sl_poweroff_late(); assert(poweroffs == off0);
         st_active = false; sl_poweroff_late();
-        assert(poweroffs == off0 + 1 && fake_has(ROCKBOX_DIR "/sloppy/sloppy.log", "auto power off: turning off anyway, dark and silent 20 min"));
+        assert(poweroffs == off0 + 1 && fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "auto power off: turning off anyway, dark and silent 20 min"));
         sl_poweroff_late(); assert(poweroffs == off0 + 1);   /* once, not every second */
         wallpaper_screen_dark = dark_was; sl_power_dark_ms = at_was; global_settings.poweroff = off_was; test_status = status_was;
     }
@@ -298,7 +287,7 @@ static void f_batlog_tests(void) {
     printf("PASS: battery log: a line a minute on the card (none in USB mode, none when off, started again past 512 KB), the last day drawn in Time and power with the drain and the time left.\n");
 }
 
-/* ---------------------------------------------------------- P68: erase GabagoolOS data */
+/* erase GabagoolOS data */
 static void f_mkdirs(const char *p) {   /* every folder down to p, on the test card */
     char d[MAX_PATH]; strlcpy(d, p, sizeof d);
     for (char *s = d + 1; *s; s++) if (*s == '/') { *s = '\0'; if (!sim_dir_exists(d)) mkdir(d); *s = '/'; }
@@ -307,14 +296,14 @@ static void f_mkdirs(const char *p) {   /* every folder down to p, on the test c
 static void f_erase_tests(void) {
     /* a card with GabagoolOS's folder, what came with the player, and the owner's files */
     const char *R = FAKE_CARD "/.rockbox";
-    f_mkdirs(FAKE_CARD "/.rockbox/sloppy/thumbs/g0001"); f_mkdirs(FAKE_CARD "/.rockbox/sloppy/fonts");
+    f_mkdirs(FAKE_CARD "/.rockbox/gabagool/thumbs/g0001"); f_mkdirs(FAKE_CARD "/.rockbox/gabagool/fonts");
     f_mkdirs(FAKE_CARD "/Playlists"); f_mkdirs(FAKE_CARD "/Music/Erase Test");
-    fake_put(FAKE_CARD "/.rockbox/sloppy/taste.txt", "loved", 5);
-    fake_put(FAKE_CARD "/.rockbox/sloppy/plays.dat", "plays", 5);
-    fake_put(FAKE_CARD "/.rockbox/sloppy/lastfm.session", "key", 3);
-    fake_put(FAKE_CARD "/.rockbox/sloppy/thumbs/g0001/1.bin", "px", 2);
-    fake_put(FAKE_CARD "/.rockbox/sloppy/fonts/cjk16.slf", "font", 4);
-    fake_put(FAKE_CARD "/.rockbox/sloppy/gabagool.wav", "ova", 3);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/taste.txt", "loved", 5);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/plays.dat", "plays", 5);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/lastfm.session", "key", 3);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/thumbs/g0001/1.bin", "px", 2);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/fonts/cjk16.slf", "font", 4);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/gabagool.wav", "ova", 3);
     fake_put(FAKE_CARD "/Playlists/Mine.m3u8", "x.flac", 6);
     fake_put(FAKE_CARD "/Music/Erase Test/01.flac", "fLaC", 4);
     fake_put(FAKE_CARD "/.rockbox/config.cfg", "theme: 1", 8);
@@ -330,33 +319,33 @@ static void f_erase_tests(void) {
     /* Keep everything: nothing marked */
     const char *was = er_root; er_root = R;
     lv_obj_send_event(lv_obj_get_parent(find_label(pg, sl_tr("Keep everything"))), LV_EVENT_CLICKED, NULL); frame(400);
-    assert(npages == 2 && !sim_file_exists(FAKE_CARD "/.rockbox/sloppy-erase"));
+    assert(npages == 2 && !sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erase"));
     lv_obj_send_event(row, LV_EVENT_CLICKED, NULL); frame(500);
     /* Erase: the mark, then (the R1 restarts here) the start sets the folder aside */
     int resets = settings_reset_calls, saves = settings_save_calls;
     lv_obj_send_event(lv_obj_get_parent(find_label(pages[npages - 1], sl_tr("Erase and restart"))), LV_EVENT_CLICKED, NULL);
     frame(800);
     assert(settings_reset_calls == resets + 1 && settings_save_calls >= saves + 1);
-    assert(!sim_file_exists(FAKE_CARD "/.rockbox/sloppy-erase"));
-    assert(sim_dir_exists(FAKE_CARD "/.rockbox/sloppy") && sim_dir_exists(FAKE_CARD "/.rockbox/sloppy-erased0"));
-    assert(!sim_file_exists(FAKE_CARD "/.rockbox/sloppy/taste.txt") && !sim_file_exists(FAKE_CARD "/.rockbox/sloppy/plays.dat"));
-    assert(!sim_file_exists(FAKE_CARD "/.rockbox/sloppy/lastfm.session") && !sim_dir_exists(FAKE_CARD "/.rockbox/sloppy/thumbs"));
-    assert(sim_file_exists(FAKE_CARD "/.rockbox/sloppy-erased0/taste.txt"));
+    assert(!sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erase"));
+    assert(sim_dir_exists(FAKE_CARD "/.rockbox/gabagool") && sim_dir_exists(FAKE_CARD "/.rockbox/gabagool-erased0"));
+    assert(!sim_file_exists(FAKE_CARD "/.rockbox/gabagool/taste.txt") && !sim_file_exists(FAKE_CARD "/.rockbox/gabagool/plays.dat"));
+    assert(!sim_file_exists(FAKE_CARD "/.rockbox/gabagool/lastfm.session") && !sim_dir_exists(FAKE_CARD "/.rockbox/gabagool/thumbs"));
+    assert(sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erased0/taste.txt"));
     /* kept: what came with the player, the owner's clip and files */
-    assert(fake_equals(FAKE_CARD "/.rockbox/sloppy/fonts/cjk16.slf", "font") && fake_equals(FAKE_CARD "/.rockbox/sloppy/gabagool.wav", "ova"));
+    assert(fake_equals(FAKE_CARD "/.rockbox/gabagool/fonts/cjk16.slf", "font") && fake_equals(FAKE_CARD "/.rockbox/gabagool/gabagool.wav", "ova"));
     assert(fake_equals(FAKE_CARD "/Playlists/Mine.m3u8", "x.flac") && fake_equals(FAKE_CARD "/Music/Erase Test/01.flac", "fLaC"));
     /* no mark: a start does nothing */
     resets = settings_reset_calls;
     assert(!er_apply() && settings_reset_calls == resets);
     /* a second erase sets aside under the next name */
-    fake_put(FAKE_CARD "/.rockbox/sloppy/taste.txt", "again", 5);
-    fake_put(FAKE_CARD "/.rockbox/sloppy-erase", "1", 1);
-    assert(er_apply() && sim_file_exists(FAKE_CARD "/.rockbox/sloppy-erased1/taste.txt") && sim_file_exists(FAKE_CARD "/.rockbox/sloppy/fonts/cjk16.slf"));
+    fake_put(FAKE_CARD "/.rockbox/gabagool/taste.txt", "again", 5);
+    fake_put(FAKE_CARD "/.rockbox/gabagool-erase", "1", 1);
+    assert(er_apply() && sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erased1/taste.txt") && sim_file_exists(FAKE_CARD "/.rockbox/gabagool/fonts/cjk16.slf"));
     er_root = was;
     while (npages > 1) { page_pop(); frame(300); }
     /* the set-aside folder is deleted on a thread, on the real card (thousands of thumbnails) */
     char base[600], p[700];
-    snprintf(base, sizeof base, "%s/.rockbox/sloppy-erased4", sl_net_card_root());
+    snprintf(base, sizeof base, "%s/.rockbox/gabagool-erased4", sl_net_card_root());
     snprintf(p, sizeof p, "mkdir -p '%s/thumbs/g1' '%s/thumbs/g2' && for i in $(seq 1 600); do : > '%s/thumbs/g1/'$i.bin; : > '%s/thumbs/g2/'$i.bin; done && : > '%s/taste.txt'",
              base, base, base, base, base);
     assert(system(p) == 0);
@@ -371,10 +360,10 @@ static void f_erase_tests(void) {
     printf("erase: 1,201 files deleted on the thread in %llu ms; worst UI frame meanwhile %u us\n",
            (unsigned long long)((sl_perf_now_us() - t0) / 1000), worst);
     assert(!sl_net_erase_start());   /* nothing left */
-    printf("PASS: erase GabagoolOS data: the page lists what goes and what stays; .rockbox/sloppy set aside at the start (font packs and the Gabagool clip kept), settings reset, music, playlists and files untouched, the rest deleted on a thread.\n");
+    printf("PASS: erase GabagoolOS data: the page lists what goes and what stays; .rockbox/gabagool set aside at the start (font packs and the Gabagool clip kept), settings reset, music, playlists and files untouched, the rest deleted on a thread.\n");
 }
 
-/* ---------------------------------------------------------- P64/R3: the screensaver */
+/* the screensaver */
 /* music playing with a cover, Now Playing put away, the screen as it would be at its sleep time */
 static void f_sv_ready(int style, bool art) {
     if (!np_img_buf) np_img_buf = calloc(W * W, 2);   /* as the player has from its start */
@@ -473,7 +462,7 @@ static void f_saver_tests(void) {
     printf("PASS: screensaver: floating cover, square cover or clock where the screen would sleep with music on, never dark while it plays, always moving and on the screen, a touch or key back to the lock screen, dark 15 s after the music stops.\n");
 }
 
-/* ---------------------------------------------------------- PS18: car mode */
+/* car mode */
 static void f_tap(lv_obj_t *o) { lv_obj_send_event(o, LV_EVENT_CLICKED, NULL); frame(100); }
 static void f_car_tests(void) {
     int was = global_settings.sloppy_car; bool run0 = sl_power_running, ch0 = test_charging;
@@ -546,7 +535,7 @@ static void f_car_tests(void) {
     printf("PASS: car mode: power in, big controls and the music 3 s later; lit on the car's power; power out, paused and off after 30 s unless Stay on or the power returns; each part can be turned off.\n");
 }
 
-/* ---------------------------------------------------------- P65: upside down */
+/* upside down */
 static void f_flip_tests(void) {
     int was = global_settings.sloppy_flip;
     while (npages > 1) { page_pop(); frame(300); }
@@ -577,7 +566,7 @@ static void f_flip_tests(void) {
     printf("PASS: upside down: touches turned back to the picture's points, the volume keys swapped (the upper one louder), the rest of the keys as they were.\n");
 }
 
-/* ---------------------------------------------------------- P58: the phone keypad */
+/* the phone keypad */
 static int f_t9_key(struct kb *kb, int act, uint32_t cp) {
     for (int i = 0; i < kb->nk; i++) if (kb->k[i].act == act && (!cp || kb->k[i].cp == cp)) return i;
     return -1;
@@ -649,7 +638,7 @@ static void f_t9_tests(void) {
     global_settings.sloppy_kb_t9 = t0; global_settings.sloppy_kb_first = f0; global_settings.sloppy_kb_second = s0; global_settings.sloppy_language = l0;
     printf("PASS: phone keypad: twelve keys; predictive words from the dictionary (hello, good or home from the bar), Delete a key at a time, a capital, punctuation on 1; multi-tap round a key's letters; held, its digit; never predictive in a password.\n");
 }
-/* ---------------------------------------------------------- album shuffle */
+/* album shuffle */
 /* A library of albums of 'per' songs, each album's songs written backwards
  * (and every fourth album's second disc first), so any order a check sees
  * came from the layout, not from the list it was given. */
@@ -803,7 +792,7 @@ static void f_album_shuffle_tests(void) {
         int order[2][25], na[2];
         for (int r = 0; r < 2; r++) {   /* long: the first 100 now, the rest from a timer */
             assert(play_list(fas_idx, 300, 0, true) && lf.ord);
-            for (int i = 0; i < 400 && lf.ord; i++) frame(50);
+            heard.at = 0; for (int i = 0; i < 400 && lf.ord; i++) frame(50);
             assert(queued == 300 && started == 0 && fas_runs());
             assert(sl_lib.tracks[queue_tracks[0]].num == 1 && sl_lib.tracks[queue_tracks[0]].disc == 1);
             na[r] = fas_albums(order[r], 25); assert(na[r] == 25);
@@ -819,12 +808,12 @@ static void f_album_shuffle_tests(void) {
         assert(play_list(fas_idx, 300, 0, true) && lf.ord);
         int runs = 0; for (int i = 1; i < lf.n; i++) runs += sl_lib.tracks[lf.ord[i]].album == sl_lib.tracks[lf.ord[i - 1]].album;
         assert(runs < 100);
-        for (int i = 0; i < 400 && lf.ord; i++) frame(50);
+        heard.at = 0; for (int i = 0; i < 400 && lf.ord; i++) frame(50);
         /* songs to albums while a long list is still going in: laid out once it is all in */
         assert(play_list(fas_idx, 300, 0, true) && lf.ord);
         reorders = playlist_reorders;
         lv_obj_send_event(np_shuffle, LV_EVENT_CLICKED, NULL); assert(sl_shuffle_state() == 2 && playlist_reorders == reorders && as_timer);
-        for (int i = 0; i < 400 && (lf.ord || as_timer); i++) frame(50);
+        heard.at = 0; for (int i = 0; i < 400 && (lf.ord || as_timer); i++) frame(50);
         assert(playlist_reorders == reorders + 1 && queued == 300 && fas_runs());
         printf("PASS: album shuffle: Shuffle on a long list (300) and a short one (120) lays them out by album, a track 1 first, a new order each time; one album stays a song shuffle; songs still shuffles songs; switched while a list goes in, it waits for the rest.\n");
         fas_done();
@@ -870,7 +859,7 @@ static void f_album_shuffle_tests(void) {
         struct timespec a, b;
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a); assert(play_list(fas_idx, n, 0, true)); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
         double songs_ms = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / 1e6;
-        for (int i = 0; i < 400 && lf.ord; i++) frame(50);
+        heard.at = 0; for (int i = 0; i < 400 && lf.ord; i++) frame(50);
         assert(queued == n);
         long reads = track_info_reads;
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a); sl_cycle_shuffle(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
@@ -879,7 +868,7 @@ static void f_album_shuffle_tests(void) {
         pf_begin("albums: the frames after"); for (int i = 0; i < 60; i++) pf_frame(16); pf_end();
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a); assert(play_list(fas_idx, n, 0, true)); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
         double albums_ms = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / 1e6;
-        for (int i = 0; i < 400 && lf.ord; i++) frame(50);
+        heard.at = 0; for (int i = 0; i < 400 && lf.ord; i++) frame(50);
         assert(queued == n && fas_runs());
         printf("perf play: albums laid out R1 est %.1f ms for %d songs (%ld path reads, card time not counted); starting %d songs as albums R1 est %.1f ms, shuffled as songs %.1f ms\n",
                lay_ms * PF_K, n, track_info_reads - reads, n, albums_ms * PF_K, songs_ms * PF_K);
@@ -894,9 +883,8 @@ static void f_album_shuffle_tests(void) {
 }
 #endif
 
-/* HiBy's own firmware keeps playlists in /playlist_data, as "a:\\" paths:
- * they're listed beside ours by name alone, sorted in, and open whole
- * (Reddit, 3 Dec: m3u playlists missing). */
+/* HiBy's own firmware keeps playlists in /playlist_data, as "a:\\" paths: they're listed beside
+ * ours by name alone, sorted in, and open whole. */
 #ifndef SL_F_BASE
 static void f_hiby_playlists_tests(void) {
     const char *line = "a:\\Music\\x.flac\n";
@@ -908,11 +896,59 @@ static void f_hiby_playlists_tests(void) {
     char full[MAX_PATH]; assert(pls_full(full, sizeof full, l[at]) && !strcmp(full, "/playlist_data/Zz HiBy mix.m3u"));
     for (int i = 0; i < n; i++) free(l[i]);
     free(l);
+    {   /* its songs found from the drive-letter paths */
+        int t = sl_lib.n_tracks > 0 ? 0 : -1; assert(t >= 0);
+        char tp[MAX_PATH], pl[MAX_PATH + 8]; sl_track_path(t, tp, sizeof tp); assert(tp[0] == '/');
+        snprintf(pl, sizeof pl, "A:%s\n", tp); for (char *c = pl; *c; c++) if (*c == '/') *c = '\\';
+        fake_put("/playlist_data/Zz drive.m3u", pl, strlen(pl));
+        int *tr, miss, got = pls_read("/playlist_data/Zz drive.m3u", &tr, &miss);
+        assert(got == 1 && !miss && tr[0] == t); free(tr);
+        assert(!remove("/playlist_data/Zz drive.m3u"));
+    }
     sl_saved_playlists_page(0); frame(300);
     assert(find_label(top_body(), "Zz HiBy mix"));
     assert(!find_label(top_body(), "No saved playlists found. Rockbox playlists in the Playlists folder will appear here."));
     page_pop(); frame(200);
     assert(!remove("/playlist_data/Zz HiBy mix.m3u"));
+}
+/* Edit songs: a song moved and one taken out, the file kept as written: its mark, head, CRLF ends,
+ * #EXTINF lines and a song the library doesn't know */
+static bool f_pe_is(const char *p, const char *want) {
+    static char got[4 * MAX_PATH];
+    int fd = open(p, O_RDONLY); if (fd < 0) return false;
+    int n = (int)read(fd, got, sizeof got); close(fd);
+    return n == (int)strlen(want) && !memcmp(got, want, n);
+}
+static void f_playlist_edit_tests(void) {
+    const char *pl = "/playlist_data/Zz edit.m3u8";
+    char t0[MAX_PATH], t1[MAX_PATH], body[3 * MAX_PATH + 200], want[sizeof body];
+    assert(sl_lib.n_tracks > 1);
+    sl_track_path(0, t0, sizeof t0); sl_track_path(1, t1, sizeof t1);
+    snprintf(body, sizeof body, "\xef\xbb\xbf#EXTM3U\r\n#EXTINF:1,One\r\n%s\r\n#EXTINF:2,Gone\r\nMusic/not here.flac\r\n%s\r\n", t0, t1);
+    fake_put(pl, body, strlen(body));
+    pls_page(pl); frame(300);
+    lv_obj_t *ed = find_label(top_body(), "Edit songs");
+    while (ed && !lv_obj_has_flag(ed, LV_OBJ_FLAG_CLICKABLE)) ed = lv_obj_get_parent(ed);
+    assert(ed); int depth = npages;
+    lv_obj_send_event(ed, LV_EVENT_CLICKED, NULL); frame(300);
+    assert(npages == depth + 1 && pe.n == 3 && pe.d.n == 3 && pe.crlf);
+    assert(pe.track[0] == 0 && pe.track[1] < 0 && pe.track[2] == 1);
+    assert(find_label(top_body(), "not here.flac") && find_label(top_body(), "Not in your library"));
+    pe.d.moved(&pe.d, 2, 0); pe_fill(); frame(100);   /* the last song to the top */
+    snprintf(want, sizeof want, "\xef\xbb\xbf#EXTM3U\r\n%s\r\n#EXTINF:1,One\r\n%s\r\n#EXTINF:2,Gone\r\nMusic/not here.flac\r\n", t1, t0);
+    assert(f_pe_is(pl, want));
+    lv_obj_t *x = NULL;                  /* the cross on the second row: the first song out */
+    for (unsigned i = 0; !x && i < lv_obj_get_child_count(pe.d.rows[1]); i++) {
+        lv_obj_t *c = lv_obj_get_child(pe.d.rows[1], i); if (lv_obj_get_width(c) == 48) x = c; }
+    assert(x); lv_obj_send_event(x, LV_EVENT_CLICKED, NULL); frame(100);
+    snprintf(want, sizeof want, "\xef\xbb\xbf#EXTM3U\r\n%s\r\n#EXTINF:2,Gone\r\nMusic/not here.flac\r\n", t1);
+    assert(f_pe_is(pl, want) && pe.n == 2 && pe.d.n == 2);
+    page_pop(); frame(500);              /* back: the playlist's page read again */
+    assert(npages == depth && pages[npages - 1] == pls_page_obj && pls_n == 1 && pls_missing == 1 && pls_tracks[0] == 1);
+    assert(!pe.text && !fake_any("Zz edit.m3u8.new"));
+    page_pop(); frame(300);
+    assert(!remove(pl));
+    printf("PASS: playlist editing: a song moved and one taken out, saved at once, the file's mark, CRLF, #EXTINF lines and an unknown song kept.\n");
 }
 #endif
 
@@ -923,6 +959,7 @@ static void f_tests(void) {
     f_corner_tests();
     f_batlog_tests();
     f_hiby_playlists_tests();
+    f_playlist_edit_tests();
     f_erase_tests();
     f_saver_tests();
     f_car_tests();
@@ -932,7 +969,7 @@ static void f_tests(void) {
 #endif
 }
 
-/* ---------------------------------------------------------- the audit's screens */
+/* the audit's screens */
 static void f_au_np_album(void) {
 #ifndef SL_F_BASE
     f_au_dirty = true; global_settings.sloppy_np_album = 1; now_playing_retheme();
@@ -1002,11 +1039,9 @@ static void f_au_reset(void) {
 }
 
 #ifndef SL_F_BASE
-/* Album shuffle's mark, three options for the screenshots: A (built) a
- * small sleeve on the glyph, where repeat one wears its "1"; B a record
- * there instead; C no badge but the arrows coming out of a sleeve, drawn
- * here over the glyph. Only A is in the player; B and C are made here for
- * the shots. */
+/* Album shuffle's mark, three options for the screenshots: A (built) a small sleeve on the glyph
+ * where repeat one wears its "1"; B a record there; C the arrows coming out of a sleeve. Only A is
+ * in the player; B and C are drawn here. */
 static void f_as_glyph_c(lv_event_t *e) {
     lv_obj_t *o = lv_event_get_current_target(e); lv_area_t a; lv_obj_get_coords(o, &a);
     struct ic_pen pen = { lv_event_get_layer(e), a.x1, a.y1, (float)lv_area_get_width(&a) / 48.0f,
@@ -1040,7 +1075,7 @@ static void f_as_look(int opt) {
 }
 #endif
 
-/* ---------------------------------------------------------- the screenshots */
+/* the screenshots */
 static void f_shots(const char *dir, const char *tag) {
     char p[600]; snprintf(p, sizeof p, "mkdir -p '%s'", dir); system(p);
     const char *only = getenv("SLOPPY_AUDIT_ONLY");
@@ -1062,7 +1097,7 @@ static void f_shots(const char *dir, const char *tag) {
                 np_hide(0); frame(400);
             }
             global_settings.sloppy_np_style = 0; now_playing_retheme();
-            /* R4/R13: the status bar over the cover, blended (a shade under it), checked as it was */
+            /* the status bar over the cover, blended (a shade under it), checked as it was */
             { bool ra = test_real_art; test_real_art = true; if (!np_img_buf) np_img_buf = calloc(W * W, 2);
               global_settings.sloppy_np_status = 1; np_img_album = -1; np_last_path[0] = '\0'; now_playing_retheme();
               f_np_open(); au_settle(); f_shot(dir, "np-statusbar-over-cover", lk, tag);

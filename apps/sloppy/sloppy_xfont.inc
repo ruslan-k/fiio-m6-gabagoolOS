@@ -1,27 +1,11 @@
-/* Letters for other scripts: Cyrillic, Chinese, Japanese, Korean and Thai,
- * and emoji (Noto Color Emoji's pictures, Noto Emoji's outlines where a
- * picture is missing, in the text's colour). GPLv2+.
- * Included by sloppy.c before anything is drawn.
- *
- * The compiled fonts carry Latin, Hebrew and Arabic. Every one of them
- * ends its fallback chain at one of the fonts below (ss_arabic_<size>
- * falls back to sl_xf_<size>), which hold no letters of their own: they
- * read a pack of them from the card (.rockbox/sloppy/fonts/<pack>.slf, made by
- * sloppy-dev/slfpack.swift) the first time a word needs one, and keep it.
- * A player that never shows a Russian, Chinese, Korean or Thai word never
- * spends the memory: 0.56, 0.81 and 1.14 MB for Chinese and kana at 16, 20
- * and 24 px (4,277 characters), 0.23 to 0.46 MB more at a size when a word in
- * traditional characters or Japanese kanji turns up; 0.28, 0.41 and 0.54 MB
- * for Korean (KS X 1001's 2,350 syllables and the jamo), 1.0 to 2.0 MB more
- * only for a syllable outside them; 6 to 17 KB a size for Cyrillic, 7 to 17 KB
- * for Thai. Each proxy then falls back to our symbols (sl_sym_<px>, which pass anything they do not draw to Montserrat), as the
- * Arabic fonts did.
- *
- * Letters drawn one at a time still come out as a shaper would put them:
- * a Thai mark is the pack's glyph for where it stands (Core Text's own
- * substitutions and positions, made by sloppy-dev/kb/gen-thai.py), and the
- * jamo and kana a Mac writes apart in file names (한 as three jamo, ガ as
- * カ and a sound mark) are drawn as the one letter they make. */
+/* Letters for other scripts (Cyrillic, Chinese, Japanese, Korean, Thai) and emoji (Noto Color
+ * Emoji's pictures, Noto Emoji's outlines). GPLv2+. Included by sloppy.c before anything is drawn.
+ * Every compiled font's fallback chain ends at sl_xf_<size>, which reads a pack from the card
+ * (.rockbox/gabagool/fonts/<pack>.slf, sloppy-dev/slfpack.swift) the first time a word needs it, then
+ * falls back to sl_sym_<px>. Unused scripts cost nothing; Chinese and kana take 0.56 to 1.14 MB (16
+ * to 24 px), Korean 0.28 to 0.54 MB, Cyrillic and Thai under 20 KB a size. Thai marks use Core
+ * Text's shapes from the pack (sloppy-dev/kb/gen-thai.py); jamo and kana a Mac writes apart in file
+ * names are drawn as one letter. */
 #define XF_SIZES 7
 static const uint8_t xf_px[XF_SIZES] = { 16, 18, 21, 23, 26, 28, 30 };   /* the Arabic fonts' sizes */
 struct xf_pack {
@@ -50,7 +34,7 @@ static bool xf_load(struct xf_pack *p)
     if (p->tried) return false;
     p->tried = true;
     char path[MAX_PATH];
-    snprintf(path, sizeof path, ROCKBOX_DIR "/sloppy/fonts/%s.slf", p->name);
+    snprintf(path, sizeof path, ROCKBOX_DIR "/gabagool/fonts/%s.slf", p->name);
     uint32_t t0 = sl_ms();
     int fd = open(path, O_RDONLY);
     if (fd < 0) { sl_log("font: %s missing", path); return false; }
@@ -182,12 +166,9 @@ static uint32_t xf_kana_join(uint32_t c, uint32_t m)
     if (c >= 0x30ef && c <= 0x30f2) return c + 8;                    /* wa wi we wo: va vi ve vo */
     return 0;
 }
-/* Colour emoji: Noto Color Emoji's pictures (emoc<px>.slf, made by
- * sloppy-dev/emojipack.swift), read from the card one at a time as a word
- * needs them and kept in a few slots, the least used given up first. Only
- * the slots are ever in memory (55 KB, taken the first time and only above
- * the memory floor), never a pack. A picture the pack lacks, or no room,
- * and the outlines above draw it in the text's colour. */
+/* Colour emoji: Noto Color Emoji pictures (emoc<px>.slf, sloppy-dev/emojipack.swift), read one at a
+ * time into a few slots (55 KB, only above the memory floor), the least used given up first; never
+ * a whole pack. Missing, or no room: the outlines draw it in the text's colour. */
 #define XE_KEY 8                        /* code points in a sequence, without U+200D and U+FE0F */
 #define XE_ENT 36                       /* a pack's index entry */
 #define XE_SLOTS 32
@@ -240,7 +221,7 @@ static struct xe_slot *xe_get(int cls, const uint32_t *key, int n)
     struct xe_pack *p = &xe_packs[cls];
     if (p->retry && (int32_t)(sl_ms() - p->retry) < 0) return NULL;   /* the card was away: not before then */
     char path[MAX_PATH];
-    snprintf(path, sizeof path, ROCKBOX_DIR "/sloppy/fonts/%s.slf", p->name);
+    snprintf(path, sizeof path, ROCKBOX_DIR "/gabagool/fonts/%s.slf", p->name);
     int fd = open(path, O_RDONLY);
     if (fd < 0) { p->retry = sl_ms() + 5000; return NULL; }
     p->retry = 0;
@@ -300,10 +281,9 @@ static void xe_free(void)
     free(xe_slots);
     xe_slots = NULL;
 }
-/* Sequences: 👍🏽, 🧛‍♂️, 🇺🇸, ❤️‍🔥 are one picture. Their parts take no
- * room and the last draws the picture, or its first emoji when the pack has
- * none for the whole: never a loose ♂, skin tone or flag letter. A right to
- * left line keeps a sequence in its order (lv_bidi.c's rtl_reverse). */
+/* Sequences (👍🏽, 🧛‍♂️, 🇺🇸, ❤️‍🔥) are one picture: their parts take no room and the last draws it,
+ * or its first emoji when the pack lacks the whole; never a loose ♂, skin tone or flag letter. RTL
+ * keeps a sequence in order (lv_bidi.c's rtl_reverse). */
 static bool xe_tone(uint32_t c) { return c >= 0x1f3fb && c <= 0x1f3ff; }
 static bool xe_ri(uint32_t c) { return c >= 0x1f1e6 && c <= 0x1f1ff; }
 static bool xe_symbol(uint32_t c)        /* the emoji among the symbols */

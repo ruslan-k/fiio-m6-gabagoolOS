@@ -8,6 +8,7 @@ enum { FLASH_RUN_OFF, FLASH_RUN_FLASH, FLASH_RUN_NO_COPY, FLASH_RUN_GAVE_UP, FLA
 void flash_run_boot(const char *src, const char *dir);
 void flash_run_ok(const char *src, const char *dir);
 int flash_run_copy(const char *src, const char *dir);
+int flash_run_prepare(const char *prog, const char *dir);   /* an update's new player, before its restart */
 int flash_run_state(void);
 const char *flash_run_says(void);
 #endif

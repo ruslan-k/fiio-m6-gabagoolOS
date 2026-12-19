@@ -1,19 +1,6 @@
-/* Developer overlay: frame rate and system numbers in a black strip under
- * the status bar, for checking the interface holds 60 fps. Its switch is in
- * Settings, shown after tapping the version line at the bottom.
- * Included from sloppy.c after the status bar.
- *
- * Row 1, the frames of the last second:
- *   FPS   frames drawn ("idle" when nothing moved)
- *   avg   mean time to draw and flush one frame
- *   max   the slowest of them
- *   drop  a frame came over 25 ms after the one before, while moving
- *   slow  a frame took over 16.7 ms to draw (a 60 fps budget)
- * Row 2, the system:
- *   UI    share of the second spent in lv_timer_handler
- *   CPU   whole-system load from /proc/stat
- *   free  memory the whole system has left (amber when it runs short)
- *   temp  the SoC's thermal zone, and the CPU clock */
+/* Developer overlay under the status bar: frame rate and system numbers, for checking 60 fps.
+ * drop: a frame over 25 ms after the last while moving; slow: over 16.7 ms to draw; UI: share
+ * of the second in lv_timer_handler; free amber when memory runs short. Included from sloppy.c. */
 
 #define HUD_H 40
 #define HUD_CELLS 10

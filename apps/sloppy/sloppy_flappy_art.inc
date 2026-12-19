@@ -1,16 +1,6 @@
-/* Flappy Bird's art. GPLv2+.
- *
- * Every picture in the game is drawn here, in code: small maps of art
- * pixels typed out by hand (the bird, the hand, the digits, the buttons)
- * and a few shapes built from circles and runs (the clouds, the town, the
- * bushes, the medals). Nothing is taken or traced from the original game.
- *
- * One art pixel is FB_S x FB_S screen pixels, drawn nearest-neighbour, so
- * every edge is a crisp step on the R1. The world is FB_LW x FB_LH art
- * pixels: 480 x 800 divided by three (the last row is cut off at 800).
- *
- * Plain C over RGB565 buffers, with no LVGL, so the drawing can be run
- * and looked at on its own. */
+/* Flappy Bird's art, all drawn in code; nothing taken or traced from the original.
+ * GPLv2+. One art pixel is FB_S x FB_S screen pixels, nearest-neighbour: the world
+ * is 480 x 800 over three (the last row cut at 800). Plain C, no LVGL. */
 
 #define FB_S      3
 #define FB_SW     480                      /* the screen, in screen pixels */
@@ -40,7 +30,7 @@ static inline bool fb_rect_and(struct fb_rect *o, const struct fb_rect *a, const
     return o->x0 < o->x1 && o->y0 < o->y1;
 }
 
-/* ------------------------------------------------------------ palettes */
+/* palettes */
 static const uint32_t fb_ink = 0x4a3640;   /* every outline: a warm near-black */
 
 struct fb_sky {
@@ -73,7 +63,7 @@ static const uint32_t fb_body_cols[FB_BODY_W] = {
     0x5c9e2a, 0x4b8521, 0x4b8521, 0x4a3640,
 };
 
-/* ---------------------------------------------------------------- bird */
+/* bird */
 /* The bird, wing left out: K edge, L lit crown, Y body, B belly, W eye,
  * R upper beak, r lower beak. 17 x 12. */
 static const char *const fb_bird_body[FB_BIRD_H] = {
@@ -126,7 +116,7 @@ static void fb_bird_build(void)
                 }
 }
 
-/* ------------------------------------------------------- small sprites */
+/* small sprites */
 /* a sprite: rows of characters and the colour of each character */
 struct fb_sprite { int w, h; const char *const *rows; const char *keys; const uint32_t *cols; uint16_t *px; };   /* px: built once */
 
@@ -218,7 +208,7 @@ static const uint32_t fb_pause_cols[] = { 0x4a3640, 0xffffff, 0xf7f3e2, 0xf08a32
 static uint16_t fb_pause_px[14 * 14];
 static const struct fb_sprite fb_pause = { 14, 14, fb_pause_rows, "KWFOD", fb_pause_cols, fb_pause_px };
 
-/* ------------------------------------------------------------- digits */
+/* digits */
 /* the score's digits, 8 (the 1: 5) art pixels wide and 14 high, white in
  * a dark edge; drawn a stroke three pixels thick */
 static const char *const fb_big[10][14] = {
@@ -256,7 +246,7 @@ static int fb_number_w(bool big, int n)
     return w + 1;
 }
 
-/* ------------------------------------------------------------- medals */
+/* medals */
 struct fb_metal { uint32_t face, rim, light, dark; };
 static const struct fb_metal fb_metals[4] = {
     { 0xd68d40, 0xa3622a, 0xf2bb7c, 0x7c4618 },   /* bronze, 10 */
@@ -315,7 +305,7 @@ static const char *const fb_glint[5][5] = {
     { ".....", ".....", "..W..", ".....", "....." },
 };
 
-/* ---------------------------------------------------------- the panel */
+/* the panel */
 #define FB_PANEL_W 116
 #define FB_PANEL_H 58
 static uint32_t fb_panel_at(int x, int y)
@@ -335,7 +325,7 @@ static uint32_t fb_panel_at(int x, int y)
 }
 static uint16_t fb_panel_px[FB_PANEL_W * FB_PANEL_H];
 
-/* ---------------------------------------------------------- drawing */
+/* drawing */
 /* one art pixel as a FB_S block (or a block of s), cut to the clip */
 static inline void fb_block(uint16_t *fb, const struct fb_rect *clip, int sx, int sy, int s, uint16_t c)
 {
@@ -402,10 +392,8 @@ static void fb_sprites_build(void)
             fb_panel_px[y * FB_PANEL_W + x] = c == 0xff000000u ? 0 : fb_px565(c);
         }
 }
-/* a number in the score's digits (big) or the panel's; x is where it
- * starts. White in a dark edge, a shadow step under the big ones. Each
- * number is laid out once, in art pixels, and kept: a few are on the
- * screen at a time, and they change far less often than they are drawn. */
+/* a number in the score's digits (big) or the panel's, from x. Each is laid
+ * out once and kept: they change far less often than they are drawn. */
 #define FB_NUM_W 64
 #define FB_NUM_H 18
 struct fb_num { int8_t big; int n, w, h; uint16_t px[FB_NUM_W * FB_NUM_H]; };
@@ -459,7 +447,7 @@ static void fb_number_draw(uint16_t *fb, const struct fb_rect *clip, bool big, i
     for (int y = 0; y < m->h; y++) fb_map_draw(fb, clip, m->px + y * FB_NUM_W, m->w, 1, sx, sy + y * FB_S, FB_S, opa);
 }
 
-/* ----------------------------------------------------- the background */
+/* the background */
 static uint32_t fb_hash(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
 /* the sky, the clouds, the town and the bushes, and the still part of the
  * ground, in art pixels (FB_LW x FB_LH colours) */
@@ -600,15 +588,10 @@ static void fb_pipe_draw(uint16_t *fb, const struct fb_rect *clip, int sx, int g
     }
 }
 
-/* ------------------------------------------------- the bird, turned */
-/* The bird turned by ang (radians, clockwise: nose down) about its middle
- * (cx, cy, screen pixels), into a small image. Level, every screen pixel
- * lies in one art pixel and takes it as it is: crisp. Turned, each screen
- * pixel takes four samples, nearest-neighbour, and keeps their mean and
- * how many hit the bird, so the outline turns as a clean line instead of
- * breaking into steps. The sampling steps along each row in fixed point.
- * The same image answers the collisions: a pixel at least half covered is
- * the bird, so what hits is what is drawn. */
+/* the bird, turned */
+/* The bird turned by ang (radians, clockwise) about (cx, cy) into a small image.
+ * Turned, each pixel averages four samples so the outline stays a clean line. It
+ * answers collisions too: a pixel at least half covered is the bird. */
 #define FB_BC 72                           /* the image's side, screen pixels */
 struct fb_bird_img { struct fb_rect r; uint16_t c[FB_BC * FB_BC]; uint8_t n[FB_BC * FB_BC]; };
 static struct fb_rect fb_bird_bounds(float cx, float cy, float ang)

@@ -44,7 +44,7 @@ struct lv_draw_sw_unit_t {
 };
 
 #if LV_DRAW_SW_SHADOW_CACHE_SIZE
-/*SloppyOS: a few corners, not one: the mini player's and a cover's shadow
+/*GabagoolOS: a few corners, not one: the mini player's and a cover's shadow
  *alternate on every frame of a scroll. Keyed on the box's size too, which
  *the blur reads, so a hit is the same bytes the blur would make.*/
 #define LV_DRAW_SW_SHADOW_CACHE_N 4

@@ -1,21 +1,11 @@
-/* GabagoolOS software updates, option A: no hosting. An update file
- * (*.gbupdate) is dropped at the card's top or sent from the phone remote;
- * it is checked (an Ed25519 signature over its manifest, the version, then
- * the SHA-256 of the zip and of every file), staged under
- * /.rockbox/update/stage, and swapped in by a journal that a power cut at
- * any step leaves rolled forward on the next start. The files it replaces
- * wait in /.rockbox/update/prev for Previous version, and a plain shell
- * script at the card's top puts them back from the boot menu (Tools > Run
- * script) if the new build never starts. Only .rockbox program files the
- * signed manifest names are written: never config.cfg, sloppy/, the
- * database, thumbnails or playlists.
- *
- * The file:  "GBUPDATE" 01 00 00 00, u32 LE manifest length, u32 LE
- *            signature length (64), the manifest (JSON), the signature,
- *            then the zip to the end. See sloppy-dev/ota/make-update.py.
- * Plain POSIX, like sloppy_net.c: the checks run on their own thread; the
- * interface reads sl_ota_status() and never waits, except for the swap
- * itself (renames only) on the way to a restart. GPLv2+. */
+/* Software updates without hosting: a *.gbupdate at the card's top or from the phone remote is
+ * checked (Ed25519 over the manifest, the version, SHA-256 of the zip and every file), staged in
+ * /.rockbox/update/stage and swapped in by a journal a power cut leaves rolled forward on the next
+ * start. Replaced files wait in /.rockbox/update/prev; a shell script at the card's top restores
+ * them from the boot menu if the new build never starts. Only .rockbox program files the manifest
+ * names are written. File: "GBUPDATE" 01 00 00 00, u32 LE manifest length, u32 LE signature length
+ * (64), manifest (JSON), signature, then the zip (sloppy-dev/ota/make-update.py). Checks run on
+ * their own thread; the UI waits only for the swap (renames). GPLv2+. */
 #ifndef SLOPPY_OTA_H
 #define SLOPPY_OTA_H
 #include <stdbool.h>
@@ -24,7 +14,7 @@
 
 /* This build's version: what an update must be newer than. Raise it with
  * every release (make-update.py's --version is the next one). */
-#define SL_VERSION "1.5"
+#define SL_VERSION "1.6.3"
 
 #define SL_OTA_EXT ".gbupdate"
 #define SL_OTA_DIR "/.rockbox/update"          /* under the card's root */
@@ -55,11 +45,18 @@ enum {
     SL_OTA_E_STOPPED,    /* cancelled */
 };
 enum { SL_OTA_PH_ZIP = 1, SL_OTA_PH_COMPARE, SL_OTA_PH_UNPACK };
-/* Online: the newest release's small text at a fixed address (the public
- * repository's latest release), then its update file, fetched into the
- * same place the phone remote's goes and checked the same way: the
- * signature, the version, every hash. The text only says what to fetch;
- * nothing in it is trusted. */
+/* The boot menu: an update may carry .rockbox/bootmenu/r1.upt and bootmenu.txt ("menu <SHA-256 of
+ * its /usr/bin/bootloader.rb>", "size <r1.upt's bytes>"). When another menu runs, it goes in as
+ * HiBy's Firmware update does: r1.upt at the card's top, bootmode.sh Recovery, a restart (~40 s). */
+#define SL_OTA_BM_DIR "/.rockbox/bootmenu"      /* under the card's root */
+enum {
+    SL_OTA_BM_NONE,      /* none carried, or the one running is it */
+    SL_OTA_BM_DUE,       /* carried and not running: offer it */
+    SL_OTA_BM_FAILED,    /* put in for this start, and the old one still runs */
+};
+/* Online: the latest release's small text at a fixed address, then its update file, fetched where
+ * the phone remote's goes and checked the same way. The text only says what to fetch; nothing in it
+ * is trusted. */
 #define SL_OTA_FEED_BASE "https://github.com/SmallGaps/gabagoolOS/releases/latest/download/"
 #define SL_OTA_FEED_NAME "gabagoolOS-update.txt"
 enum {
@@ -81,7 +78,7 @@ struct sl_ota_status {
     uint64_t size;               /* the update file */
     uint64_t need;               /* E_SPACE: how much more */
     int files, changed;          /* in the manifest; differing from what is on the card */
-    bool boot_menu;              /* needs_boot_menu: the page says it is not part of this */
+    bool boot_menu;              /* needs_boot_menu: the page says a boot menu comes after the restart */
     int phase;                   /* SL_OTA_PH_* while WORKING */
     uint64_t done, total;        /* bytes */
     uint64_t rx, rx_total;       /* RECEIVING */
@@ -92,10 +89,12 @@ struct sl_ota_status {
     bool trial;                  /* this start is the first on a new version, not kept yet */
     char updated_to[16];         /* set once a swap is kept: the banner's version */
     bool restart;                /* the start found a swap half done: restart to finish */
+    int bm;                      /* SL_OTA_BM_*: the boot menu the card carries, against the one running */
     /* online */
     int net;                     /* SL_OTA_NET_* */
     char net_version[16];
     uint64_t net_size;
+    char net_notes[1200];        /* What's new in net_version, from the feed, in the language asked for */
     bool from_net;               /* what came in (RECEIVING, then FOUND) was downloaded, not sent from the remote */
 };
 
@@ -128,7 +127,11 @@ void sl_ota_upload_end(bool complete);  /* complete: checked like a file at the 
 void sl_ota_check_online(void);
 bool sl_ota_download(void);
 void sl_ota_net_cancel(void);
+/* the boot menu (bm DUE or FAILED): r1.upt to the top and HiBy's recovery
+ * chosen for the next start. 0: restart now; else nothing changed */
+int  sl_ota_bootmenu_go(void);
 /* the feed's text: its version, file name and size, false when it is not one */
+bool sl_ota_feed_notes(const char *t, const char *lang, char *out, size_t n);
 bool sl_ota_feed_parse(const char *t, char *ver, size_t vn, char *file, size_t fn, uint64_t *size);
 
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
@@ -143,6 +146,7 @@ extern int sl_ota_cut_after;
 extern int sl_ota_steps;                /* journal steps the last swap or recovery took */
 extern int sl_ota_slow_ms;              /* a pause per piece checked, so USB mode can land mid-way */
 extern bool sl_ota_test_frozen;         /* the audit's screens: the status stays as forced */
+extern const char *sl_ota_bm_running, *sl_ota_bm_tool, *sl_ota_bm_flag;   /* the menu running, HiBy's bootmode.sh, mtd5 */
 void sl_ota_test_force(const struct sl_ota_status *s);
 size_t sl_ota_test_static_bytes(void);
 void sl_ota_test_reset(void);           /* the worker stopped, the state and OpenSSL forgotten (not the card) */

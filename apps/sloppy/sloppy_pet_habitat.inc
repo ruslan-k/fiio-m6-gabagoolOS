@@ -1,7 +1,6 @@
-/* Living LCD habitat: a little room with a day/night window, wall clock,
- * rug, bowl and bouncing ball. The pet roams, gazes, naps, shows thought
- * bubbles for its needs and loves being petted. Also draws the pixel meters
- * and action icons of the handheld shell. GPLv2+. */
+/* Living LCD habitat: a little room with a day/night window, clock, rug, bowl and ball, where the
+ * pet roams, naps and shows its needs. Also draws the handheld shell's pixel meters and action
+ * icons. GPLv2+. */
 #define PET_HAB_W 128
 #define PET_HAB_H 88
 #define PET_HAB_RUG_X 18

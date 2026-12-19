@@ -1,12 +1,6 @@
-/* The convolver's stage in the player's sound chain, after the crossfeed
- * it can stand in for: a response read from a file (sloppy_ir.c) is run
- * over the sound in place (sloppy_conv.c), at whatever rate the sound
- * leaves at; a change of that rate makes the response again from the
- * file's own samples, which are kept for it.
- *
- * The interface's thread hands a new response over and the codec's thread
- * runs it. Rockbox's threads take turns and neither gives its turn away
- * in here, so the one pointer they share needs no lock. */
+/* The convolver's stage in the sound chain, after the crossfeed. A rate change
+ * remakes the response from the file's kept samples. The UI thread hands it
+ * over, the codec thread runs it; Rockbox threads take turns, so no lock. */
 #include "config.h"
 #include "rbcodecconfig.h"
 #include "dsp_core.h"

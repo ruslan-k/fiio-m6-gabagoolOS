@@ -1,0 +1,175 @@
+AE	23.47	54.55	United Arab Emirates	Emiratos Árabes Unidos	Émirats arabes unis	Vereinigte Arabische Emirate	איחוד האמירויות הערביות	الإمارات العربية المتحدة	阿拉伯联合酋长国	Emirati Arabi Uniti	Verenigde Arabische Emiraten	Emirados Árabes Unidos	Zjednoczone Emiraty Arabskie	United Arab Emirates	Объединённые Арабские Эмираты	アラブ首長国連邦
+AF	34.16	66.50	Afghanistan	Afganistán	Afghanistan	Afghanistan	אפגניסטן	أفغانستان	阿富汗	Afghanistan	Afghanistan	Afeganistão	Afganistan	Afghanistan	Афганистан	アフガニスタン
+AL	40.65	20.11	Albania	Albania	Albanie	Albanien	אלבניה	ألبانيا	阿尔巴尼亚	Albania	Albanië	Albânia	Albania	Albania	Албания	アルバニア
+AM	40.46	44.80	Armenia	Armenia	Arménie	Armenien	ארמניה	أرمينيا	亚美尼亚	Armenia	Armenië	Arménia	Armenia	Armenia	Армения	アルメニア
+AO	-12.18	17.98	Angola	Angola	Angola	Angola	אנגולה	أنغولا	安哥拉	Angola	Angola	Angola	Angola	Angola	Ангола	アンゴラ
+AQ	-79.84	35.89	Antarctica	Antártida	Antarctique	Antarktika	אנטארקטיקה	القارة القطبية الجنوبية	南极洲	Antartide	Antarctica	Antártida	Antarktyda	Antarctica	Антарктида	南極大陸
+AR	-33.50	-64.17	Argentina	Argentina	Argentine	Argentinien	ארגנטינה	الأرجنتين	阿根廷	Argentina	Argentinië	Argentina	Argentyna	Argentina	Аргентина	アルゼンチン
+AT	47.52	14.13	Austria	Austria	Autriche	Österreich	אוסטריה	النمسا	奥地利	Austria	Oostenrijk	Áustria	Austria	Austria	Австрия	オーストリア
+AU	-24.13	134.05	Australia	Australia	Australie	Australien	אוסטרליה	أستراليا	澳大利亚	Australia	Australië	Austrália	Australia	Australia	Австралия	オーストラリア
+AZ	40.40	47.21	Azerbaijan	Azerbaiyán	Azerbaïdjan	Aserbaidschan	אזרבייג'ן	أذربيجان	阿塞拜疆	Azerbaigian	Azerbeidzjan	Azerbaijão	Azerbejdżan	Azerbaijan	Азербайджан	アゼルバイジャン
+BA	44.09	18.07	Bosnia and Herzegovina	Bosnia y Herzegovina	Bosnie-Herzégovine	Bosnien und Herzegowina	בוסניה והרצגובינה	البوسنة والهرسك	波斯尼亚和黑塞哥维那	Bosnia ed Erzegovina	Bosnië en Herzegovina	Bósnia e Herzegovina	Bośnia i Hercegowina	Bosnia and Herz.	Босния и Герцеговина	ボスニア・ヘルツェゴビナ
+BD	24.21	89.68	Bangladesh	Bangladés	Bangladesh	Bangladesch	בנגלדש	بنغلاديش	孟加拉国	Bangladesh	Bangladesh	Bangladesh	Bangladesz	Bangladesh	Бангладеш	バングラデシュ
+BE	50.79	4.80	Belgium	Bélgica	Belgique	Belgien	בלגיה	بلجيكا	比利时	Belgio	België	Bélgica	Belgia	Belgium	Бельгия	ベルギー
+BF	12.67	-1.36	Burkina Faso	Burkina Faso	Burkina Faso	Burkina Faso	בורקינה פאסו	بوركينا فاسو	布基纳法索	Burkina Faso	Burkina Faso	Burkina Faso	Burkina Faso	Burkina Faso	Буркина-Фасо	ブルキナファソ
+BG	42.51	25.16	Bulgaria	Bulgaria	Bulgarie	Bulgarien	בולגריה	بلغاريا	保加利亚	Bulgaria	Bulgarije	Bulgária	Bułgaria	Bulgaria	Болгария	ブルガリア
+BI	-3.33	29.92	Burundi	Burundi	Burundi	Burundi	בורונדי	بوروندي	布隆迪	Burundi	Burundi	Burundi	Burundi	Burundi	Бурунди	ブルンジ
+BJ	10.32	2.35	Benin	Benín	Bénin	Benin	בנין	بنين	贝宁	Benin	Benin	Benim	Benin	Benin	Бенин	ベナン
+BN	4.45	114.55	Brunei	Brunéi	Brunei	Brunei	ברוניי	بروناي	文莱	Brunei	Brunei	Brunei	Brunei	Brunei	Бруней	ブルネイ
+BO	-16.67	-64.59	Bolivia	Bolivia	Bolivie	Bolivien	בוליביה	بوليفيا	玻利维亚	Bolivia	Bolivia	Bolívia	Boliwia	Bolivia	Боливия	ボリビア
+BR	-12.10	-49.56	Brazil	Brasil	Brésil	Brasilien	ברזיל	البرازيل	巴西	Brasile	Brazilië	Brasil	Brazylia	Brazil	Бразилия	ブラジル
+BS	26.40	-77.15	The Bahamas	Bahamas	Bahamas	Bahamas	איי בהאמה	باهاماس	巴哈马	Bahamas	Bahama's	Bahamas	Bahamy	Bahamas	Багамские Острова	バハマ
+BT	27.54	90.04	Bhutan	Bután	Bhoutan	Bhutan	בהוטן	بوتان	不丹	Bhutan	Bhutan	Butão	Bhutan	Bhutan	Бутан	ブータン
+BW	-22.10	24.18	Botswana	Botsuana	Botswana	Botswana	בוטסואנה	بوتسوانا	博茨瓦纳	Botswana	Botswana	Botsuana	Botswana	Botswana	Ботсвана	ボツワナ
+BY	53.82	28.42	Belarus	Bielorrusia	Biélorussie	Belarus	בלארוס	بيلاروسيا	白俄罗斯	Bielorussia	Wit-Rusland	Bielorrússia	Białoruś	Belarus	Белоруссия	ベラルーシ
+BZ	17.20	-88.71	Belize	Belice	Belize	Belize	בליז	بليز	伯利兹	Belize	Belize	Belize	Belize	Belize	Белиз	ベリーズ
+CA	60.32	-101.91	Canada	Canadá	Canada	Kanada	קנדה	كندا	加拿大	Canada	Canada	Canadá	Kanada	Canada	Канада	カナダ
+CD	-1.86	23.46	Democratic Republic of the Congo	República Democrática del Congo	République démocratique du Congo	Demokratische Republik Kongo	הרפובליקה הדמוקרטית של קונגו	جمهورية الكونغو الديمقراطية	刚果民主共和国	Repubblica Democratica del Congo	Congo-Kinshasa	República Democrática do Congo	Demokratyczna Republika Konga	Dem. Rep. Congo	Демократическая Республика Конго	コンゴ民主共和国
+CF	6.99	20.91	Central African Republic	República Centroafricana	République centrafricaine	Zentralafrikanische Republik	הרפובליקה המרכז-אפריקאית	جمهورية أفريقيا الوسطى	中非共和国	Repubblica Centrafricana	Centraal-Afrikaanse Republiek	República Centro-Africana	Republika Środkowoafrykańska	Central African Rep.	Центральноафриканская Республика	中央アフリカ共和国
+CG	0.14	15.90	Republic of the Congo	República del Congo	République du Congo	Republik Kongo	הרפובליקה של קונגו	جمهورية الكونغو	刚果共和国	Repubblica del Congo	Congo-Brazzaville	República do Congo	Kongo	Congo	Республика Конго	コンゴ共和国
+CH	46.72	7.46	Switzerland	Suiza	Suisse	Schweiz	שווייץ	سويسرا	瑞士	Svizzera	Zwitserland	Suíça	Szwajcaria	Switzerland	Швейцария	スイス
+CI	7.49	-5.57	Ivory Coast	Costa de Marfil	Côte d'Ivoire	Elfenbeinküste	חוף השנהב	ساحل العاج	科特迪瓦	Costa d'Avorio	Ivoorkust	Costa do Marfim	Wybrzeże Kości Słoniowej	Côte d'Ivoire	Кот-д’Ивуар	コートジボワール
+CL	-38.15	-72.32	Chile	Chile	Chili	Chile	צ'ילה	تشيلي	智利	Cile	Chili	Chile	Chile	Chile	Чили	チリ
+CM	4.59	12.47	Cameroon	Camerún	Cameroun	Kamerun	קמרון	الكاميرون	喀麦隆	Camerun	Kameroen	Camarões	Kamerun	Cameroon	Камерун	カメルーン
+CN	32.50	106.34	People's Republic of China	China	République populaire de Chine	Volksrepublik China	הרפובליקה העממית של סין	الصين	中华人民共和国	Cina	Volksrepubliek China	China	Chińska Republika Ludowa	China	Китайская Народная Республика	中華人民共和国
+CO	3.37	-73.17	Colombia	Colombia	Colombie	Kolumbien	קולומביה	كولومبيا	哥伦比亚	Colombia	Colombia	Colômbia	Kolumbia	Colombia	Колумбия	コロンビア
+CR	10.07	-84.08	Costa Rica	Costa Rica	Costa Rica	Costa Rica	קוסטה ריקה	كوستاريكا	哥斯达黎加	Costa Rica	Costa Rica	Costa Rica	Kostaryka	Costa Rica	Коста-Рика	コスタリカ
+CU	21.33	-77.98	Cuba	Cuba	Cuba	Kuba	קובה	كوبا	古巴	Cuba	Cuba	Cuba	Kuba	Cuba	Куба	キューバ
+CY	34.91	33.08	Cyprus	Chipre	Chypre	Republik Zypern	קפריסין	قبرص	塞浦路斯	Cipro	Cyprus	Chipre	Cypr	Cyprus	Кипр	キプロス
+CZ	49.88	15.38	Czech Republic	República Checa	Tchéquie	Tschechien	צ'כיה	التشيك	捷克	Repubblica Ceca	Tsjechië	Chéquia	Czechy	Czechia	Чехия	チェコ
+DE	50.96	9.68	Germany	Alemania	Allemagne	Deutschland	גרמניה	ألمانيا	德国	Germania	Duitsland	Alemanha	Niemcy	Germany	Германия	ドイツ
+DJ	11.98	42.50	Djibouti	Yibuti	Djibouti	Dschibuti	ג'יבוטי	جيبوتي	吉布提	Gibuti	Djibouti	Djibouti	Dżibuti	Djibouti	Джибути	ジブチ
+DK	55.97	9.02	Denmark	Dinamarca	Danemark	Dänemark	דנמרק	الدنمارك	丹麦	Danimarca	Denemarken	Dinamarca	Dania	Denmark	Дания	デンマーク
+DO	19.10	-70.65	Dominican Republic	República Dominicana	République dominicaine	Dominikanische Republik	הרפובליקה הדומיניקנית	جمهورية الدومينيكان	多米尼加	Repubblica Dominicana	Dominicaanse Republiek	República Dominicana	Dominikana	Dominican Rep.	Доминиканская Республика	ドミニカ共和国
+DZ	27.40	2.81	Algeria	Argelia	Algérie	Algerien	אלג'יריה	الجزائر	阿尔及利亚	Algeria	Algerije	Argélia	Algieria	Algeria	Алжир	アルジェリア
+EC	-1.26	-78.19	Ecuador	Ecuador	Équateur	Ecuador	אקוודור	الإكوادور	厄瓜多尔	Ecuador	Ecuador	Equador	Ekwador	Ecuador	Эквадор	エクアドル
+EE	58.72	25.87	Estonia	Estonia	Estonie	Estland	אסטוניה	إستونيا	爱沙尼亚	Estonia	Estland	Estónia	Estonia	Estonia	Эстония	エストニア
+EG	26.19	29.45	Egypt	Egipto	Égypte	Ägypten	מצרים	مصر	埃及	Egitto	Egypte	Egito	Egipt	Egypt	Египет	エジプト
+EH	23.97	-12.63	Western Sahara	Sahara Occidental	Sahara occidental	Westsahara	סהרה המערבית	الصحراء الغربية	西撒哈拉	Sahara Occidentale	Westelijke Sahara	Sara Ocidental	Sahara Zachodnia	W. Sahara	Западная Сахара	西サハラ
+ER	15.79	38.29	Eritrea	Eritrea	Érythrée	Eritrea	אריתריאה	إريتريا	厄立特里亚	Eritrea	Eritrea	Eritreia	Erytrea	Eritrea	Эритрея	エリトリア
+ES	40.09	-3.46	Spain	España	Espagne	Spanien	ספרד	إسبانيا	西班牙	Spagna	Spanje	Espanha	Hiszpania	Spain	Испания	スペイン
+ET	8.03	39.09	Ethiopia	Etiopía	Éthiopie	Äthiopien	אתיופיה	إثيوبيا	埃塞俄比亚	Etiopia	Ethiopië	Etiópia	Etiopia	Ethiopia	Эфиопия	エチオピア
+FI	63.25	27.28	Finland	Finlandia	Finlande	Finnland	פינלנד	فنلندا	芬兰	Finlandia	Finland	Finlândia	Finlandia	Finland	Финляндия	フィンランド
+FJ	-17.83	177.98	Fiji	Fiyi	Fidji	Fidschi	פיג'י	فيجي	斐济	Figi	Fiji	Fiji	Fidżi	Fiji	Фиджи	フィジー
+FK	-51.61	-58.74	Falkland Islands	Islas Malvinas	îles Malouines	Falklandinseln	איי פוקלנד	جزر فوكلاند	福克兰群岛	Isole Falkland	Falklandeilanden	Ilhas Malvinas	Falklandy	Falkland Is.	Фолклендские острова	フォークランド諸島
+FR	46.70	2.55	France	Francia	France	Frankreich	צרפת	فرنسا	法国	Francia	Frankrijk	França	Francja	France	Франция	フランス
+GA	-0.44	11.84	Gabon	Gabón	Gabon	Gabun	גבון	الغابون	加蓬	Gabon	Gabon	Gabão	Gabon	Gabon	Габон	ガボン
+GB	54.40	-2.12	United Kingdom	Reino Unido	Royaume-Uni	Vereinigtes Königreich	הממלכה המאוחדת	المملكة المتحدة	英国	Regno Unito	Verenigd Koninkrijk	Reino Unido	Wielka Brytania	United Kingdom	Великобритания	イギリス
+GE	41.87	43.74	Georgia	Georgia	Géorgie	Georgien	גאורגיה	جورجيا	格鲁吉亚	Georgia	Georgië	Geórgia	Gruzja	Georgia	Грузия	ジョージア
+GH	7.72	-1.04	Ghana	Ghana	Ghana	Ghana	גאנה	غانا	加纳	Ghana	Ghana	Gana	Ghana	Ghana	Гана	ガーナ
+GL	74.32	-39.34	Greenland	Groenlandia	Groenland	Grönland	גרינלנד	جرينلاند	格陵兰	Groenlandia	Groenland	Groenlândia	Grenlandia	Greenland	Гренландия	グリーンランド
+GM	13.64	-15.00	The Gambia	Gambia	Gambie	Gambia	גמביה	غامبيا	冈比亚	Gambia	Gambia	Gâmbia	Gambia	Gambia	Гамбия	ガンビア
+GN	10.62	-10.02	Guinea	Guinea	Guinée	Guinea	גינאה	غينيا	几内亚	Guinea	Guinee	Guiné	Gwinea	Guinea	Гвинея	ギニア
+GQ	2.33	8.99	Equatorial Guinea	Guinea Ecuatorial	Guinée équatoriale	Äquatorialguinea	גינאה המשוונית	غينيا الاستوائية	赤道几内亚	Guinea Equatoriale	Equatoriaal-Guinea	Guiné Equatorial	Gwinea Równikowa	Eq. Guinea	Экваториальная Гвинея	赤道ギニア
+GR	39.49	21.73	Greece	Grecia	Grèce	Griechenland	יוון	اليونان	希腊	Grecia	Griekenland	Grécia	Grecja	Greece	Греция	ギリシャ
+GT	14.98	-90.50	Guatemala	Guatemala	Guatemala	Guatemala	גואטמלה	غواتيمالا	危地马拉	Guatemala	Guatemala	Guatemala	Gwatemala	Guatemala	Гватемала	グアテマラ
+GW	12.16	-14.52	Guinea-Bissau	Guinea-Bisáu	Guinée-Bissau	Guinea-Bissau	גינאה ביסאו	غينيا بيساو	几内亚比绍	Guinea-Bissau	Guinee-Bissau	Guiné-Bissau	Gwinea Bissau	Guinea-Bissau	Гвинея-Бисау	ギニアビサウ
+GY	5.12	-58.94	Guyana	Guyana	Guyana	Guyana	גיאנה	غيانا	圭亚那	Guyana	Guyana	Guiana	Gujana	Guyana	Гайана	ガイアナ
+HN	14.79	-86.89	Honduras	Honduras	Honduras	Honduras	הונדורס	هندوراس	洪都拉斯	Honduras	Honduras	Honduras	Honduras	Honduras	Гондурас	ホンジュラス
+HR	45.81	16.37	Croatia	Croacia	Croatie	Kroatien	קרואטיה	كرواتيا	克罗地亚	Croazia	Kroatië	Croácia	Chorwacja	Croatia	Хорватия	クロアチア
+HT	19.26	-72.22	Haiti	Haití	Haïti	Haiti	האיטי	هايتي	海地	Haiti	Haïti	Haiti	Haiti	Haiti	Республика Гаити	ハイチ
+HU	47.09	19.45	Hungary	Hungría	Hongrie	Ungarn	הונגריה	المجر	匈牙利	Ungheria	Hongarije	Hungria	Węgry	Hungary	Венгрия	ハンガリー
+ID	-0.95	101.89	Indonesia	Indonesia	Indonésie	Indonesien	אינדונזיה	إندونيسيا	印度尼西亚	Indonesia	Indonesië	Indonésia	Indonezja	Indonesia	Индонезия	インドネシア
+IE	53.08	-7.80	Ireland	Irlanda	Irlande	Irland	אירלנד	جمهورية أيرلندا	爱尔兰	Irlanda	Ierland	República da Irlanda	Irlandia	Ireland	Ирландия	アイルランド
+IL	30.91	34.85	Israel	Israel	Israël	Israel	ישראל	إسرائيل	以色列	Israele	Israël	Israel	Izrael	Israel	Израиль	イスラエル
+IN	22.69	79.36	India	India	Inde	Indien	הודו	الهند	印度	India	India	Índia	Indie	India	Индия	インド
+IQ	33.09	43.26	Iraq	Irak	Irak	Irak	עיראק	العراق	伊拉克	Iraq	Irak	Iraque	Irak	Iraq	Ирак	イラク
+IR	32.17	54.93	Iran	Irán	Iran	Iran	איראן	إيران	伊朗	Iran	Iran	Irão	Iran	Iran	Иран	イラン
+IS	64.78	-18.67	Iceland	Islandia	Islande	Island	איסלנד	آيسلندا	冰岛	Islanda	IJsland	Islândia	Islandia	Iceland	Исландия	アイスランド
+IT	44.73	11.08	Italy	Italia	Italie	Italien	איטליה	إيطاليا	意大利	Italia	Italië	Itália	Włochy	Italy	Италия	イタリア
+JM	18.14	-77.32	Jamaica	Jamaica	Jamaïque	Jamaika	ג'מייקה	جامايكا	牙买加	Giamaica	Jamaica	Jamaica	Jamajka	Jamaica	Ямайка	ジャマイカ
+JO	30.81	36.38	Jordan	Jordania	Jordanie	Jordanien	ירדן	الأردن	约旦	Giordania	Jordanië	Jordânia	Jordania	Jordan	Иордания	ヨルダン
+JP	36.14	138.44	Japan	Japón	Japon	Japan	יפן	اليابان	日本	Giappone	Japan	Japão	Japonia	Japan	Япония	日本
+KE	0.55	37.91	Kenya	Kenia	Kenya	Kenia	קניה	كينيا	肯尼亚	Kenya	Kenia	Quénia	Kenia	Kenya	Кения	ケニア
+KG	41.67	74.53	Kyrgyzstan	Kirguistán	Kirghizistan	Kirgisistan	קירגיזסטן	قيرغيزستان	吉尔吉斯斯坦	Kirghizistan	Kirgizië	Quirguistão	Kirgistan	Kyrgyzstan	Киргизия	キルギス
+KH	12.65	104.50	Cambodia	Camboya	Cambodge	Kambodscha	קמבודיה	كمبوديا	柬埔寨	Cambogia	Cambodja	Camboja	Kambodża	Cambodia	Камбоджа	カンボジア
+KP	39.89	126.44	North Korea	Corea del Norte	Corée du Nord	Nordkorea	קוריאה הצפונית	كوريا الشمالية	朝鲜民主主义人民共和国	Corea del Nord	Noord-Korea	Coreia do Norte	Korea Północna	North Korea	КНДР	朝鮮民主主義人民共和国
+KR	36.38	128.13	South Korea	Corea del Sur	Corée du Sud	Südkorea	קוריאה הדרומית	كوريا الجنوبية	大韩民国	Corea del Sud	Zuid-Korea	Coreia do Sul	Korea Południowa	South Korea	Республика Корея	大韓民国
+KW	29.41	47.31	Kuwait	Kuwait	Koweït	Kuwait	כווית	الكويت	科威特	Kuwait	Koeweit	Kuwait	Kuwejt	Kuwait	Кувейт	クウェート
+KZ	49.05	68.69	Kazakhstan	Kazajistán	Kazakhstan	Kasachstan	קזחסטן	كازاخستان	哈萨克斯坦	Kazakistan	Kazachstan	Cazaquistão	Kazachstan	Kazakhstan	Казахстан	カザフスタン
+LA	19.43	102.53	Laos	Laos	Laos	Laos	לאוס	لاوس	老挝	Laos	Laos	Laos	Laos	Laos	Лаос	ラオス
+LB	34.13	35.99	Lebanon	Líbano	Liban	Libanon	לבנון	لبنان	黎巴嫩	Libano	Libanon	Líbano	Liban	Lebanon	Ливан	レバノン
+LK	7.58	80.70	Sri Lanka	Sri Lanka	Sri Lanka	Sri Lanka	סרי לנקה	سريلانكا	斯里兰卡	Sri Lanka	Sri Lanka	Sri Lanka	Sri Lanka	Sri Lanka	Шри-Ланка	スリランカ
+LR	6.45	-9.46	Liberia	Liberia	Liberia	Liberia	ליבריה	ليبيريا	利比里亚	Liberia	Liberia	Libéria	Liberia	Liberia	Либерия	リベリア
+LS	-29.48	28.25	Lesotho	Lesoto	Lesotho	Lesotho	לסוטו	ليسوتو	莱索托	Lesotho	Lesotho	Lesoto	Lesotho	Lesotho	Лесото	レソト
+LT	55.10	24.09	Lithuania	Lituania	Lituanie	Litauen	ליטא	ليتوانيا	立陶宛	Lituania	Litouwen	Lituânia	Litwa	Lithuania	Литва	リトアニア
+LU	49.73	6.08	Luxembourg	Luxemburgo	Luxembourg	Luxemburg	לוקסמבורג	لوكسمبورغ	卢森堡	Lussemburgo	Luxemburg	Luxemburgo	Luksemburg	Luxembourg	Люксембург	ルクセンブルク
+LV	57.07	25.46	Latvia	Letonia	Lettonie	Lettland	לטביה	لاتفيا	拉脱维亚	Lettonia	Letland	Letónia	Łotwa	Latvia	Латвия	ラトビア
+LY	26.64	18.01	Libya	Libia	Libye	Libyen	לוב	ليبيا	利比亚	Libia	Libië	Líbia	Libia	Libya	Ливия	リビア
+MA	31.65	-7.19	Morocco	Marruecos	Maroc	Marokko	מרוקו	المغرب	摩洛哥	Marocco	Marokko	Marrocos	Maroko	Morocco	Марокко	モロッコ
+MD	47.43	28.49	Moldova	Moldavia	Moldavie	Republik Moldau	מולדובה	مولدوفا	摩尔多瓦	Moldavia	Moldavië	Moldávia	Mołdawia	Moldova	Молдавия	モルドバ
+ME	42.80	19.14	Montenegro	Montenegro	Monténégro	Montenegro	מונטנגרו	الجبل الأسود	黑山	Montenegro	Montenegro	Montenegro	Czarnogóra	Montenegro	Черногория	モンテネグロ
+MG	-18.63	46.70	Madagascar	Madagascar	Madagascar	Madagaskar	מדגסקר	مدغشقر	马达加斯加	Madagascar	Madagaskar	Madagáscar	Madagaskar	Madagascar	Мадагаскар	マダガスカル
+MK	41.56	21.56	North Macedonia	Macedonia del Norte	Macédoine du Nord	Nordmazedonien	מקדוניה הצפונית	مقدونيا الشمالية	北马其顿	Macedonia del Nord	Noord-Macedonië	Macedónia do Norte	Macedonia Północna	North Macedonia	Северная Македония	北マケドニア
+ML	18.69	-2.04	Mali	Malí	Mali	Mali	מאלי	مالي	马里	Mali	Mali	Mali	Mali	Mali	Мали	マリ共和国
+MM	21.57	95.80	Myanmar	Birmania	Birmanie	Myanmar	מיאנמר	ميانمار	缅甸	Birmania	Myanmar	Myanmar	Mjanma	Myanmar	Мьянма	ミャンマー
+MN	46.00	104.15	Mongolia	Mongolia	Mongolie	Mongolei	מונגוליה	منغوليا	蒙古国	Mongolia	Mongolië	Mongólia	Mongolia	Mongolia	Монголия	モンゴル国
+MR	19.59	-9.74	Mauritania	Mauritania	Mauritanie	Mauretanien	מאוריטניה	موريتانيا	毛里塔尼亚	Mauritania	Mauritanië	Mauritânia	Mauretania	Mauritania	Мавритания	モーリタニア
+MW	-13.39	33.61	Malawi	Malaui	Malawi	Malawi	מלאווי	مالاوي	马拉维	Malawi	Malawi	Malawi	Malawi	Malawi	Малави	マラウイ
+MX	23.92	-102.29	Mexico	México	Mexique	Mexiko	מקסיקו	المكسيك	墨西哥	Messico	Mexico	México	Meksyk	Mexico	Мексика	メキシコ
+MY	2.53	113.84	Malaysia	Malasia	Malaisie	Malaysia	מלזיה	ماليزيا	马来西亚	Malaysia	Maleisië	Malásia	Malezja	Malaysia	Малайзия	マレーシア
+MZ	-13.94	37.84	Mozambique	Mozambique	Mozambique	Mosambik	מוזמביק	موزمبيق	莫桑比克	Mozambico	Mozambique	Moçambique	Mozambik	Mozambique	Мозамбик	モザンビーク
+NA	-20.58	17.11	Namibia	Namibia	Namibie	Namibia	נמיביה	ناميبيا	纳米比亚	Namibia	Namibië	Namíbia	Namibia	Namibia	Намибия	ナミビア
+NC	-21.06	165.08	New Caledonia	Nueva Caledonia	Nouvelle-Calédonie	Neukaledonien	קלדוניה החדשה	كاليدونيا الجديدة	新喀里多尼亚	Nuova Caledonia	Nieuw-Caledonië	Nova Caledónia	Nowa Kaledonia	New Caledonia	Новая Каледония	ニューカレドニア
+NE	17.45	9.50	Niger	Níger	Niger	Niger	ניז'ר	النيجر	尼日尔	Niger	Niger	Níger	Niger	Niger	Нигер	ニジェール
+NG	9.44	7.50	Nigeria	Nigeria	Nigeria	Nigeria	ניגריה	نيجيريا	尼日利亚	Nigeria	Nigeria	Nigéria	Nigeria	Nigeria	Нигерия	ナイジェリア
+NI	12.67	-85.07	Nicaragua	Nicaragua	Nicaragua	Nicaragua	ניקרגואה	نيكاراغوا	尼加拉瓜	Nicaragua	Nicaragua	Nicarágua	Nikaragua	Nicaragua	Никарагуа	ニカラグア
+NL	52.42	5.61	Netherlands	Países Bajos	Pays-Bas	Niederlande	הולנד	هولندا	荷兰	Paesi Bassi	Nederland	Países Baixos	Holandia	Netherlands	Нидерланды	オランダ
+NO	61.36	9.68	Norway	Noruega	Norvège	Norwegen	נורווגיה	النرويج	挪威	Norvegia	Noorwegen	Noruega	Norwegia	Norway	Норвегия	ノルウェー
+NP	28.30	83.64	Nepal	Nepal	Népal	Nepal	נפאל	نيبال	尼泊尔	Nepal	Nepal	Nepal	Nepal	Nepal	Непал	ネパール
+NZ	-39.76	172.79	New Zealand	Nueva Zelanda	Nouvelle-Zélande	Neuseeland	ניו זילנד	نيوزيلندا	新西兰	Nuova Zelanda	Nieuw-Zeeland	Nova Zelândia	Nowa Zelandia	New Zealand	Новая Зеландия	ニュージーランド
+OM	22.12	57.34	Oman	Omán	Oman	Oman	עומאן	سلطنة عمان	阿曼	Oman	Oman	Omã	Oman	Oman	Оман	オマーン
+PA	8.72	-80.35	Panama	Panamá	Panama	Panama	פנמה	بنما	巴拿马	Panama	Panama	Panamá	Panama	Panama	Панама	パナマ
+PE	-12.98	-72.90	Peru	Perú	Pérou	Peru	פרו	بيرو	秘鲁	Perù	Peru	Peru	Peru	Peru	Перу	ペルー
+PG	-5.70	143.91	Papua New Guinea	Papúa Nueva Guinea	Papouasie-Nouvelle-Guinée	Papua-Neuguinea	פפואה גינאה החדשה	بابوا غينيا الجديدة	巴布亚新几内亚	Papua Nuova Guinea	Papoea-Nieuw-Guinea	Papua-Nova Guiné	Papua-Nowa Gwinea	Papua New Guinea	Папуа — Новая Гвинея	パプアニューギニア
+PH	11.20	122.47	Philippines	Filipinas	Philippines	Philippinen	הפיליפינים	الفلبين	菲律宾	Filippine	Filipijnen	Filipinas	Filipiny	Philippines	Филиппины	フィリピン
+PK	29.33	68.55	Pakistan	Pakistán	Pakistan	Pakistan	פקיסטן	باكستان	巴基斯坦	Pakistan	Pakistan	Paquistão	Pakistan	Pakistan	Пакистан	パキスタン
+PL	51.99	19.49	Poland	Polonia	Pologne	Polen	פולין	بولندا	波兰	Polonia	Polen	Polónia	Polska	Poland	Польша	ポーランド
+PR	18.23	-66.48	Puerto Rico	Puerto Rico	Porto Rico	Puerto Rico	פוארטו ריקו	بورتوريكو	波多黎各	Porto Rico	Puerto Rico	Porto Rico	Portoryko	Puerto Rico	Пуэрто-Рико	プエルトリコ
+PS	32.05	35.29	Palestine	Palestina	Palestine	Palästina	ארץ ישראל	فلسطين	巴勒斯坦	Palestina	Palestina	Palestina	Palestyna	Palestine	Палестина	パレスチナ
+PT	39.61	-8.27	Portugal	Portugal	Portugal	Portugal	פורטוגל	البرتغال	葡萄牙	Portogallo	Portugal	Portugal	Portugalia	Portugal	Португалия	ポルトガル
+PY	-21.67	-60.15	Paraguay	Paraguay	Paraguay	Paraguay	פרגוואי	باراغواي	巴拉圭	Paraguay	Paraguay	Paraguai	Paragwaj	Paraguay	Парагвай	パラグアイ
+QA	25.24	51.14	Qatar	Catar	Qatar	Katar	קטר	قطر	卡塔尔	Qatar	Qatar	Catar	Katar	Qatar	Катар	カタール
+RO	45.73	24.97	Romania	Rumania	Roumanie	Rumänien	רומניה	رومانيا	罗马尼亚	Romania	Roemenië	Roménia	Rumunia	Romania	Румыния	ルーマニア
+RS	44.19	20.79	Serbia	Serbia	Serbie	Serbien	סרביה	صربيا	塞尔维亚	Serbia	Servië	Sérvia	Serbia	Serbia	Сербия	セルビア
+RU	58.25	44.69	Russia	Rusia	Russie	Russland	רוסיה	روسيا	俄罗斯	Russia	Rusland	Rússia	Rosja	Russia	Россия	ロシア
+RW	-1.90	30.10	Rwanda	Ruanda	Rwanda	Ruanda	רואנדה	رواندا	卢旺达	Ruanda	Rwanda	Ruanda	Rwanda	Rwanda	Руанда	ルワンダ
+SA	23.81	44.70	Saudi Arabia	Arabia Saudita	Arabie saoudite	Saudi-Arabien	ערב הסעודית	السعودية	沙特阿拉伯	Arabia Saudita	Saoedi-Arabië	Arábia Saudita	Arabia Saudyjska	Saudi Arabia	Саудовская Аравия	サウジアラビア
+SB	-8.03	159.17	Solomon Islands	Islas Salomón	Îles Salomon	Salomonen	איי שלמה	جزر سليمان	所罗门群岛	Isole Salomone	Salomonseilanden	Ilhas Salomão	Wyspy Salomona	Solomon Is.	Соломоновы Острова	ソロモン諸島
+SD	16.33	29.26	Sudan	Sudán	Soudan	Sudan	סודאן	السودان	苏丹	Sudan	Soedan	Sudão	Sudan	Sudan	Судан	スーダン
+SE	65.86	19.02	Sweden	Suecia	Suède	Schweden	שוודיה	السويد	瑞典	Svezia	Zweden	Suécia	Szwecja	Sweden	Швеция	スウェーデン
+SI	46.06	14.92	Slovenia	Eslovenia	Slovénie	Slowenien	סלובניה	سلوفينيا	斯洛文尼亚	Slovenia	Slovenië	Eslovénia	Słowenia	Slovenia	Словения	スロベニア
+SK	48.73	19.05	Slovakia	Eslovaquia	Slovaquie	Slowakei	סלובקיה	سلوفاكيا	斯洛伐克	Slovacchia	Slowakije	Eslováquia	Słowacja	Slovakia	Словакия	スロバキア
+SL	8.62	-11.76	Sierra Leone	Sierra Leona	Sierra Leone	Sierra Leone	סיירה לאון	سيراليون	塞拉利昂	Sierra Leone	Sierra Leone	Serra Leoa	Sierra Leone	Sierra Leone	Сьерра-Леоне	シエラレオネ
+SN	15.14	-14.78	Senegal	Senegal	Sénégal	Senegal	סנגל	السنغال	塞内加尔	Senegal	Senegal	Senegal	Senegal	Senegal	Сенегал	セネガル
+SO	3.57	45.19	Somalia	Somalia	Somalie	Somalia	סומליה	الصومال	索马里	Somalia	Somalië	Somália	Somalia	Somalia	Сомали	ソマリア
+SR	4.14	-55.91	Suriname	Surinam	Suriname	Suriname	סורינאם	سورينام	苏里南	Suriname	Suriname	Suriname	Surinam	Suriname	Суринам	スリナム
+SS	7.23	30.39	South Sudan	Sudán del Sur	Soudan du Sud	Südsudan	דרום סודאן	جنوب السودان	南苏丹	Sudan del Sud	Zuid-Soedan	Sudão do Sul	Sudan Południowy	S. Sudan	Южный Судан	南スーダン
+SV	13.69	-88.89	El Salvador	El Salvador	Salvador	El Salvador	אל סלוודור	السلفادور	萨尔瓦多	El Salvador	El Salvador	El Salvador	Salwador	El Salvador	Сальвадор	エルサルバドル
+SY	35.01	38.28	Syria	Siria	Syrie	Syrien	סוריה	سوريا	叙利亚	Siria	Syrië	Síria	Syria	Syria	Сирия	シリア
+SZ	-26.53	31.47	Eswatini	Suazilandia	Eswatini	Eswatini	אסוואטיני	إسواتيني	斯威士兰	eSwatini	Swaziland	Essuatíni	Eswatini	eSwatini	Эсватини	エスワティニ
+TD	15.14	18.65	Chad	Chad	Tchad	Tschad	צ'אד	تشاد	乍得	Ciad	Tsjaad	Chade	Czad	Chad	Чад	チャド
+TF	-49.30	69.12	French Southern and Antarctic Lands	Tierras Australes y Antárticas Francesas	Terres australes et antarctiques françaises	Französische Süd- und Antarktisgebiete	הארצות הדרומיות והאנטארקטיות של צרפת	أراض فرنسية جنوبية وأنتارتيكية	法属南部和南极领地	Terre australi e antartiche francesi	Franse Zuidelijke Gebieden	Terras Austrais e Antárticas Francesas	Francuskie Terytoria Południowe i Antarktyczne	Fr. S. Antarctic Lands	Французские Южные и Антарктические территории	フランス領南方・南極地域
+TG	8.81	1.06	Togo	Togo	Togo	Togo	טוגו	توغو	多哥	Togo	Togo	Togo	Togo	Togo	Того	トーゴ
+TH	15.46	101.07	Thailand	Tailandia	Thaïlande	Thailand	תאילנד	تايلاند	泰国	Thailandia	Thailand	Tailândia	Tajlandia	Thailand	Таиланд	タイ王国
+TJ	38.20	72.59	Tajikistan	Tayikistán	Tadjikistan	Tadschikistan	טג׳יקיסטן	طاجيكستان	塔吉克斯坦	Tagikistan	Tadzjikistan	Tajiquistão	Tadżykistan	Tajikistan	Таджикистан	タジキスタン
+TL	-8.80	125.85	East Timor	Timor Oriental	Timor oriental	Osttimor	מזרח טימור	تيمور الشرقية	东帝汶	Timor Est	Oost-Timor	Timor-Leste	Timor Wschodni	Timor-Leste	Восточный Тимор	東ティモール
+TM	39.86	58.68	Turkmenistan	Turkmenistán	Turkménistan	Turkmenistan	טורקמניסטן	تركمانستان	土库曼斯坦	Turkmenistan	Turkmenistan	Turquemenistão	Turkmenistan	Turkmenistan	Туркмения	トルクメニスタン
+TN	33.69	9.01	Tunisia	Túnez	Tunisie	Tunesien	תוניסיה	تونس	突尼斯	Tunisia	Tunesië	Tunísia	Tunezja	Tunisia	Тунис	チュニジア
+TR	39.35	34.51	Turkey	Turquía	Turquie	Türkei	טורקיה	تركيا	土耳其	Turchia	Turkije	Turquia	Turcja	Turkey	Турция	トルコ
+TT	11.00	-60.92	Trinidad and Tobago	Trinidad y Tobago	Trinité-et-Tobago	Trinidad und Tobago	טרינידד וטובגו	ترينيداد وتوباغو	特立尼达和多巴哥	Trinidad e Tobago	Trinidad en Tobago	Trinidad e Tobago	Trynidad i Tobago	Trinidad and Tobago	Тринидад и Тобаго	トリニダード・トバゴ
+TW	23.65	120.87	Taiwan	República de China	Taïwan	Republik China	טאיוואן	تايوان	中华民国	Taiwan	Taiwan	Taiwan	Republika Chińska	Taiwan	Тайвань	中華民国
+TZ	-6.05	34.96	Tanzania	Tanzania	Tanzanie	Tansania	טנזניה	تنزانيا	坦桑尼亚	Tanzania	Tanzania	Tanzânia	Tanzania	Tanzania	Танзания	タンザニア
+UA	49.72	32.14	Ukraine	Ucrania	Ukraine	Ukraine	אוקראינה	أوكرانيا	乌克兰	Ucraina	Oekraïne	Ucrânia	Ukraina	Ukraine	Украина	ウクライナ
+UG	1.97	32.95	Uganda	Uganda	Ouganda	Uganda	אוגנדה	أوغندا	乌干达	Uganda	Oeganda	Uganda	Uganda	Uganda	Уганда	ウガンダ
+US	39.54	-97.48	United States of America	Estados Unidos	États-Unis	Vereinigte Staaten	ארצות הברית	الولايات المتحدة	美国	Stati Uniti d'America	Verenigde Staten van Amerika	Estados Unidos	Stany Zjednoczone	United States of America	США	アメリカ合衆国
+UY	-32.96	-55.97	Uruguay	Uruguay	Uruguay	Uruguay	אורוגוואי	الأوروغواي	乌拉圭	Uruguay	Uruguay	Uruguai	Urugwaj	Uruguay	Уругвай	ウルグアイ
+UZ	41.69	64.01	Uzbekistan	Uzbekistán	Ouzbékistan	Usbekistan	אוזבקיסטן	أوزبكستان	乌兹别克斯坦	Uzbekistan	Oezbekistan	Uzbequistão	Uzbekistan	Uzbekistan	Узбекистан	ウズベキスタン
+VE	7.18	-64.60	Venezuela	Venezuela	Venezuela	Venezuela	ונצואלה	فنزويلا	委内瑞拉	Venezuela	Venezuela	Venezuela	Wenezuela	Venezuela	Венесуэла	ベネズエラ
+VN	21.72	105.39	Vietnam	Vietnam	Viêt Nam	Vietnam	וייטנאם	فيتنام	越南	Vietnam	Vietnam	Vietname	Wietnam	Vietnam	Вьетнам	ベトナム
+VU	-15.37	166.91	Vanuatu	Vanuatu	Vanuatu	Vanuatu	ונואטו	فانواتو	瓦努阿图	Vanuatu	Vanuatu	Vanuatu	Vanuatu	Vanuatu	Вануату	バヌアツ
+XK	42.59	20.86	Kosovo	Kosovo	Kosovo	Kosovo	קוסובו	كوسوفو	科索沃	Kosovo	Kosovo	Kosovo	Kosowo	Kosovo	Республика Косово	コソボ共和国
+YE	15.33	45.87	Yemen	Yemen	Yémen	Jemen	תימן	اليمن	也门	Yemen	Jemen	Iémen	Jemen	Yemen	Йемен	イエメン
+ZA	-29.71	23.67	South Africa	Sudáfrica	Afrique du Sud	Südafrika	דרום אפריקה	جنوب أفريقيا	南非	Sudafrica	Zuid-Afrika	África do Sul	Południowa Afryka	South Africa	ЮАР	南アフリカ共和国
+ZM	-14.66	26.40	Zambia	Zambia	Zambie	Sambia	זמביה	زامبيا	赞比亚	Zambia	Zambia	Zâmbia	Zambia	Zambia	Замбия	ザンビア
+ZW	-18.91	29.93	Zimbabwe	Zimbabue	Zimbabwe	Simbabwe	זימבבואה	زيمبابوي	津巴布韦	Zimbabwe	Zimbabwe	Zimbábue	Zimbabwe	Zimbabwe	Зимбабве	ジンバブエ

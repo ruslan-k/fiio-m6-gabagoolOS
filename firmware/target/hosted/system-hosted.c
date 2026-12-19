@@ -66,8 +66,20 @@ uintptr_t *stackend;
 bool os_file_exists(const char *ospath);
 extern const char rbversion[];
 
+/* apps/sloppy/sloppy.c: the player's log told the system stopped us */
+extern void sloppy_said_stopped(void) __attribute__((weak));
+
 static void sig_handler(int sig, siginfo_t *siginfo, void *context)
 {
+    /* The system stopping us (a reboot from a shell, init's shutdown) is no crash: said in the
+     * player's log as a restart, so the next start sends no report, and gone without the crash
+     * screen */
+    if (sig == SIGTERM)
+    {
+        if (sloppy_said_stopped) sloppy_said_stopped();
+        sync();
+        _exit(0);
+    }
     /* safe guard variable - we call backtrace() only on first
      * UIE call. This prevent endless loop if backtrace() touches
      * memory regions which cause abort

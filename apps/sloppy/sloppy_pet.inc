@@ -1,8 +1,8 @@
 /* LCD-inspired virtual pet, mini-games, and persistent care. GPLv2+. */
 #include "sloppy_pet_state.h"
 
-#define PET_FILE ROCKBOX_DIR "/sloppy/pet.dat"
-#define PET_TEMP ROCKBOX_DIR "/sloppy/pet.tmp"
+#define PET_FILE ROCKBOX_DIR "/gabagool/pet.dat"
+#define PET_TEMP ROCKBOX_DIR "/gabagool/pet.tmp"
 #define PET_BG 0x172a19
 #define PET_LCD 0xb5c68a
 #define PET_DARK 0x243b2b
@@ -96,7 +96,7 @@ static unsigned pet_roll(void)
 
 /* How it went, on its grave until a new pet: kept in a file of its own so
  * the saved pet's layout stays as it is. */
-#define PET_ENDING ROCKBOX_DIR "/sloppy/pet-ending.txt"
+#define PET_ENDING ROCKBOX_DIR "/gabagool/pet-ending.txt"
 static char pet_ending[64];
 static bool pet_ending_read;
 static const char *pet_ending_text(void)
@@ -150,7 +150,7 @@ static uint32_t pet_clock(void)
 
 static bool pet_save(void)
 {
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     pet.checksum = sl_pet_checksum(&pet);
     int fd = open(PET_TEMP, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return false;

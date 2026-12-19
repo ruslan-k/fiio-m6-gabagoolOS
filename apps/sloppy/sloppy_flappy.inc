@@ -1,35 +1,10 @@
-/* Flappy Bird. GPLv2+.
- *
- * The game everyone knows: tap (or press Play or Next) and the bird flaps
- * up; let go and it falls. Fly through the gaps in the pipes; each pair
- * passed is a point. Hit a pipe or the ground and it is over: the score,
- * the best, a medal at 10, 20, 30 and 40, and Play to go again at once.
- * Day or night and the bird's colour are drawn at random every round.
- *
- * The rules are the original's, measured in art pixels (the world is
- * 160 x 267 of them, three screen pixels each; the original's is 144 x 256,
- * so its numbers carry over as they are):
- *   gravity 450 px/s^2, a flap sets the fall speed to -135 px/s, the fall
- *   tops out at 150 px/s; the pipes come at 60 px/s, 72 px apart, each with
- *   a gap of 50 px set at random between 20 % and 56 % of the sky's height.
- * At 60 frames a second that is one art pixel a frame, as the original.
- * The bird points up 25 degrees while it climbs and noses down as it falls.
- *
- * The rules step at a fixed 120 times a second whatever the frame rate,
- * so a slow frame never lets the bird through a pipe. A tap flaps in the
- * event that brings it, never waiting for a frame. A hit is a drawn pixel
- * of the bird, turned as it is drawn, on a pipe or the ground.
- *
- * The screen is one canvas. Each frame redraws only what changed: the
- * columns of a pipe whose colour moved, the ground's stripes, the bird,
- * the score. The still scenery (day and night) is drawn once and kept.
- *
- * Locking the player, pulling a panel down or leaving pauses a round;
- * Play carries on. The best score is kept on the card (flappy.txt). */
+/* Flappy Bird. GPLv2+. The original's rules in art pixels (160 x 267 here, 144 x 256
+ * there, so its numbers carry over). The rules step at a fixed 120 Hz so a slow frame
+ * never lets the bird through a pipe; each frame redraws only what changed. */
 
 #include "sloppy_flappy_art.inc"
 
-#define FL_FILE    ROCKBOX_DIR "/sloppy/flappy.txt"
+#define FL_FILE    ROCKBOX_DIR "/gabagool/flappy.txt"
 #define FL_STEP    (1.0f / 120)
 #define FL_GRAVITY 450.0f                   /* art px/s^2 */
 #define FL_FLAP    (-135.0f)                /* art px/s */
@@ -103,7 +78,7 @@ static void fl_save(void)
 {
     char b[32];
     int n = snprintf(b, sizeof b, "FLB1 %d\n", fl_best);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(FL_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, n) == n;
@@ -111,7 +86,7 @@ static void fl_save(void)
     if (!ok || rename(FL_FILE ".tmp", FL_FILE) < 0) remove(FL_FILE ".tmp");
 }
 
-/* ------------------------------------------------------- pixel words */
+/* pixel words */
 /* Latin letters in capitals (the panel's words), as the original's are;
  * other scripts as they are */
 static void fl_upper(const char *s, char *o, size_t n)
@@ -210,7 +185,7 @@ static void fl_text_draw(uint16_t *px, const struct fb_rect *clip, const struct 
     }
 }
 
-/* ----------------------------------------------------- what is drawn */
+/* what is drawn */
 static int fl_cam_px(void) { return (int)floor(fl.cam * FB_S); }
 static int fl_pipe_sx(const struct fl_pipe *p, int cam) { return p->x * FB_S - cam; }
 static const uint16_t (*fl_bird_map(void))[FB_BIRD_W] { return (const uint16_t (*)[FB_BIRD_W])fb_bird_px[fl.colour][fl.wing]; }
@@ -404,7 +379,7 @@ static void fl_compose(const struct fb_rect *r)
     fl_ov_draw(fl_px, &k, &fl_ov_now);
 }
 
-/* ------------------------------------------------- the dirty places */
+/* the dirty places */
 #define FL_DIRTY 24
 static struct fb_rect fl_dirty[FL_DIRTY];
 static int fl_ndirty;
@@ -565,7 +540,7 @@ static void fl_draw(void)
     fl.d_score = sc;
 }
 
-/* ----------------------------------------------------------- the rules */
+/* the rules */
 static void fl_header_show(bool on);
 static void fl_pipe_place(struct fl_pipe *p, int x)
 {
@@ -799,7 +774,7 @@ static void fl_tick(lv_timer_t *tm)
     fl_draw();
 }
 
-/* ---------------------------------------------------------- the input */
+/* the input */
 static void fl_canvas_cb(lv_event_t *e)
 {
     (void)e;
@@ -842,7 +817,7 @@ static bool fl_key(int btn)
     return true;
 }
 
-/* ----------------------------------------------------------- the page */
+/* the page */
 static void fl_header_show(bool on)
 {
     lv_obj_t *hdr = fl.hdr;

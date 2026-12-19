@@ -1,20 +1,7 @@
-/*
- *  Slide to power off: hold the power button and the screen frosts over,
- *  whatever is on it (the lock screen too), with a liquid glass slider on
- *  top. Slide the knob across to turn the player off; Cancel, a press of
- *  the power button or half a minute untouched puts things back.
- *
- *  The glass is Control Center's (qp_glass_capture): the screen shrunk,
- *  blurred and tinted, grown back once, so the backdrop is a still
- *  picture. On it the track is a pane of lighter glass with a bright rim,
- *  a sheen across its top and a shadow along its bottom; the words have a
- *  highlight sweeping through them. The knob is a drop of brighter glass:
- *  dragged fast it stretches along the track and narrows, and let go short
- *  of the end it springs back, stretched by its speed, round again at rest.
- *
- *  Holding the button on for SL_POWER_FORCE_MS still turns the player off
- *  without any of this, for a touch screen that has stopped answering.
- */
+/* Slide to power off: holding the power button frosts the screen (lock screen too) under a glass
+ * slider; Cancel, the power button or half a minute untouched puts things back. The glass is
+ * Control Center's still picture (qp_glass_capture). Holding the button SL_POWER_FORCE_MS still
+ * powers off, for a touch screen that stopped answering. */
 
 #define PO_TRACK_W  432
 #define PO_TRACK_H  96                   /* thick enough to take a thumb and look it */
@@ -107,10 +94,9 @@ static void po_cancel_fade(void)
     lv_obj_set_style_opa(po.cancel, (lv_opa_t)v, 0);
     lv_obj_set_style_opa(po.cancel_label, (lv_opa_t)v, 0);
 }
-/* Coming and going, each part fades by itself: one layer the size of the
- * screen made every frame of it twice as slow as the R1 can draw. Coming,
- * the frost fades in over the screen as it was, still, so the page under
- * it is not drawn at all; going, over the page as it is now. */
+/* Coming and going, each part fades by itself: one screen-sized layer made every frame twice as
+ * slow as the R1 can draw. Coming, the frost fades in over the still screen so the page under it
+ * isn't drawn; going, over the page as it is now. */
 static void po_set_fade(void *o, int32_t v)
 {
     (void)o;
@@ -167,14 +153,9 @@ static void po_refr_start(lv_event_t *e)
     po_lens_draw();
 }
 
-/* The dark covers the whole screen, and the R1 cannot draw a whole screen
- * in a frame (about 55 ms with the glass): changed at once, every step of
- * it held the knob still for three frames. So the dim is in strips across,
- * and each frame brings the next strip down to the dark shown, which
- * moves towards the knob's at most PO_DARK_STEP a frame: a frame draws a
- * strip and the knob, and no two strips are more than a sweep's worth of
- * steps apart (14 of 255), too little to see. All the way dark takes two
- * seconds. */
+/* A whole screen takes ~55 ms with the glass, so the dim is in strips: each frame brings the next
+ * strip to the dark shown, which moves at most PO_DARK_STEP a frame, so strips differ by at most 14
+ * of 255, too little to see. Fully dark takes two seconds. */
 static bool po_sweep_step(void)
 {
     int d = po.dark - po.shown;
@@ -200,12 +181,9 @@ static void po_sweep(lv_timer_t *t)
     if (!po_sweep_step()) lv_timer_pause(t);   /* all of it there */
 }
 
-/* The knob at x along the track, w wide: the words fade as it covers them,
- * the track's rim fades out over the whole way, and everything but the
- * slider goes dark with it, as on the phone, so at the end only the slider
- * is lit; let go short and it all comes back.
- * The dark is the dim under the slider made deeper, not a second layer
- * to blend. */
+/* The knob at x along the track, w wide: the words fade as it covers them, the rim fades out, and
+ * everything but the slider darkens with it; let go short and it all comes back. The dark is the
+ * dim under the slider made deeper, not a second layer. */
 static void po_place(int x, int w)
 {
     po.x = x < 0 ? 0 : x > PO_TRAVEL ? PO_TRAVEL : x;
@@ -222,10 +200,9 @@ static void po_place(int x, int w)
     if (left + ww > PO_TRACK_W - PO_INSET + po.grow / 2) left = PO_TRACK_W - PO_INSET + po.grow / 2 - ww;
     po.kx = left; po.ky = (PO_TRACK_H - h) / 2; po.kw = ww; po.kh = h;
     lv_obj_set_pos(po.knob, left, po.ky);
-    /* the words and the rim span the track: each change to them redraws
-     * all of it, so they too fade in 16 steps, set only when they change.
-     * Their own text and image opacity, not the object's: that drew each
-     * through a layer of its own, every frame. */
+    /* the words and the rim span the track, so each change redraws all of it: they fade in 16
+     * steps, set only on a change, by their own text and image opacity (the object's drew each
+     * through a layer of its own every frame). */
     int fade = 255 - po.x * 255 * 2 / PO_TRAVEL;
     fade = fade <= 0 ? 0 : (fade + 8) / 16 * 16 > 255 ? 255 : (fade + 8) / 16 * 16;
     if (po.words_opa != fade)
@@ -288,12 +265,9 @@ static void po_glass(bool on)
 
 static void po_spring_x(void *o, int32_t v) { (void)o; po_place(v, po.w); }
 
-/* Let go short of the end, the knob goes back as a spring takes it:
- * critically damped, from the speed the finger had back towards the
- * start (none on towards the end: where it was let go decides), so it
- * neither jumps at the start nor rings at the end, and never goes past
- * the start. It stretches with its own speed as it did with the finger's,
- * the stretch it was let go with easing off, and is round at rest. */
+/* Let go short, the knob springs back critically damped from the finger's speed back toward the
+ * start (none toward the end), so it neither jumps nor rings and never passes the start. Its
+ * stretch eases off with its speed; round at rest. */
 #define PO_SPRING    18.0f               /* per second */
 #define PO_SPRING_MS 480                 /* by then within half a pixel */
 static int po_stretch(int32_t speed)
@@ -318,10 +292,9 @@ static void po_shine_x(void *o, int32_t v)
     lv_obj_set_x(po.shine_words, -v);    /* the bright copy stays over the words */
 }
 
-/* Turned off from the main loop (sl_power_tick), not from in here: the
- * goodbye screen draws with lv_timer_handler, which does nothing when
- * called from inside its own timers, so it stood still for its whole
- * chime. The slider stays up until then, so nothing shows in between. */
+/* Turned off from the main loop (sl_power_tick), not from here: the goodbye screen draws with
+ * lv_timer_handler, which does nothing inside its own timers. The slider stays up until then, so
+ * nothing shows in between. */
 static void po_off_async(void *u)
 {
     (void)u;
@@ -639,12 +612,9 @@ static void po_offer(void)
     po.timer = lv_timer_create(po_tick, 500, NULL);
     if (po.predim)
     {
-        /* The dim at rest put into the frost once, as the dark strips drew
-         * it (LVGL's own mix, so it looks the same), now the glass above
-         * has been made from the frost as it was: coming and going, each
-         * frame then blends the frost alone, not the frost and then a
-         * screen of dark over it. The strips keep only the dark the slide
-         * adds. Control Center takes its own glass next time (po_close_now). */
+        /* The resting dim put into the frost once (LVGL's own mix), after the glass above was made
+         * from the plain frost: each frame blends the frost alone, the strips keep only the slide's
+         * dark. Control Center takes its own glass next time (po_close_now). */
         for (int i = 0; i < W * H; i++) qp_glass_px[i] = lv_color_16_16_mix(0, qp_glass_px[i], (uint8_t)po.dim0);
         lv_image_cache_drop(&qp_glass_img);
     }

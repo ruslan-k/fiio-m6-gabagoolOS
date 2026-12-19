@@ -1,9 +1,7 @@
 # Credits and licences
 
 GabagoolOS is free software under the GNU General Public License, version 2
-or (at your option) any later version. The full text is in `docs/COPYING` in the source tree; [LICENSE](LICENSE) points to it.
-
-The paths below refer to the source in this repository.
+or (at your option) any later version. The full text is in `docs/COPYING`.
 
 ## What it is built on
 
@@ -24,12 +22,6 @@ The paths below refer to the source in this repository.
   `COPYING` files are beside them.
 - The Game Boy core in `apps/sloppy/gb` is Rockbox's **rockboy** (from gnuboy),
   GPL v2.
-- For Ogg, Opus and FLAC internet radio, copies of Rockbox's decoders:
-  **Tremor** (Xiph.org, BSD-style, `apps/sloppy/tremor/COPYING`), **libopus**
-  (Xiph.org and Skype, BSD, in each file's header, `apps/sloppy/opus`) and the
-  FLAC decoder from Rockbox's libffmpegFLAC (LGPL v2.1 or later,
-  `apps/sloppy/flac/COPYING`). Each folder's `README.gabagool` lists what
-  changed.
 
 ## Fonts (SIL Open Font License 1.1)
 
@@ -37,8 +29,9 @@ The paths below refer to the source in this repository.
 - **Shrikhand**, Jonny Pinhorn.
 - **Noto Sans Hebrew**, **Noto Sans Arabic** and **Noto Sans SC**
   (Simplified Chinese, plus the traditional forms and Japanese kanji in the
-  letter packs), **Noto Sans KR** (Korean) and **Noto Sans Thai**, Google and
-  the Noto Project Authors.
+  letter packs), Google.
+- **Noto Sans KR** (Korean: every modern Hangul syllable and the jamo) and
+  **Noto Sans Thai**, in the letter packs, Google.
 - **Montserrat** (LVGL's built-in symbol font), Julieta Ulanovsky.
 
 Licence texts: `sloppy-dev/fonts-src/` and `apps/sloppy/fonts/`.
@@ -65,14 +58,7 @@ Licence texts: `sloppy-dev/fonts-src/` and `apps/sloppy/fonts/`.
   directory. **ip-api.com** answers "which country am I in" for Radio near you.
 - **AutoEq** by Jaakko Pasanen (https://github.com/jaakkopasanen/AutoEq):
   headphone correction profiles, fetched from GitHub.
-- **MusicBrainz** (https://musicbrainz.org) and the **Cover Art Archive**
-  (https://coverartarchive.org): finding and fetching missing album covers.
-- **ListenBrainz** (https://listenbrainz.org) and **Last.fm**
-  (https://www.last.fm): scrobbling, with your own account.
-- **Apple's podcast directory** (iTunes Search) for finding podcasts, and the
-  feeds you add.
-- Your own **Subsonic / Navidrome** and **Audiobookshelf** servers, when you
-  sign in to one.
+- **ListenBrainz** (https://listenbrainz.org): scrobbling, with your own token.
 - **NTP** (pool.ntp.org, time.windows.com): the clock.
 
 No analytics, no tracking, no accounts with us.

@@ -1,24 +1,6 @@
-/* The phone remote, on the interface's side: the network thread hands over
- * one /api request at a time (sl_net_remote_take) and this answers it in
- * JSON on the interface's own thread, the only one that may touch the
- * player. Turned on from the Wi-Fi page, for this session only: anyone on
- * the same Wi-Fi can open the page while it is on. The page is an app a
- * phone can keep on its home screen (sloppy_remote_page.h, made from
- * sloppy-dev/remote/remote.html). Included by sloppy.c after the search
- * and taste code it uses.
- *
- * What the page asks, all GET:
- *   /api/now                     what plays (polled; cheap: no card access)
- *   /api/hello                   its words in the player's language, the accent
- *   /api/cmd?c=toggle|next|prev|up|down|love|shuffle|repeat|shot
- *   /api/seek?ms=  /api/vol?v=   a place in the song, a volume (0-100)
- *   /api/queue                   what plays after this one
- *   /api/jump?k=&r=              play the k-th of them (r: the list it saw)
- *   /api/search?q=  /api/play?t=&m=now|next|queue
- *   /api/update                  the software update's state, in a line of the player's words
- * and POST /update, an update file as the body (sloppy_net.c takes it to the card).
- * All but /api/hello only from a paired phone: sloppy_net.c answers
- * /pair itself, and this shows the code it makes (rm_pair_poll). */
+/* The phone remote, on the interface thread (the only one that may touch the player):
+ * GET /api/now (polled, no card access), hello, cmd, seek, vol, queue, jump, search,
+ * play, update, answered in JSON; all but /api/hello only from a paired phone. */
 #ifdef HAVE_ALBUMART
 #include "recorder/albumart.h"
 #endif
@@ -173,7 +155,7 @@ static void rm_hello(char *b, size_t n)
 {
     int lang = global_settings.sloppy_language;
     char *p = b, *end = b + n - 1;
-    uint32_t d = sl_accent_on(0x18202b, 30), dt = sl_accent_on(0x18202b, 45),
+    uint32_t d = sl_accent_on(0x181818, 30), dt = sl_accent_on(0x181818, 45),
              l = sl_accent_on(0xffffff, 30), lt = sl_accent_on(0xffffff, 45);
     sl_net_remote_tint(sl_accent(), sl_ink_on(sl_accent()));
     p = rm_fmt(p, end,

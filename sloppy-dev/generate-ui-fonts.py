@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate SloppyOS UI fonts with matching static Hebrew weights.
+"""Regenerate GabagoolOS UI fonts with matching static Hebrew weights.
 
 Requires fontTools and lv_font_conv. Run from anywhere; the source tree is
 resolved relative to this script. Set LV_FONT_CONV to the converter path.

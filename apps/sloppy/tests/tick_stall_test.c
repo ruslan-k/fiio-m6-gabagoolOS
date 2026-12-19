@@ -1,13 +1,6 @@
-/* Run with run-tick-stall-test.sh (Linux: timer_create; on a Mac it runs
- * in the R1's build VM). The real firmware/target/hosted/kernel-unix.c,
- * its Rockbox headers stood in for by empty ones.
- *
- * a test R1 froze in Your taste (3 Nov): its log's time stood at 113 s while
- * the watchdog counted 20 s stuck, every Rockbox thread asleep waiting for a
- * tick. The timer thread waited for the tick lock, and while anything kept
- * that lock the clock stopped, and every sleep, timeout and fade with it.
- * Now the tick counts and wakes the scheduler whoever holds the lock; its
- * tasks wait for the next one. */
+/* Run with run-tick-stall-test.sh (Linux timer_create: the build VM on a Mac), on the
+ * real kernel-unix.c. While anything holds the tick lock the tick must still count
+ * and wake the scheduler, or every sleep and timeout stops; its tasks wait a tick. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <stdarg.h>

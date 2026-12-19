@@ -51,6 +51,18 @@ g.song(os.path.join(sys.argv[2], 'id3.mp3'), 'Title', 'Artist', 'Album', 'AA', 3
        [('TDOR', '1969-02-28'), ('TORY', '1970'), ('TXXX', 'originalyear\x001971')])
 g.flac(os.path.join(sys.argv[2], 'orig.flac'), ['TITLE=T', 'DATE=1999', 'ORIGINALDATE=1969-02-28', 'ORIGINALYEAR=1970'])
 g.flac(os.path.join(sys.argv[2], 'cue.flac'), ['TITLE=Inside', 'ARTIST=Cue Artist', 'CUESHEET=' + g.SHEET % ('Sheet inside', 'Inside.flac')])
+# FLACs with a PICTURE block: a short description, and one longer than the
+# reader's buffer (bug 0b: its picture size was read from past the buffer)
+def picture(path, desc):
+    jpg = b'\xff\xd8\xff\xe0' + b'\x00\x10JFIF\x00' + bytes(400) + b'\xff\xd9'
+    mime = b'image/jpeg'
+    pic = struct.pack('>II', 3, len(mime)) + mime + struct.pack('>I', len(desc)) + desc + struct.pack('>IIIII', 500, 500, 24, 0, len(jpg)) + jpg
+    g.flac(path, ['TITLE=Pic', 'ARTIST=A'])
+    b = bytearray(open(path, 'rb').read())
+    b[b.index(b'\x84', 4 + 4 + 34)] = 0x04          # the comments are no longer the last block
+    open(path, 'wb').write(bytes(b) + bytes([0x86]) + struct.pack('>I', len(pic))[1:] + pic + bytes(64))
+picture(os.path.join(sys.argv[2], 'pic.flac'), b'Front')
+picture(os.path.join(sys.argv[2], 'pic-long.flac'), b'x' * 700)
 w = wave.open(os.path.join(sys.argv[2], 't.wav'), 'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b''.join(struct.pack('<hh', int(8000 * math.sin(i * 0.06)), 0) for i in range(22050))); w.close()
 PY
@@ -97,8 +109,13 @@ for s in id3.mp3 orig.flac tagged.m4a; do
     else echo "FAIL $s: original release year not read"; "$B/meta-fuzz" 0 "$S/$s" | head -1; status=1; fi
 done
 "$B/meta-fuzz" -1 "$test_dir"/meta/* >/dev/null 2>"$work/err" || { echo "FAIL: a file in meta/"; tail -20 "$work/err"; status=1; }
+# both FLAC pictures found where they are: 413 bytes of JPEG each
+for s in pic.flac pic-long.flac; do
+    if "$B/meta-fuzz" 0 "$S/$s" 2>"$work/err" | grep -q "picture at [0-9]*, 413 bytes$"; then echo "ok  $s: its picture found"
+    else echo "FAIL $s: picture not found where it is"; "$B/meta-fuzz" 0 "$S/$s"; cat "$work/err"; status=1; fi
+done
 for s in "$S"/*; do
     if "$B/meta-fuzz" "${1:-4000}" "$s" >/dev/null 2>"$work/err"; then echo "ok  $(basename "$s"): ${1:-4000} damaged copies read"
-    else echo "FAIL $(basename "$s"):"; grep -m3 -E 'ERROR: AddressSanitizer|runtime error|HANG|SUMMARY' "$work/err"; status=1; fi
+    else echo "FAIL $(basename "$s"):"; grep -m3 -E 'ERROR: AddressSanitizer|runtime error|HANG|SUMMARY|PICTURE OUT' "$work/err"; status=1; fi
 done
 exit $status

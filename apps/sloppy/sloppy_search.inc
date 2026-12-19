@@ -1,8 +1,6 @@
 /* GabagoolOS search. GPLv2+. Included by sloppy.c after the history.
- * Letters come from the keyboard (sloppy_kb.inc: typed, glided, in either
- * of the two chosen languages) or from a letter drawn with a finger.
- * Results narrow as each letter is added: artists, albums, then songs (a
- * bounded list that plays from the tapped row). */
+ * Results narrow as each letter is added: artists, albums, then a bounded
+ * list of songs. */
 #include "sloppy_search_state.h"
 #include "sloppy_swipe_type.h"
 
@@ -54,7 +52,7 @@ static bool search_hides_mini(void)
     return sq_page && sq_kb_shown && npages && pages[npages - 1] == sq_page;
 }
 
-/* ------------------------------------------------------------ results */
+/* results */
 static int *sq_scores;
 static int sq_cmp(const void *a, const void *b)
 {
@@ -146,7 +144,7 @@ static void sq_see_all_row(int n, bool artists)
     on_click(r, sq_see_all_cb, (void *)(intptr_t)(artists ? 0 : 1));
 }
 
-/* ---------------------------------------------------- settings index */
+/* settings index */
 struct sq_setting { const char *name, *where, *words; intptr_t code; };
 static const struct sq_setting sq_settings[] = {
     { "Bluetooth", "Connections", "headphones pair speaker audio output codec", ACT_BLUETOOTH },
@@ -174,7 +172,8 @@ static const struct sq_setting sq_settings[] = {
     { "Mono", "Sound", "mono one channel single ear left right stereo", 0x2000d },
     { "DAC filter", "Sound", "dither hi-res sharp slow nos non-oversampling oversampling", 0x2000d },
     { "Sound effects", "Sound", "interface taps clicks game notification", 0x2000a },
-    { "Theme", "Customization", "dark light true black zule oled", 0x20004 },
+    { "Themes", "Settings", "theme look looks style save switch zule preset", 0x2002f },
+    { "Colours", "Customization", "theme dark light true black oled navy blue charcoal grey colour color", 0x20004 },
     { "Rounded corners", "Theme", "screen corners round rounded square edges phone", 0x20004 },
     { "Accent color", "Customization", "colour wheel tint", 0x20005 },
     { "Home layout", "Customization", "cards tiles list pull refresh", 0x20009 },
@@ -191,10 +190,12 @@ static const struct sq_setting sq_settings[] = {
     { "Status bar", "Customization", "now playing clock battery volume time", 0x20016 },
     { "Show the album", "Now Playing", "album line title artist record song lines three", 0x20016 },
     { "Loved songs", "Customization", "heart star favourite favorite love", 0x20016 },
-    { "Cover Flow", "Customization", "vertical horizontal upright sideways albums", 0x2001a },
+    { "Cover Flow", "Customization", "vertical horizontal upright sideways albums other way left right", 0x2001a },
     { "USB mode screen", "Customization", "usb computer dog gabagool classic plug picture", 0x2002c },
     { "Lock screen", "Customization", "lock screen off disable swipe unlock no lock wake straight", 0x2000b },
     { "Screensaver", "Customization", "screen saver idle floating cover square album clock burn in always on display", 0x20028 },
+    { "About", "Settings", "about version credits licence license source code small gaps sloppyjoo tyelam tape rockbox lvgl gpl", 0x2002e },
+    { "Start picture", "Customization", "boot logo bootlogo splash start up startup picture photo image own custom", 0x2002d },
     { "Language", "Customization", "english spanish french german hebrew arabic chinese", 0x20013 },
     { "Text size", "Customization", "font large bigger smaller", 0x20014 },
     { "Keyboards", "Customization", "keyboard layout globe second language qwertz azerty pinyin hebrew arabic russian", 0x20020 },
@@ -207,6 +208,7 @@ static const struct sq_setting sq_settings[] = {
     { "Buttons", "Controls", "play key next key hold previous", 0x2000e },
     { "Headset controls", "Controls", "remote bluetooth wired", 0x2000e },
     { "Double tap to wake", "Controls", "touch tap twice wake screen off dark keys", 0x2000e },
+    { "Keys work with the screen off", "Controls", "locked lock screen dark next previous skip track volume buttons keys without waking", 0x2000e },
     { "Upside down", "Buttons", "rotate rotation turn 180 flip upside down orientation left handed keys other side", 0x2000e },
     { "Notification Center", "Controls", "shortcuts control centre quick", 0x2000f },
     { "Notifications", "Controls", "toasts banners history alerts messages", 0x2000f },
@@ -432,7 +434,7 @@ static void sq_run(void)
            (unsigned long)(sl_ms() - started));
 }
 
-/* --------------------------------------------------------- the input */
+/* the input */
 static void sq_changed(void)
 {
     sq_search_at = lv_tick_get() + 140;          /* let a quick run of taps finish */
@@ -476,10 +478,9 @@ static void sq_clear_cb(lv_event_t *e)
     if (sq_kbd) kb_bar_clear(sq_kbd);
 }
 
-/* The words a glide can become, beside the keyboard's dictionary: the
- * library's titles, artists and albums (or the settings' names), read a
- * few hundred tracks per tick while the page is open, so a first glide
- * never waits for all of it. */
+/* Glide words from the library's titles, artists and albums, read a few
+ * hundred tracks per tick while the page is open so a first glide never
+ * waits for all of it. */
 static bool sq_kb_more(struct kb *kb)
 {
     if (kb->voc_more == 0)
@@ -788,12 +789,8 @@ static void search_page_in(int scope)
     if (mini) lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN);
 }
 
-/* ------------------------------------------------ Settings' search bubble
- * A small capsule under the Settings title. Tapped, it springs open into
- * the search bar, the way an island grows: a quick overshoot from its own
- * size to the bar's, then the keyboard rises under it. Only that one small
- * object moves and resizes (no page slides past), so it stays smooth on
- * the R1's software renderer. */
+/* Settings' search bubble: only this one small object moves and resizes (no
+ * page slides past), so it stays smooth on the R1's software renderer. */
 #define SQB_W 180
 #define SQB_H 46
 static lv_obj_t *sqb;                  /* the growing bubble, on the top layer */
@@ -876,13 +873,9 @@ static void settings_search_pill(lv_obj_t *body)
     lv_obj_remove_flag(pill, LV_OBJ_FLAG_EVENT_BUBBLE);
 }
 
-/* Where a toast or a banner settles. One rule everywhere: it floats over
- * content, never over a control or the status bar. That is just above the
- * mini player, or above whatever holds the bottom of the screen (the
- * picking bar, a keyboard), so a page's header, its chips and its back
- * button stay in reach. Now Playing and the queue are controls down to the
- * bottom edge, so there it sits under their header, over the art. Returns
- * +1 when it sits at the bottom (it rises into place), -1 at the top. */
+/* Where a toast or banner settles: over content, never over a control or the
+ * status bar (above the mini player or whatever holds the bottom; under the
+ * header on Now Playing and the queue). +1 at the bottom, -1 at the top. */
 static int sl_overlay_place(lv_obj_t *o, int top)
 {
     if (cf_is_open()) { lv_obj_align(o, LV_ALIGN_TOP_MID, 0, top); return -1; }

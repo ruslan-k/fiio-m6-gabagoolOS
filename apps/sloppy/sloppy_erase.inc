@@ -1,16 +1,6 @@
-/* GabagoolOS: erase GabagoolOS's own data (P68). GPLv2+. Included by
- * sloppy.c after Settings.
- *
- * Settings > Advanced > Erase GabagoolOS data lists what goes and what
- * stays, then marks the card and restarts. At the start, before anything
- * of ours is read, the whole .rockbox/sloppy folder is set aside in one
- * rename (font packs and the Gabagool clip are moved back: they came with
- * the player or from its owner), the settings go back to how they came,
- * and the folder set aside is deleted on a thread of its own
- * (sl_net_erase_start), so the player is in use at once even with
- * thousands of cover thumbnails. Nothing outside .rockbox/sloppy is
- * touched: music, playlists, pictures, books, games, Wi-Fi networks and
- * Bluetooth pairings all stay. */
+/* GabagoolOS: erase GabagoolOS's own data. GPLv2+. At start, before anything
+ * of ours is read, .rockbox/gabagool is set aside in one rename (font packs and
+ * the Gabagool clip moved back) and deleted on its own thread. */
 
 static const char *er_root = ROCKBOX_DIR;   /* the tests point it at their own card */
 static const char *const er_keep[] = { "fonts", "gabagool.wav", "gabagool.vid" };
@@ -20,13 +10,13 @@ static const char *const er_keep[] = { "fonts", "gabagool.wav", "gabagool.vid" }
 static bool er_apply(void)
 {
     char mark[MAX_PATH], from[MAX_PATH], to[MAX_PATH], a[MAX_PATH], b[MAX_PATH];
-    snprintf(mark, sizeof mark, "%s/sloppy-erase", er_root);
+    snprintf(mark, sizeof mark, "%s/gabagool-erase", er_root);
     if (!file_exists(mark)) return false;
-    snprintf(from, sizeof from, "%s/sloppy", er_root);
+    snprintf(from, sizeof from, "%s/gabagool", er_root);
     int i;
     for (i = 0; i < 10; i++)
     {
-        snprintf(to, sizeof to, "%s/sloppy-erased%d", er_root, i);
+        snprintf(to, sizeof to, "%s/gabagool-erased%d", er_root, i);
         if (!dir_exists(to)) break;
     }
     if (i == 10 || (dir_exists(from) && rename(from, to) != 0))
@@ -39,6 +29,7 @@ static bool er_apply(void)
         rename(a, b);
     }
     settings_reset();
+    global_settings.sloppy_looks_kept = 1;   /* Theme 1, not the look kept from before */
     settings_save();
     settings_apply(true);
     remove(mark);
@@ -59,7 +50,7 @@ static void er_go_cb(lv_event_t *e)
 {
     (void)e;
     char mark[MAX_PATH];
-    snprintf(mark, sizeof mark, "%s/sloppy-erase", er_root);
+    snprintf(mark, sizeof mark, "%s/gabagool-erase", er_root);
     int fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     bool ok = fd >= 0 && write(fd, "1", 1) == 1;
     if (fd >= 0 && close(fd) != 0) ok = false;

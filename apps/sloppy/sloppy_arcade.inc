@@ -1,39 +1,10 @@
 /* ---- Arcade: Game Boy, Game Boy Color and NES cartridges from the card,
  * played inside GabagoolOS. GPLv2+.
  *
- * The cartridges live where Sonix keeps them: Games/GB, Games/GBC and
- * Games/NES at the card's top (and Games itself). The page lists each by its file's
- * name under its system, with its box art beside it when a picture of the
- * same name sits next to it (or in Games/Art), else the last moment it was
- * played. Their saves sit beside them as every other player's do (.sav);
- * where each was left, and the one state saved by hand, go in
- * Games/States.
- *
- * The game itself runs here, on the core in gb/ (gnuboy, by way of the
- * rockboy plugin) or in nes/ (Nofrendo, by way of retro-go): the page asks
- * it for each frame, scales the picture to the screen's width (the Game
- * Boy's 160 x 144 three times; the NES's 240 x 224, less the edges a TV
- * hid, twice), and plays its sound on the
- * mixer's voice channel while the music waits. The controls are drawn under
- * the picture: one finger at a time on this panel, so the Play key is A
- * and Next is B for jumping while the thumb holds the pad. Tap the
- * picture for the menu. Leaving, locking or a USB cable keeps the place.
- *
- * Held sideways (the menu's switch) the four side keys are along the top,
- * as a console's, and nothing is drawn on the screen but the game. From
- * the power key's end they are Left, B, A and Right (Volume up, Volume
- * down, Play and Next). Volume up, Volume down and
- * Play are read by one ADC on the R1 (button-r1.c: "jz adc keyboard"),
- * which hears one of them at a time; Next has a line of its own. So Right
- * goes with A or B, and Left with neither: the screen right of the
- * picture is A, for a jump while Left is held. Left of the picture is Up
- * (the half nearer the keys) and Down. Start and Select are in the menu
- * (a tap on the picture), pressed once from there. The picture is turned a
- * quarter, the same size in the middle. The menu stays upright, and with
- * it open the volume keys are the volume's again.
- *
- * Doom is still a classic Rockbox program; it runs outside this interface
- * and GabagoolOS comes back when it ends. */
+ * Cores: gb/ (gnuboy, by way of the rockboy plugin) and nes/ (Nofrendo, by way of retro-go).
+ * The panel reads one finger at a time, so the Play and Next keys are A and B. Sideways,
+ * Volume up, Volume down and Play share one ADC on the R1 (button-r1.c) that hears one key
+ * at a time; Next has its own line, so Right pairs with A or B and Left with neither. */
 #include "gb/gb.h"
 #include "nes/nesemu.h"
 
@@ -43,7 +14,7 @@ static void gm_opa_cb(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v,
 /* the card's top, where Games is: "" on the player (the harness keeps its
  * own sandboxed card) */
 static const char *arc_root = "";
-#define ARC_CFG     ROCKBOX_DIR "/sloppy/arcade.cfg"
+#define ARC_CFG     ROCKBOX_DIR "/gabagool/arcade.cfg"
 #define ARC_MAX     256
 #define ARC_SCALE   3
 #define ARC_PIC_W   (GB_W * ARC_SCALE)    /* 480: the screen's width */
@@ -103,7 +74,7 @@ static const char *const arc_pal_names[GB_PALETTES] = { "Classic", "Pocket", "Ba
 enum { ARC_FX_NONE, ARC_FX_GRID, ARC_FX_SCAN, ARC_FX_N };
 static const char *const arc_fx_names[ARC_FX_N] = { "Off", "Pixel grid", "Scanlines" };
 
-/* ---- settings and paths ---- */
+/* settings and paths */
 static void arc_cfg_load(void)
 {
     static bool loaded;
@@ -136,7 +107,7 @@ static void arc_cfg_save(void)
 {
     char b[MAX_PATH + 96];
     int n = snprintf(b, sizeof b, "ARCADE1 %d %d %d %d %d\n%s\n", arc_opt.pal, arc_opt.fx, arc_opt.cc, arc_opt.sound, arc_opt.side, arc_last);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(ARC_CFG ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, n) == n;
@@ -165,7 +136,7 @@ static void arc_save_base(const char *rom, char *out, size_t n)
     if (dot && dot > strrchr(out, '/')) *dot = 0;
 }
 
-/* ---- the list ---- */
+/* the list */
 static bool arc_is_rom(const char *f)
 {
     size_t n = strlen(f);
@@ -475,7 +446,7 @@ static void arc_scan_cb(lv_event_t *e)
     if (arc_page_obj && npages && pages[npages - 1] == arc_page_obj) arcade_page_at(true);
 }
 
-/* ---- playing ---------------------------------------------------------------- */
+/* playing */
 enum { ARC_K_DPAD = 0x0f };
 static struct {
     lv_obj_t *page, *screen, *pad, *arm[4], *arrow[4], *hub, *btn_a, *btn_b, *btn_sel, *btn_start, *btn_menu, *note;
@@ -560,10 +531,9 @@ static void arc_sound_start(void)
     mixer_channel_set_amplitude(PCM_MIXER_CHAN_VOICE, MIX_AMP_UNITY);
     mixer_channel_play_data(PCM_MIXER_CHAN_VOICE, arc_get_more, start, size);
 }
-/* The NES's sound in integers: made at the mixer's rate (or a half or a
- * quarter of it), each sample is copied in once or repeated; to keep the
- * ring about 45 ms full a frame gives up to 4 samples fewer or more (0.5 %
- * at 44.1 kHz, not heard), spread across it. */
+/* The NES's sound in integers, at the mixer's rate (or a half or quarter): each sample
+ * copied once or repeated; a frame gives up to 4 samples fewer or more (0.5 % at
+ * 44.1 kHz, not heard) to keep the ring about 45 ms full. */
 static void arc_sound_push_nes(const int16_t *src, int n)
 {
     int32_t fill = (int32_t)(arc_ring_w - arc_ring_r);
@@ -582,10 +552,8 @@ static void arc_sound_push_nes(const int16_t *src, int n)
     }
     arc_ring_w = w;
 }
-/* the frame's sound into the ring, at the mixer's rate. The ring is kept
- * about 45 ms full: a little fuller and the step through the source grows a
- * hair (0.5 % at most, not heard), a little emptier and it shrinks, so the
- * game's clock and the sound card's never drift apart. */
+/* the frame's sound into the ring at the mixer's rate, kept about 45 ms full by nudging
+ * the source step (0.5 % at most, not heard), so the game's and the card's clocks never drift */
 static void arc_sound_push(void)
 {
     static int16_t src[2048 * 2];
@@ -618,16 +586,12 @@ static void arc_sound_push(void)
     arc_ring_w = w;
 }
 
-/* ---- the picture ---- */
+/* the picture */
 static inline uint16_t arc_dim(uint16_t c) { return (uint16_t)(((c >> 1) & 0x7bef) + ((c >> 2) & 0x39e7)); }   /* 3/4 */
 static inline uint16_t arc_half(uint16_t c) { return (uint16_t)((c >> 1) & 0x7bef); }
-/* Sideways the picture is turned a quarter in the same buffer, 432 wide
- * and 480 tall on the upright panel. The player's right side (its keys)
- * is the top: a Game Boy pixel (gx, gy) is at panel row 3 gx, column
- * 431 - 3 gy; with the screen set upside down (Settings > Buttons) the
- * keys are on the other side and it turns the other way. Each panel row
- * is one Game Boy column, read down the picture. The screen's lines (the
- * effects' third line of each pixel) are columns here. */
+/* Sideways the picture is turned a quarter in the same buffer (432 x 480 on the upright
+ * panel), keys at the top: Game Boy pixel (gx, gy) is panel row 3 gx, column 431 - 3 gy,
+ * mirrored when the screen is set upside down. The effects' lines are columns here. */
 static bool arc_side_cw(void) { return sl_flipped; }
 /* A Start over that could not open the card again freed the NES's picture
  * (the Game Boy's stays, a static): black until the game is quit. */
@@ -804,7 +768,7 @@ static void arc_keep_place(void)
     arc_core->battery_save();
 }
 
-/* ---- keys: the panel under the finger, and the Play and Next keys ---- */
+/* keys: the panel under the finger, and the Play and Next keys */
 static bool arc_on_top(void) { return arc.page && npages && pages[npages - 1] == arc.page; }
 static bool arc_playing(void) { return arc_on_top() && !arc.paused && arc_core->running(); }
 static bool arc_side_playing(void) { return arc_opt.side && arc_playing() && !overlay_visible(); }
@@ -877,7 +841,7 @@ static void arc_show_keys(void)
     unsigned changed = k ^ arc.shown;
     arc.shown = k;
     static const unsigned arm_key[4] = { GB_UP, GB_RIGHT, GB_DOWN, GB_LEFT };
-    uint32_t acc = sl_zune() ? ZN_PINK : C_ACCENT_UI, ink = sl_theme() == 1 && !sl_zune() ? 0x43576a : 0xb3bfcb;
+    uint32_t acc = sl_zune() ? ZN_PINK : C_ACCENT_UI, ink = sl_theme() == 1 && !sl_zune() ? 0x43576a : sl_navy() ? 0xb3bfcb : 0xb8b8b8;
     for (int i = 0; i < 4; i++)
         if (changed & arm_key[i])
         {
@@ -932,13 +896,9 @@ static void arc_side_cb(lv_event_t *e)
     else { arc.released |= arc.touch; arc.touch = 0; }
     arc_show_keys();
 }
-/* Sideways, a side key by where it is: down the R1's side from the power
- * key they are Volume up, Volume down, Play and Next; along the top from
- * the power key's end that is Left, A, B, Right (Volume down jumps,
- * Play takes B; Next, on a line of its own, runs or jumps with either). Turned the other way (the
- * screen set upside down) the power key is at the right end, so the same
- * places read the other way round. b comes after sl_flip_key, which swaps
- * the volume keys when the screen is upside down. */
+/* Sideways, a side key by where it is: from the power key, Volume up, Volume down, Play
+ * and Next are Left, A, B and Right, reversed when the screen is upside down. b comes
+ * after sl_flip_key, which swaps the volume keys for an upside-down screen. */
 static unsigned arc_side_key_of(int b)
 {
     bool vol_up = sl_flipped ? b == BUTTON_DOWN : b == BUTTON_UP;
@@ -969,10 +929,9 @@ static void arc_pressed(unsigned now_held, unsigned was_held)
     arc.gap |= fresh & arc.released & arc.seen;   /* up and down again since the game last looked */
     arc.latch |= fresh;
 }
-/* the R1's keys: Play is A, Next is B (their press and their release);
- * sideways, all four are the game's while it runs (arc_side_key_of).
- * Paused, the menu open, the volume keys are the volume's. A press reports
- * every key held, a release the keys let go. */
+/* the R1's keys: Play is A, Next is B; sideways all four are the game's while it runs
+ * (arc_side_key_of), and with the menu open the volume keys are the volume's. A press
+ * reports every key held, a release the keys let go. */
 static bool arcade_key(int b, bool rel)
 {
     if (!arc_on_top()) return false;
@@ -998,7 +957,7 @@ static bool arcade_key(int b, bool rel)
     return !others;
 }
 
-/* ---- running ---- */
+/* running */
 static void arc_pause(bool on)
 {
     if (on == arc.paused) return;
@@ -1028,8 +987,7 @@ static void arc_tick(lv_timer_t *t)
     if (arc.sheet)
     {
         /* the menu put away, and gone: while it slides off it is still an
-         * overlay, and taken for another one it paused the game for good
-         * (a test R1, Nov 13: no frame after the menu closed) */
+         * overlay, and taken for another one it would pause the game for good */
         if (acts_open_now || (acts && !lv_obj_has_flag(acts, LV_OBJ_FLAG_HIDDEN))) return;
         arc.sheet = false;                 /* carry on */
         arc.held = false;
@@ -1086,7 +1044,7 @@ static void arc_tick(lv_timer_t *t)
     }
 }
 
-/* ---- the menu ---- */
+/* the menu */
 static void arc_menu_close(void) { acts_close(); }
 static void arc_resume_cb(lv_event_t *e) { (void)e; arc_menu_close(); }
 static void arc_save_cb(lv_event_t *e)
@@ -1323,10 +1281,10 @@ static void arc_menu_fill(void)
 }
 static void arc_screen_cb(lv_event_t *e) { (void)e; arc_menu_open(); }
 
-/* ---- the page ---- */
+/* the page */
 static uint32_t arc_bg(void) { return sl_zune() || sl_theme() == 2 ? 0x000000 : sl_theme() == 1 ? 0xe6e9ed : 0x0f1318; }
-static uint32_t arc_surface(void) { return sl_zune() || sl_theme() == 2 ? 0x1c1c1e : sl_theme() == 1 ? 0xffffff : 0x232a33; }
-static uint32_t arc_surface_p(void) { return sl_zune() || sl_theme() == 2 ? 0x2c2c2e : sl_theme() == 1 ? 0xd5dae0 : 0x323b47; }
+static uint32_t arc_surface(void) { return sl_zune() || sl_theme() == 2 ? 0x1c1c1e : sl_theme() == 1 ? 0xffffff : sl_navy() ? 0x232a33 : 0x202020; }
+static uint32_t arc_surface_p(void) { return sl_zune() || sl_theme() == 2 ? 0x2c2c2e : sl_theme() == 1 ? 0xd5dae0 : sl_navy() ? 0x323b47 : 0x303030; }
 static lv_obj_t *arc_round(lv_obj_t *p, int cx, int cy, int w, int h, uint32_t bg, uint32_t bg_p, const char *label,
                            const lv_font_t *f, uint32_t ink)
 {
@@ -1468,7 +1426,7 @@ static void arc_play(int k)
     lv_obj_add_event_cb(arc.pad, arc_pad_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(arc.pad, arc_pad_cb, LV_EVENT_PRESS_LOST, NULL);
     int py = -ARC_PAD_Y;                   /* the panel's own coordinates */
-    uint32_t sf = arc_surface(), sp = arc_surface_p(), ink = sl_theme() == 1 && !sl_zune() ? 0x43576a : 0xb3bfcb;
+    uint32_t sf = arc_surface(), sp = arc_surface_p(), ink = sl_theme() == 1 && !sl_zune() ? 0x43576a : sl_navy() ? 0xb3bfcb : 0xb8b8b8;
     uint32_t acc = sl_zune() ? ZN_PINK : C_ACCENT_UI;
     /* the d-pad: a cross, each arm lit in the accent while it is held */
     lv_obj_t *h = box(arc.pad), *v = box(arc.pad);

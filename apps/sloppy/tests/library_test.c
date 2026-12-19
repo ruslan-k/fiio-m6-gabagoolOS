@@ -14,6 +14,8 @@ static int rows = 64, cursor, unique_albums;
 static bool compilation;   /* every album by Various Artists, every song by its own */
 static int disc_dirs;      /* the songs in two folders by turns: 1 CD1 and CD2, 2 "Disc 01" and "Disc 02", 3 Side1 and Side2 (not discs) */
 static bool half_tagged;   /* with loose_comp: the album artist on every other song only */
+static bool no_tags;       /* no album or artist tag at all: the folders say (#8) */
+static bool name_nums;     /* no track numbers: the file names start "08 - ", "009." and the like */
 static bool loose_comp;    /* one album title in one folder, four song artists, no album artist tag */
 static bool usable = true, search_ok = true, long_tags, blanked;   /* blanked: every fifth name taken out by an update */
 static int orig_year;      /* not 0: an album's 4th song has this original release year plus one, its 6th this one */
@@ -63,6 +65,13 @@ bool tagcache_get_next(struct tagcache_search *s, char *b, long size)
     if (blanked && s->idx_id % 5 == 4) { b[0] = 0; return true; }
     if (cue_root[0]) { snprintf(b, size, "%s/Music/%05d.%s", cue_root, s->idx_id, s->idx_id == 2 ? "wv" : "flac"); return true; }
     if (disc_dirs) { snprintf(b, size, disc_dirs == 1 ? "/Music/Mix/CD%d/%05d.flac" : disc_dirs == 2 ? "/Music/Mix/Disc 0%d/%05d.flac" : "/Music/Mix/Side%d/%05d.flac", s->idx_id % 2 + 1, s->idx_id); return true; }
+    if (name_nums)
+    {
+        static const char *const names[] = { "08 - Eight.flac", "09 Nine.flac", "010. Ten.flac", "1979 Year.flac",
+                                             "7_Seven.flac", "Song 3.flac", "3am.flac", "02-Two.flac" };
+        snprintf(b, size, "/Music/Album/%s", names[s->idx_id % 8]); return true;
+    }
+    if (no_tags) { snprintf(b, size, s->idx_id < 8 ? "/Music/Kite Radio/Night Shift/%05d.flac" : s->idx_id < 12 ? "/Music/Loose/%05d.flac" : s->idx_id < 16 ? "/Music/%05d.flac" : "/Music/Mira Sol - Blue Hours - Live/%05d.flac", s->idx_id); return true; }
     snprintf(b, size, "/Music/%05d.flac", s->idx_id); return true;
 }
 bool tagcache_retrieve(struct tagcache_search *s, int idx, int tag, char *b, long size)
@@ -73,6 +82,7 @@ bool tagcache_retrieve(struct tagcache_search *s, int idx, int tag, char *b, lon
         if (idx == 0) { b[0] = 0; return false; }
         snprintf(b, size, "Track %05d", rows - idx);
     }
+    else if (no_tags && tag != tag_tracknumber && tag != tag_genre) { b[0] = 0; return false; }
     else if (tag == tag_album)
     {
         if (long_tags)
@@ -91,6 +101,7 @@ bool tagcache_retrieve(struct tagcache_search *s, int idx, int tag, char *b, lon
 }
 long tagcache_get_numeric(const struct tagcache_search *s, int tag)
 {
+    if (tag == tag_tracknumber && name_nums) return s->idx_id % 2 ? -1 : 0;
     if (tag == tag_tracknumber)
         return s->idx_id % 8 == 0 ? INT_MAX : s->idx_id % 8 == 1 ? INT_MIN : 8 - s->idx_id % 8;
     if (tag == tag_discnumber) return 1;
@@ -329,6 +340,33 @@ int main(void)
     assert(finish_load(sl_lib_begin()) == SL_LIB_READY);
     assert(sl_lib.tracks[0].artist && !strncmp(sl_track_artist(0), "Artist ", 7));
     sl_lib_free(); assert_empty(); clear_cache(); compilation = false;
+    /* no tags at all (#8): Artist/Album folders name them; a folder under the top is an album with no
+     * artist; songs at the top stay Singles by Unknown Artist */
+    rows = 20; no_tags = true; clear_cache();
+    assert(finish_load(sl_lib_begin()) == SL_LIB_READY);
+    {
+        int night = -1, loose = -1, singles = -1, split = -1;
+        for (int a = 0; a < sl_lib.n_albums; a++)
+        {
+            if (!strcmp(sl_lib.albums[a].title, "Night Shift")) night = a;
+            if (!strcmp(sl_lib.albums[a].title, "Loose")) loose = a;
+            if (!strcmp(sl_lib.albums[a].title, "Singles")) singles = a;
+            if (!strcmp(sl_lib.albums[a].title, "Blue Hours - Live")) split = a;   /* an "Artist - Album" folder */
+        }
+        assert(split >= 0 && sl_lib.albums[split].n_tracks == 4 && !strcmp(sl_lib.albums[split].artist, "Mira Sol"));
+        assert(night >= 0 && sl_lib.albums[night].n_tracks == 8 && !strcmp(sl_lib.albums[night].artist, "Kite Radio"));
+        assert(loose >= 0 && sl_lib.albums[loose].n_tracks == 4 && !strcmp(sl_lib.albums[loose].artist, "Unknown Artist"));
+        assert(singles >= 0 && sl_lib.albums[singles].n_tracks == 4 && !strcmp(sl_lib.albums[singles].artist, "Unknown Artist"));
+    }
+    sl_lib_free(); assert_empty(); clear_cache(); no_tags = false; rows = 64;
+    /* a library scanned before base-10 track numbers: "08" and "09" tags read as none; the file name's number stands in */
+    rows = 8; name_nums = true; clear_cache();
+    assert(finish_load(sl_lib_begin()) == SL_LIB_READY);
+    {
+        static const int want[] = { 8, 9, 10, 0, 7, 0, 0, 2 };
+        for (int i = 0; i < 8; i++) assert(sl_lib.tracks[i].num == want[i]);
+    }
+    sl_lib_free(); assert_empty(); clear_cache(); name_nums = false; rows = 64;
     /* untagged: four song artists, one album title, one folder: one album, each song keeping its artist */
     rows = 32; loose_comp = true; clear_cache();
     assert(finish_load(sl_lib_begin()) == SL_LIB_READY);

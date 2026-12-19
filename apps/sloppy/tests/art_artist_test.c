@@ -1,13 +1,6 @@
-/* An artist's photo (sl_artist_photo_start in sloppy_art.c) on the Mac,
- * with the real stb_image and real folders: which file counts (artist.*
- * anywhere, folder.* and cover.* in the artist's own folder, any case),
- * round or square or dimmed at exactly the size asked, kept and read back
- * without a decode, made again when the photo changes, its kept copy gone
- * with it, refused when it is no picture or too big (and not read again
- * until it changes), one artist at a time, after a cover being decoded,
- * and nothing left over when the page goes mid-way. Build like
- * art_wall_test.c, or run run-art-artist-test.sh, with a card folder the
- * script fills. */
+/* An artist's photo (sl_artist_photo_start in sloppy_art.c) on the Mac, with the
+ * real stb_image and real folders. Build like art_wall_test.c, or run
+ * run-art-artist-test.sh, with a card folder the script fills. */
 #include "sloppy_art.c"
 const char *volatile sl_at_where;   /* the hang watchdog's breadcrumb, in sloppy.c */
 #include <sys/time.h>
@@ -102,7 +95,7 @@ static int run(uint32_t key, const char *dir, bool own, int w, int h, int shape,
 }
 static const char *kept(uint32_t key, int w, int h, char c, char *b)
 {
-    char rb[96]; snprintf(rb, sizeof rb, "/.rockbox/sloppy/artists/%08lx_%dx%d%c.bin", (unsigned long)key, w, h, c);
+    char rb[96]; snprintf(rb, sizeof rb, "/.rockbox/gabagool/artists/%08lx_%dx%d%c.bin", (unsigned long)key, w, h, c);
     return card(rb, b);
 }
 static unsigned red(uint16_t c) { return c >> 11; }
@@ -133,7 +126,7 @@ int main(int argc, char **argv)
 {
     snprintf(root, sizeof root, "%s", argc > 1 ? argv[1] : ".");
     char b[700], c[700];
-    mkdir(card("/.rockbox", b), 0777); mkdir(card("/.rockbox/sloppy", b), 0777);
+    mkdir(card("/.rockbox", b), 0777); mkdir(card("/.rockbox/gabagool", b), 0777);
     uint8_t *px;
     struct stat st;
     /* artist.png in the artist's folder: a 600 x 400 picture, red in its middle
@@ -266,7 +259,7 @@ int main(int argc, char **argv)
       uint16_t *p16; int w, h, iw, ih, r; pthread_t t;
       assert(big_claim(BIG_COVER));
       assert(sl_pic_start(mine, (int)n, 200, 200) == SL_PIC_STARTED);
-      assert(sl_wall_start("/pics/green.png", "/.rockbox/sloppy/wall-test.bin", 48, 80) == SL_PIC_STARTED);
+      assert(sl_wall_start("/pics/green.png", "/.rockbox/gabagool/wall-test.bin", 48, 80) == SL_PIC_STARTED);
       assert(!pthread_create(&t, NULL, fetch, NULL));
       usleep(300000);
       assert(sl_pic_poll(&p16, &w, &h, &iw, &ih) == 0 && sl_wall_poll() == 0 && !__atomic_load_n(&fetched, __ATOMIC_ACQUIRE));
@@ -278,10 +271,9 @@ int main(int argc, char **argv)
       pthread_join(t, NULL);
       assert(fetched == 1 && fetched_held && art_big == BIG_FREE); }
     printf("PASS: a picture in Files, a wallpaper and a fetched picture wait for a cover being decoded too\n");
-    /* Bluetooth streaming: the UI's floor is 6 MB (sl_art_keep_kb, as sloppy.c keeps it). A photo
-     * leaves that and 1 MB more, so its decode never sets off the release of LVGL's image cache:
-     * with only half a MB over the floor it is refused (and not tried again until there is room);
-     * with the room, it is made. A Files picture keeps the same rule. */
+    /* Bluetooth streaming: the UI's floor is 6 MB (sl_art_keep_kb). A photo must leave that and
+     * 1 MB more, so its decode never sets off the release of LVGL's image cache: half a MB over
+     * is refused until there is room. A Files picture keeps the same rule. */
     put("/pics/green.png", "/Music/Floor/artist.png");
     { assert(!stat(card("/Music/Floor/artist.png", b), &st));
       long need = 300L * 300 * 9 / 1024 + (long)(st.st_size / 1024) + 176L * 176 * 3 / 1024;

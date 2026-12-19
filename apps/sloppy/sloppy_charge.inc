@@ -1,14 +1,6 @@
-/*
- *  Plugging in: a drop of black glass swells out of the USB port at the
- *  bottom edge, rises with a lime bolt inside it, wobbles to a stop like
- *  something liquid, shows the charge, and sinks back into the port.
- *
- *  One animation drives it all (cb_step, milliseconds since the plug):
- *  the drop rises on a damped spring, stretches tall while it moves fast
- *  and squashes when it stops; a smaller droplet trails it out of the port
- *  and is swallowed. Translation, opacity and one scaled object, so it
- *  stays cheap on the R1's software renderer. Touches pass through it.
- */
+/*  Plugging in: a drop of glass rises out of the USB port and shows the charge.
+ *  Only translation, opacity and one scaled object, so it stays cheap on the
+ *  R1's software renderer. Touches pass through it. */
 
 #define CB_D        156                  /* the drop's diameter */
 #define CB_REST     (H - 196)            /* its centre once risen */

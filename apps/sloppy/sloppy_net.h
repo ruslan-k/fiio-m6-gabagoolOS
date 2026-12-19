@@ -37,11 +37,8 @@ bool sl_net_wifi_connect(const char *ssid, const char *psk);
 bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden);
 bool sl_net_wifi_forget(const char *ssid);
 
-/* Which wireless chip this R1 carries. Newer units (SoC X1600EN 0x4a00
- * and X1600HN 0x4900) have an AIC8800D40 in place of the Broadcom chip.
- * The boot menu built on HiBy 2.0 carries HiBy's AIC driver and scripts,
- * and Wi-Fi and Bluetooth use them; without them (a 1.6-based boot menu)
- * or when the driver failed to load, both stay off and say why.
+/* Which wireless chip: X1600EN (0x4a00) and X1600HN (0x4900) have an AIC8800D40,
+ * which needs the 2.0-based boot menu's driver; without it both radios say why.
  * Never blocks: one small sysfs read, kept. -1 when the kernel does not say. */
 int  sl_net_soc_id(void);
 const char *sl_net_soc_name(int id);       /* "X1600E", "X1600EN", "X1600HN" or "unknown" */
@@ -98,11 +95,8 @@ bool sl_net_dlna_poll(struct sl_dlna_cmd *cmd);
 void sl_net_dlna_report(const struct sl_dlna_state *st);
 bool sl_net_dlna_busy(void);          /* downloading what a phone sent */
 
-/* Scrobbling: ListenBrainz and the Audioscrobbler log. The Rockbox side
- * hands over listens and settings and never waits: one worker thread does
- * every file write and every request. None of these block, except
- * sl_net_scrobble_flush (up to ms) and sl_net_scrobble_hold (a file write
- * in progress). */
+/* Scrobbling: one worker thread does every file write and request. None of these
+ * block, except sl_net_scrobble_flush (up to ms) and sl_net_scrobble_hold (a write). */
 #include "sloppy_scrobble_state.h"
 enum { SL_SCROB_UNTESTED, SL_SCROB_TESTING, SL_SCROB_GOOD, SL_SCROB_BAD, SL_SCROB_NO_ANSWER };
 struct sl_scrobble_status {
@@ -167,6 +161,10 @@ int sl_net_http_stream_checked(const char *url, const char *ua, int timeout_ms, 
 bool sl_net_tls_checked(void);            /* HTTPS here can tell who a server is */
 int sl_net_http_stream(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                        void *ctx, volatile bool *stop);
+/* The same for public things (a feed, its picture): OpenSSL with the server checked,
+ * up to seven redirects to any host; wget without OpenSSL. why (may be NULL): for the log. */
+int sl_net_http_stream_follow(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
+                              void *ctx, volatile bool *stop, char *why, size_t why_cap);
 /* A download that runs by itself (wget -c: a part on the card is carried
  * on). Start and poll never block; poll says 0 while it comes, then the
  * HTTP status (200/206 whole, -1 failed). Stop kills it, the part kept. */
@@ -176,6 +174,10 @@ bool sl_net_dl_start(struct sl_net_dl *d, const char *url, const char *ua, const
  * Audiobookshelf): HTTPS goes through OpenSSL on a thread of its own, the server
  * proving who it is first; wget only for plain http or a player with no OpenSSL. */
 bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *ua, const char *path);
+/* ...and for a podcast's episode: http or https through OpenSSL whenever the
+ * player has it, a long chain of trackers' redirects followed to any host */
+bool sl_net_dl_start_follow(struct sl_net_dl *d, const char *url, const char *ua, const char *path);
+void sl_net_dl_why(const struct sl_net_dl *d, char *out, size_t cap);   /* after a failed end: what went wrong */
 int  sl_net_dl_poll(struct sl_net_dl *d);
 void sl_net_dl_stop(struct sl_net_dl *d);
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
@@ -183,17 +185,12 @@ extern size_t sl_net_http_fake_len;      /* a fake's answer of bytes: their coun
 /* the tests' downloads: called each poll with the part's size so far; 0 more to come
  * (it adds a slice to path), else the status it ends with */
 extern int (*sl_net_dl_fake)(const char *url, const char *path, long long have);
+extern bool sl_net_follow_real;          /* the _follow ones over a real socket (a test's own server), not the fakes */
 #endif
 
-/* One request of any method (GET, POST, PATCH...), over our own socket:
- * HTTP, or HTTPS through the system's OpenSSL (the certificate not
- * checked, as wget's). headers: more lines, each "Name: value\r\n";
- * body: JSON (or ctype) sent with its length. The answer's body goes to
- * sink a slice at a time (false: enough), chunked or not; redirects are
- * followed to the same host only (310 when one leads elsewhere). The HTTP
- * status, -1 with no answer (https_failed: TLS could not start). date:
- * the answer's Date, Unix seconds (0 none). Blocking, timeout_ms of
- * silence at most, *stop heard within a second: a worker thread's. */
+/* One request of any method over our own socket. headers: "Name: value\r\n" lines;
+ * the body goes to sink a slice at a time. Same-host redirects only (310 otherwise).
+ * HTTP status, -1 with no answer. Blocking, *stop heard within a second. */
 struct sl_net_req {
     const char *method, *url, *ua, *headers, *body, *ctype;
     int timeout_ms;
@@ -206,6 +203,8 @@ struct sl_net_req {
     int status;                           /* the answer's status, set before its body reaches sink */
     bool any_cert;                        /* set: no secret goes out and what comes back is checked otherwise (a signed update) */
     const char *trace;                    /* set: each step of the way is logged under this name */
+    bool any_host;                        /* its headers are no sign-in: redirects may lead to another host */
+    char why[96];                         /* after a failure: what went wrong ("" otherwise) */
 };
 int sl_net_http_req(struct sl_net_req *r);
 bool sl_net_clock_shift(long secs);       /* the clock, system and hardware, moved by secs */
@@ -214,7 +213,7 @@ extern int (*sl_net_req_fake)(struct sl_net_req *r);   /* the tests' own answers
 #endif
 
 /* where downloads land, relative to the Rockbox root */
-#define SL_CAST_DIR "/.rockbox/sloppy"
+#define SL_CAST_DIR "/.rockbox/gabagool"
 
 /* Internet radio: an MP3 stream read by wget, decoded here (libmad, the
  * copy in mad/) into 16-bit stereo for the mixer. Start and stop do not
@@ -229,20 +228,16 @@ size_t sl_net_radio_read(int16_t *dst, size_t frames);
 void sl_net_radio_why(char *out, size_t cap);
 void sl_net_radio_title(char *out, size_t cap);   /* the song on air, as the station names it; "" when it does not */   /* after a failure: what came and what wget said */
 
-/* Remote: a page any phone's browser on the same Wi-Fi opens at this port
- * to see what plays, control it and pick songs; no app to install. The
- * server thread hands each /api request to the interface (take), which
- * answers it with JSON (answer) on its own thread. */
+/* Remote: a page a phone on the same Wi-Fi opens at this port. The server thread
+ * hands each /api request to the interface (take), which answers with JSON (answer). */
 #define SL_REMOTE_PORT 4400
 bool sl_net_remote_start(void);
 void sl_net_remote_stop(void);
 bool sl_net_remote_on(void);
 bool sl_net_remote_take(char *path, size_t pn, char *query, size_t qn);
 void sl_net_remote_answer(const char *json);
-/* The cover playing now, as the page fetches it (/cover?k=key): bytes
- * off..off+size of a Rockbox path (size < 0: to the end), a JPEG or PNG,
- * maybe unsynchronised as an ID3 tag keeps it; key 0 none. The server
- * sends them as they are, so the phone scales them, not the player. */
+/* The cover for /cover?k=key: bytes off..off+size of a Rockbox path (size < 0: to
+ * the end), JPEG or PNG, maybe ID3-unsynchronised; key 0 none. Sent as is, the phone scales. */
 #define SL_REMOTE_COVER_JPEG   1
 #define SL_REMOTE_COVER_PNG    2
 #define SL_REMOTE_COVER_UNSYNC 16
@@ -252,10 +247,8 @@ void sl_net_remote_cover(const char *path, long off, long size, int kind, unsign
 void sl_net_remote_tint(uint32_t accent, uint32_t ink);
 size_t sl_net_remote_icon(int size, unsigned char **png);
 extern unsigned sl_net_remote_served;
-/* Pairing: only a phone that typed the code shown on the player may use
- * the remote. pair_code: the code to show now and its serial (a new one
- * each time a phone asks); false when none is waiting. paired: how many
- * phones may; forget: none may any more. */
+/* Pairing: only a phone that typed the player's code may use the remote.
+ * pair_code: the code to show and its serial; false when none waits. */
 bool sl_net_remote_pair_code(char *code, size_t n, unsigned *serial);
 void sl_net_remote_pair_cancel(void);
 int sl_net_remote_paired(void);
@@ -263,7 +256,7 @@ void sl_net_remote_forget(void);
 /* the value of key in a URL query, %XX and + undone; false when missing */
 bool sl_net_query_param(const char *query, const char *key, char *out, size_t n);
 
-/* Erase GabagoolOS data: delete .rockbox/sloppy-erased0..9 (set aside at the
+/* Erase GabagoolOS data: delete .rockbox/gabagool-erased0..9 (set aside at the
  * start) on a thread of its own, at the lowest priority */
 bool sl_net_erase_start(void);
 bool sl_net_erase_busy(void);

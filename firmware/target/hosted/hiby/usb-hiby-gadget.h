@@ -37,7 +37,7 @@ bool usb_card_away(void);                 /* from the handover's start until the
 void usb_card_park(void);                /* at power off: the card unmounted, or read-only */
 
 /* The USB trace: each step from plug to unplug, timed, kept in RAM
- * (/tmp/usb-trace.txt) and copied to .rockbox/sloppy/usb-trace.txt on the
+ * (/tmp/usb-trace.txt) and copied to .rockbox/gabagool/usb-trace.txt on the
  * card whenever the card is the player's. usb_trace_flush() does the copy
  * and does nothing while the card is the computer's. */
 void usb_trace(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

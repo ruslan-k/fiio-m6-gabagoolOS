@@ -1,8 +1,6 @@
-/* A Game Boy cartridge for the harness, assembled by hand: no game, nobody's
- * copyright. It draws stripes, beeps a square wave, scrolls one pixel a
- * frame, puts the held d-pad in the vertical scroll and in its battery RAM,
- * and marks that RAM with 0x42. color: flagged for the Game Boy Color, with
- * a palette of white, red, green and blue. */
+/* A hand-assembled Game Boy cartridge for the harness (no game, nobody's copyright): stripes,
+ * a square wave, a pixel of scroll a frame, the held d-pad in SCY and battery RAM (marked 0x42).
+ * color: flagged for the Game Boy Color, palette white, red, green, blue. */
 #include <stdint.h>
 #include <string.h>
 static const uint8_t gbt_code[] = {

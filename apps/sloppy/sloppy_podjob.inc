@@ -1,16 +1,10 @@
-/* GabagoolOS podcasts: the worker, the files and the feed parser. See
- * sloppy_podcast.h. Included at the end of sloppy_libjob.c (plain POSIX,
- * the card through sl_net_card_root(); lj_enc and sl_libjob_json_str are
- * that unit's). GPLv2+.
- *
- * One lock guards everything here. The interface takes it for the small
- * file reads and writes it asks for (a show's episode file, the shows);
- * the worker takes it only to write what a job found, never while it
- * waits on the network. Feeds are parsed as they arrive and never kept:
- * a feed of megabytes costs its parser a few KB and the newest
- * SL_POD_MAX_EPS episodes. */
+/* GabagoolOS podcasts: the worker, the files and the feed parser (see sloppy_podcast.h), included
+ * at the end of sloppy_libjob.c, whose lj_enc and sl_libjob_json_str it uses. GPLv2+. One lock
+ * guards everything; the worker takes it only to write what a job found, never while waiting on the
+ * network. Feeds are parsed as they arrive, never kept. */
 #include <stdarg.h>
 #include "sloppy_podcast.h"
+void sl_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   /* sloppy.c */
 
 char sl_pod_folder[64] = "/Podcasts";
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
@@ -25,6 +19,11 @@ unsigned sl_pod_idle_ms = 30000;
 #define PJ_SEARCH_CAP (384 * 1024)
 #define PJ_ART_CAP (2 * 1024 * 1024)
 #define PJ_ITUNES "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=25&term="
+/* browsing: Apple's chart of shows (ids only), then the directory's own answer for them; a category
+ * is a search within its genre */
+#define PJ_TOP     "https://rss.applemarketingtools.com/api/v2/%s/podcasts/top/25/podcasts.json"
+#define PJ_LOOKUP  "https://itunes.apple.com/lookup?entity=podcast&country=%s&id=%s"
+#define PJ_GENRE   "https://itunes.apple.com/search?media=podcast&entity=podcast&limit=25&term=podcast&country=%s&genreId=%d"
 
 struct pj_job { int kind; uint32_t show; char arg[400]; uint32_t *keys; int n; };
 struct pj_dlq { uint32_t show, key; long long bytes; char *url, *dest, *title; };
@@ -47,6 +46,7 @@ static struct {
     bool dl_on;                           /* q[0] is coming down */
     struct sl_net_dl dl;
     uint32_t dl_seen_ms;
+    long long dl_start_size;             /* the part's size when this try began */
     int dl_fails;
     uint32_t dl_retry_at;
     /* answers for the interface */
@@ -173,7 +173,7 @@ static uint32_t pj_fnv(const char *s)
     return h ? h : 1;
 }
 
-/* ---------------------------------------------------------------- names */
+/* names */
 /* fit for a FAT name: no / \ : * ? " < > |, no control characters, no
  * dots or spaces at the end, at most n - 1 bytes and never half a letter */
 /* an extension a server sent ("flac", ".mp3"): only letters and digits,
@@ -237,7 +237,7 @@ bool sl_pod_is_episode(const char *path)
     return path && n > 1 && !strncasecmp(path, sl_pod_folder, n) && path[n] == '/';
 }
 
-/* ---------------------------------------------------------------- times */
+/* times */
 static uint32_t pj_civil(int y, int m, int d, int hh, int mm, int ss)
 {
     /* days from 1970-01-01 (Howard Hinnant's days_from_civil) */
@@ -326,7 +326,7 @@ uint32_t sl_pod_duration(const char *s)
     return v > 0 && v < 100 * 3600 ? (uint32_t)v : 0;
 }
 
-/* ---------------------------------------------------------------- the parser */
+/* the parser */
 /* A byte at a time: tags, their attributes when they matter, the text of
  * the few elements a podcast needs, CDATA, comments and entities. What it
  * does not need (descriptions, show notes) passes without being kept. */
@@ -620,7 +620,7 @@ bool sl_pod_parse_end(struct sl_pod_parser *p)
     return feed;
 }
 
-/* ---------------------------------------------------------------- the shows */
+/* the shows */
 #define PJ_SHOWS SL_POD_STATE "/shows.tsv"
 #define PJ_QUEUE SL_POD_STATE "/queue.tsv"
 #define PJ_PROGRESS SL_POD_STATE "/progress.tsv"
@@ -650,9 +650,22 @@ static bool pj_show_room(void)
     pj.cap_shows += 8;
     return true;
 }
+/* Episodes are not songs: the library leaves the podcasts folder out (else they show as "Unknown
+ * artist" and each download reloads the library). Written as the shows are read, so an older card
+ * has them taken out at its next library check too. */
+static void pj_keep_out_of_library(void)
+{
+    char rb[96], real[512], dir[512];
+    struct stat st;
+    snprintf(rb, sizeof rb, "%s/database.ignore", sl_pod_folder);
+    if (!pj_real(dir, sizeof dir, sl_pod_folder) || stat(dir, &st) || !S_ISDIR(st.st_mode) || !pj_real(real, sizeof real, rb)) return;
+    int fd = open(real, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd >= 0) { close(fd); sl_log("podcasts: %s keeps the episodes out of the music library", rb); }
+}
 static void pj_shows_load(void)
 {
     if (pj.shows_read) return;
+    pj_keep_out_of_library();
     pj.shows_read = true;
     free(pj.shows);
     pj.shows = NULL;
@@ -777,7 +790,7 @@ static void pj_new_folder(struct sl_pod_show *s, const char *title)
     }
 }
 
-/* ---------------------------------------------------------------- episodes */
+/* episodes */
 static int pj_ep_cmp(const void *a, const void *b)
 {
     const struct sl_pod_ep *x = a, *y = b;
@@ -951,7 +964,7 @@ bool sl_pod_which(const char *path, uint32_t *show, uint32_t *key, char *title, 
     return last_show != 0;
 }
 
-/* ---------------------------------------------------------------- listening */
+/* listening */
 static void pj_prog_load(void)
 {
     if (pj.prog_read) return;
@@ -1064,7 +1077,7 @@ void sl_pod_finished(uint32_t show, uint32_t key)
     sl_pod_mark(show, &key, 1, true);
 }
 
-/* ---------------------------------------------------------------- the queue */
+/* the queue */
 static void pj_q_free(struct pj_dlq *q) { free(q->url); free(q->dest); free(q->title); memset(q, 0, sizeof *q); }
 static bool pj_q_room(void)
 {
@@ -1200,7 +1213,7 @@ static void pj_dl_end(bool keep_part)
     pj.st.seq++;
 }
 
-/* ---------------------------------------------------------------- reading a feed */
+/* reading a feed */
 struct pj_item { uint32_t key, date, dur; long long bytes; char *title, *url; };
 struct pj_read {
     char title[160], author[96], image[384];
@@ -1255,6 +1268,12 @@ static bool pj_parse_sink(void *ctx, const char *data, size_t n)
     sl_pod_parse_feed(ctx, data, n);
     return true;
 }
+/* a read that failed, and why, in sloppy.log: the address up to its '?' */
+static void pj_why_log(const char *what, const char *url, int status, const char *why)
+{
+    size_t n = strcspn(url, "?");
+    sl_log("podcasts: %s %.*s: HTTP %d, %s", what, (int)(n < 90 ? n : 90), url, status, why && why[0] ? why : "no reason given");
+}
 /* the feed at url, read as it comes: 1 a feed, 0 not one, -1 no answer */
 static int pj_fetch_feed(const char *url, struct pj_read *r)
 {
@@ -1262,10 +1281,11 @@ static int pj_fetch_feed(const char *url, struct pj_read *r)
     struct sl_pod_feed_cb cb = { pj_read_show, pj_read_item, r };
     struct sl_pod_parser *p = sl_pod_parse_begin(&cb);
     if (!p) return -1;
-    int status = sl_net_http_stream(url, SL_POD_UA, 30000, pj_parse_sink, p, &pj.stop_job);
+    char why[96];
+    int status = sl_net_http_stream_follow(url, SL_POD_UA, 30000, pj_parse_sink, p, &pj.stop_job, why, sizeof why);
     bool feed = sl_pod_parse_end(p);
     if (r->n) pj_read_trim(r);
-    if (status != 200) { pj_read_free(r); return -1; }
+    if (status != 200) { pj_why_log("feed", url, status, why); pj_read_free(r); return -1; }
     return feed && (r->n || r->shown) ? 1 : 0;
 }
 /* the feed's episodes, with what was known of each kept: heard, and the
@@ -1305,7 +1325,7 @@ static int pj_merge(uint32_t show, struct pj_read *r, bool first)
     return ok ? fresh : -1;
 }
 
-/* ---------------------------------------------------------------- art */
+/* art */
 /* an LVGL RGB565 square, area-averaged from the middle of rgb */
 /* an RGB picture as a px square (its middle), written to name in dir; its mean colour in tint */
 static bool pj_art_square(const char *name, const char *dir, const unsigned char *rgb, int w, int h, int px, uint32_t *tint)
@@ -1379,7 +1399,9 @@ static bool pj_art_from(uint32_t id, const char *url)
     if (!url || !url[0]) return false;
     struct pj_mem m = { malloc(PJ_ART_CAP), 0, PJ_ART_CAP };
     if (!m.b) return false;
-    int status = sl_net_http_stream(url, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job);
+    char why[96];
+    int status = sl_net_http_stream_follow(url, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job, why, sizeof why);
+    if (status != 200) pj_why_log("picture", url, status, why);
     int w = 0, h = 0;
     unsigned char *rgb = status == 200 && m.n ? sl_art_rgb_load(m.b, (int)m.n, &w, &h) : NULL;
     free(m.b);
@@ -1413,7 +1435,10 @@ static void pj_art(uint32_t id)
     char *json = malloc(PJ_SEARCH_CAP);
     struct pj_mem m = { (unsigned char *)json, 0, PJ_SEARCH_CAP - 1 };
     struct sl_pod_found *f = calloc(SL_POD_MAX_FOUND, sizeof *f);
-    if (json && f && sl_net_http_stream(u, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job) == 200)
+    char why[96];
+    int status = json && f ? sl_net_http_stream_follow(u, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job, why, sizeof why) : -1;
+    if (json && f && status != 200) pj_why_log("directory", u, status, why);
+    if (status == 200)
     {
         json[m.n] = '\0';
         int n = pj_search_parse(json, f, SL_POD_MAX_FOUND);
@@ -1428,7 +1453,7 @@ static void pj_art(uint32_t id)
     free(f);
 }
 
-/* ---------------------------------------------------------------- the directory */
+/* the directory */
 static bool pj_json_num(const char *json, const char *key, long *out)
 {
     char k[48];
@@ -1480,6 +1505,89 @@ static int pj_search_parse(const char *json, struct sl_pod_found *out, int max)
     }
     return n;
 }
+/* what a search or a browse found: the interface takes it from here */
+static void pj_found_set(struct sl_pod_found *f, int n)
+{
+    pthread_mutex_lock(&pj_lock);
+    free(pj.found);
+    pj.found = n >= 0 ? f : NULL;
+    if (n < 0) free(f);
+    pj.n_found = n > 0 ? n : 0;
+    pj.st.found_n = n;
+    pj.st.found_seq++;
+    pj.st.seq++;
+    if (n < 0) snprintf(pj.st.why, sizeof pj.st.why, "The podcast directory did not answer");
+    pthread_mutex_unlock(&pj_lock);
+}
+/* the chart's ids, in its order, from inside its "results" (the feed's own "id" is a link) */
+static int pj_top_ids(const char *json, char *ids, size_t cap)
+{
+    const char *s = strstr(json, "\"results\"");
+    int n = 0;
+    size_t o = 0;
+    ids[0] = '\0';
+    for (s = s ? strstr(s, "\"id\":\"") : NULL; s && n < SL_POD_MAX_FOUND; s = strstr(s, "\"id\":\""))
+    {
+        s += 6;
+        size_t d = 0;
+        while (s[d] >= '0' && s[d] <= '9') d++;
+        if (!d || s[d] != '"' || o + d + 2 >= cap) continue;
+        if (n) ids[o++] = ',';
+        memcpy(ids + o, s, d);
+        o += d;
+        ids[o] = '\0';
+        n++;
+    }
+    return n;
+}
+static void pj_browse_in(const char *what, bool us);
+static void pj_browse(const char *what) { pj_browse_in(what, false); }
+static void pj_browse_in(const char *what, bool us)
+{
+    char url[600], cc[8] = "us";
+    int genre = 0;
+    if (!strncmp(what, "top:", 4)) snprintf(cc, sizeof cc, "%.2s", what + 4);
+    else if (sscanf(what, "genre:%d:%2s", &genre, cc) < 1) { pj_found_set(NULL, -1); return; }
+    for (char *c = cc; *c; c++) if (!((*c >= 'a' && *c <= 'z'))) { snprintf(cc, sizeof cc, "us"); break; }
+    if (us) snprintf(cc, sizeof cc, "us");
+    char *json = malloc(PJ_SEARCH_CAP);
+    struct sl_pod_found *f = calloc(SL_POD_MAX_FOUND, sizeof *f);
+    struct pj_mem m = { (unsigned char *)json, 0, PJ_SEARCH_CAP - 1 };
+    char why[96];
+    int n = -1, status = -1;
+    if (json && f && genre)
+    {
+        snprintf(url, sizeof url, PJ_GENRE, cc, genre);
+        status = sl_net_http_stream_follow(url, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job, why, sizeof why);
+    }
+    else if (json && f)
+    {
+        char ids[SL_POD_MAX_FOUND * 12 + 8];
+        snprintf(url, sizeof url, PJ_TOP, cc);
+        status = sl_net_http_stream_follow(url, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job, why, sizeof why);
+        if (status == 200)
+        {
+            json[m.n] = '\0';
+            if (!pj_top_ids(json, ids, sizeof ids)) status = -1;
+            else
+            {
+                m.n = 0;
+                snprintf(url, sizeof url, PJ_LOOKUP, cc, ids);
+                status = sl_net_http_stream_follow(url, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job, why, sizeof why);
+            }
+        }
+    }
+    if (json && f && status != 200) pj_why_log("directory", url, status, why);
+    if (status == 200)
+    {
+        json[m.n] = '\0';
+        n = pj_search_parse(json, f, SL_POD_MAX_FOUND);
+    }
+    free(json);
+    /* a store with no chart or nothing in that genre: the US one's */
+    if (n <= 0 && strcmp(cc, "us") && !pj.stop_job) { free(f); pj_browse_in(what, true); return; }
+    pj_found_set(f, n);
+}
 static void pj_search(const char *term)
 {
     char q[300], url[512];
@@ -1489,7 +1597,10 @@ static void pj_search(const char *term)
     struct sl_pod_found *f = calloc(SL_POD_MAX_FOUND, sizeof *f);
     struct pj_mem m = { (unsigned char *)json, 0, PJ_SEARCH_CAP - 1 };
     int n = -1;
-    if (json && f && sl_net_http_stream(url, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job) == 200)
+    char why[96];
+    int status = json && f ? sl_net_http_stream_follow(url, SL_POD_UA, 20000, pj_mem_sink, &m, &pj.stop_job, why, sizeof why) : -1;
+    if (json && f && status != 200) pj_why_log("directory", url, status, why);
+    if (status == 200)
     {
         json[m.n] = '\0';
         n = pj_search_parse(json, f, SL_POD_MAX_FOUND);
@@ -1526,7 +1637,7 @@ void sl_pod_preview_forget(void)
     pthread_mutex_unlock(&pj_lock);
 }
 
-/* ---------------------------------------------------------------- the jobs */
+/* the jobs */
 static void pj_done(int job, bool ok, int count, const char *title, const char *why)
 {
     pthread_mutex_lock(&pj_lock);
@@ -1748,7 +1859,7 @@ static void pj_delete(uint32_t show, const uint32_t *keys, int n)
     pj_done(SL_POD_JOB_DELETE, gone > 0, gone, NULL, NULL);
 }
 
-/* ---------------------------------------------------------------- OPML */
+/* OPML */
 static void pj_opml_import(const char *rb)
 {
     char *b = pj_slurp(rb, 4 * 1024 * 1024, NULL);
@@ -1851,7 +1962,7 @@ int sl_pod_opml_list(char names[][96], int max)
     return n;
 }
 
-/* ---------------------------------------------------------------- the worker */
+/* the worker */
 static void pj_dl_start_next(void)
 {
     if (pj.dl_on || !pj.n_q || pj.hold || !pj.online || (pj.dl_retry_at && (int32_t)(pj_ms() - pj.dl_retry_at) < 0)) return;
@@ -1861,8 +1972,16 @@ static void pj_dl_start_next(void)
     char *slash = strrchr(dir, '/');
     if (slash) *slash = '\0';
     pj_mkdirs(dir);
+    pj_keep_out_of_library();
     if (!pj_dest_real(q->dest, part, sizeof part, true) || !pj_real(rdir, sizeof rdir, dir)) return;
-    if (!sl_net_dl_start(&pj.dl, q->url, SL_POD_UA, part)) { pj.dl_fails++; pj.dl_retry_at = pj_ms() + 30000; return; }
+    struct stat ps;
+    pj.dl_start_size = stat(part, &ps) ? 0 : (long long)ps.st_size;
+    /* trackers' redirects, often four or five, then the file: through OpenSSL */
+    if (!sl_net_dl_start_follow(&pj.dl, q->url, SL_POD_UA, part))
+    {
+        sl_log("podcasts: the download of %s did not start", q->dest);
+        pj.dl_fails++; pj.dl_retry_at = pj_ms() + 30000; return;
+    }
     pj.dl_on = true;
     pj.dl_seen_ms = pj_ms();
     pj.st.dl_show = q->show;
@@ -1887,6 +2006,30 @@ static void pj_dl_step(void)
     char part[512], fin[512];
     pj_dest_real(q.dest, part, sizeof part, true);
     pj_dest_real(q.dest, fin, sizeof fin, false);
+    /* the server had nothing more to send. Feeds often understate the size, so a resumed try asks
+     * past the end and gets 416 (a failure to busybox wget) forever: done when the part reached the
+     * feed's size and this try added nothing, or the server said 416. */
+    struct stat ps;
+    if (!whole && r != 404 && r != 410 && r != 403 && !stat(part, &ps) && ps.st_size > 0 &&
+        (r == 416 || (q.bytes > 0 && (long long)ps.st_size >= (long long)q.bytes && (long long)ps.st_size == pj.dl_start_size)))
+    {
+        sl_log("podcasts: %s was already whole (%lld bytes, the feed says %lld)", q.dest, (long long)ps.st_size, q.bytes);
+        whole = true;
+    }
+    if (!whole)
+    {
+        char why[96];
+        sl_net_dl_why(&pj.dl, why, sizeof why);
+        pj_why_log("episode", q.url, r, why);
+    }
+    {
+        long kb = 0;
+        FILE *f = fopen("/proc/self/status", "r");
+        char l[80];
+        while (f && fgets(l, sizeof l, f)) if (!strncmp(l, "VmRSS:", 6)) kb = atol(l + 6);
+        if (f) fclose(f);
+        sl_log("podcasts: download ended (HTTP %d), the player %ld KiB", r, kb);
+    }
     pj.dl_on = false;
     pj.st.dl_show = pj.st.dl_key = 0;
     pj.st.dl_got = pj.st.dl_total = 0;
@@ -1989,6 +2132,7 @@ static void pj_run(struct pj_job *j)
             break;
         }
         case SL_POD_JOB_SEARCH: pj_search(j->arg); break;
+        case SL_POD_JOB_BROWSE: pj_browse(j->arg); break;
         case SL_POD_JOB_PREVIEW: pj_preview(j->arg); break;
         case SL_POD_JOB_OPML: pj_opml_import(j->arg); break;
         case SL_POD_JOB_DELETE: pj_delete(j->show, j->keys, j->n); break;
@@ -2095,6 +2239,7 @@ bool sl_pod_follow(const char *feed, const char *title, const char *author, cons
 }
 bool sl_pod_refresh(uint32_t id) { return pj_job(SL_POD_JOB_REFRESH, id, NULL, NULL, 0); }
 bool sl_pod_search(const char *term) { return term && term[0] && pj_job(SL_POD_JOB_SEARCH, 0, term, NULL, 0); }
+bool sl_pod_browse(const char *what) { return what && what[0] && pj_job(SL_POD_JOB_BROWSE, 0, what, NULL, 0); }
 bool sl_pod_preview(const char *feed) { return feed && !strncasecmp(feed, "http", 4) && pj_job(SL_POD_JOB_PREVIEW, 0, feed, NULL, 0); }
 bool sl_pod_opml_import(const char *path) { return path && path[0] && pj_job(SL_POD_JOB_OPML, 0, path, NULL, 0); }
 bool sl_pod_delete(uint32_t show, const uint32_t *keys, int n) { return n > 0 && pj_job(SL_POD_JOB_DELETE, show, NULL, keys, n); }

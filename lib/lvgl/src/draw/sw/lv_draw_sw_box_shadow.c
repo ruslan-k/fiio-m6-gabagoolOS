@@ -108,7 +108,7 @@ void lv_draw_sw_box_shadow(lv_draw_unit_t * draw_unit, const lv_draw_box_shadow_
            cache->e[ci].cache_w == core_w && cache->e[ci].cache_h == core_h) break;
     if(ci < LV_DRAW_SW_SHADOW_CACHE_N) {
         /*Use the cache if available*/
-        /*SloppyOS: as large as the uncached buffer below. The row loop copies
+        /*GabagoolOS: as large as the uncached buffer below. The row loop copies
          *corner_size bytes from an offset into it, reading past the end of an
          *exactly sized buffer (the extra bytes are never used).*/
         sh_buf = lv_malloc(corner_size * corner_size * sizeof(uint16_t));

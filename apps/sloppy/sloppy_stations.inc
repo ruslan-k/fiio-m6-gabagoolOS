@@ -1,17 +1,13 @@
-/* Internet radio: stations from radio-browser.info (the open directory),
- * the most listened first or found by name; MP3, AAC, FLAC, Ogg Vorbis, Ogg
- * Opus and HLS streams, decoded by the network layer (sl_net_radio_*; video
- * left out of the lists) and played through the mixer the way
- * AirPlay is, resampled to whatever rate the mixer runs at. Music and the
- * radio take turns: starting one stops the other. Included by sloppy.c
- * after the Wi-Fi code it shares the mixer channel with. */
+/* Internet radio from radio-browser.info: streams decoded by the network layer
+ * (sl_net_radio_*) and played through the mixer as AirPlay is; music and radio take
+ * turns. Included by sloppy.c after the Wi-Fi code it shares the mixer channel with. */
 #define ST_API      "https://all.api.radio-browser.info/json/stations/"
 #define ST_Q        "hidebroken=true&order=clickcount&reverse=true&limit=50"
 #define ST_TOP_URL  ST_API "topclick/50?hidebroken=true"
 #define ST_FIND_URL ST_API "search?" ST_Q "&name="
 /* the country the player is in, from its address: plain HTTP, two letters back */
 #define ST_WHERE_URL "http://ip-api.com/line/?fields=countryCode"
-#define ST_SAVED    ROCKBOX_DIR "/sloppy/radio.txt"
+#define ST_SAVED    ROCKBOX_DIR "/gabagool/radio.txt"
 #define ST_MAX 40
 #define ST_SAVED_MAX 48
 #define ST_GROUPS 1                       /* the harness checks these */
@@ -162,12 +158,9 @@ static bool st_url(const struct st_station *s, int n, char *out)
     return true;
 }
 
-/* Saved stations, a line each in radio.txt: name, address, its own
- * address, about, tab between. The file may be written by hand on a
- * computer: "[Rock]" starts a heading the lines under it go under ("[]"
- * ends it), "#" starts a comment, a line may be just a name and an
- * address (a tab or " | " between), or only an address. Headings stay in
- * the order they come; stations under none come first. */
+/* Saved stations, a line each in radio.txt: name, address, its own address, about,
+ * tab between. By hand: "[Rock]" starts a heading ("[]" ends it), "#" a comment, and
+ * a line may be a name and an address (tab or " | " between) or only an address. */
 static char st_saved_buf[ST_SAVED_MAX * 700];   /* the file, read or being written */
 static void st_trim(char *t)
 {
@@ -276,6 +269,7 @@ static int st_saved_find(const char *url)
 }
 
 static void webradio_page_at(bool replace);
+static void gl_open_cb(lv_event_t *e);     /* sloppy_globe.inc */
 static void st_refresh(void) { if (st_page_obj && npages && pages[npages - 1] == st_page_obj) webradio_page_at(true); }
 static void st_end(const char *why)
 {
@@ -551,6 +545,11 @@ static void webradio_page_at(bool replace)
     lv_obj_align(sq_glass(bar, C_SUB), LV_ALIGN_LEFT_MID, 20, 0);
     lv_obj_align(text(bar, "Find a station", &ss_semibold_21, C_SUB), LV_ALIGN_LEFT_MID, 56, 0);
     on_click(bar, st_find_page, NULL);
+    {   /* the globe: spin the world, the country under the ring tuned in (sloppy_globe.inc) */
+        lv_obj_t *r = card_row(body, "Spin the globe", "Turn the world to find a station", ACT_SOON);
+        lv_obj_remove_event_cb_with_user_data(r, card_row_cb, (void *)(intptr_t)ACT_SOON);
+        on_click(r, gl_open_cb, NULL);
+    }
     if (st_on())
     {
         /* what is on: a card with a live dot, its state, and Stop */

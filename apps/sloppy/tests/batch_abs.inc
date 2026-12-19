@@ -1,15 +1,6 @@
-/* R1 (owners on r/Hiby): Audiobookshelf, its books on the card and the
- * place kept in step both ways (sloppy_absjob.inc, sloppy_abs.inc).
- * Included from ui_test.c after batch_sub.inc, whose socket helpers and
- * download client it shares.
- *   ab_tests()               in the suite
- *   SLOPPY_ABS_TESTS=1       the tests alone
- *   audit screens abs-*, shot with
- *   SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=abs- ./ui-test
- * An Audiobookshelf server of our own answers on 127.0.0.1, on a thread
- * here, over a real socket: the requests are sloppy_net.c's own client
- * (sl_net_http_req: methods, a Bearer header, a JSON body, chunked
- * answers); the files come by Range through batch_sub's download client. */
+/* Audiobookshelf tests. Included from ui_test.c after batch_sub.inc, whose socket
+ * helpers it shares. SLOPPY_ABS_TESTS=1 alone; shots: SLOPPY_AUDIT_ONLY=abs-.
+ * A fake server on 127.0.0.1 over a real socket, so sl_net_http_req is the real client. */
 #define AV_FOLDER "/Card/Audiobooks"
 #define AV_DIR AV_FOLDER "/Frank Herbert/Dune"
 #define AV_PW "pw &\"x\\y"                 /* a quote and a backslash: the JSON escapes them */
@@ -877,7 +868,7 @@ static void ab_tests(void)
         snprintf(p, sizeof p, H_ROOT "%s", SL_ABS_STATE "/books.tsv");
         FILE *f = fopen(p, "w"); assert(f);
         fputs("ABB1\nevil\t\t/Audiobooks/../.rockbox\tEvil\tX\t1000\t10\t1\t1\t1\n"
-              "evil2\t\t.rockbox/sloppy\tEvil 2\tX\t1000\t10\t1\t1\t1\n", f); fclose(f);
+              "evil2\t\t.rockbox/gabagool\tEvil 2\tX\t1000\t10\t1\t1\t1\n", f); fclose(f);
         snprintf(p, sizeof p, H_ROOT "%s", SL_ABS_STATE "/queue.tsv");
         f = fopen(p, "w"); assert(f);
         fputs("b1\t\t0\t1\t/api/items/b1/file/101\t/Audiobooks/../.rockbox/rockbox.r1\t10\tx\n", f); fclose(f);

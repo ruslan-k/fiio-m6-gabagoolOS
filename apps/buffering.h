@@ -104,6 +104,14 @@ off_t buf_filesize(int handle_id);
 off_t buf_handle_offset(int handle_id);
 off_t buf_handle_remaining(int handle_id);
 bool buf_pin_handle(int handle_id, bool pin);
+#ifdef HAVE_ALBUMART
+/* A picture's room now and the picture later (see buffering.c) */
+struct dim;
+struct bufopen_bitmap_data;
+int buf_bitmap_reserve(const struct dim *dim);
+bool buf_bitmap_load(int handle_id, const char *file,
+                     struct bufopen_bitmap_data *data);
+#endif
 bool buf_signal_handle(int handle_id, bool signal);
 
 size_t buf_length(void);

@@ -106,6 +106,18 @@ static void NORETURN_ATTR audio_thread(void)
             break;
         }
 
+#ifdef HAVE_SLOPPY_UI
+        if (audio_stop_trails())
+        {
+            /* stopped with the old song still fading out, for a play that
+               is on its way and sees the fade out itself (playback.c);
+               anything else, or half a second of nothing, ends it here */
+            queue_wait_w_tmo(&audio_queue, &ev, HZ / 2);
+            if (ev.id != Q_AUDIO_PLAY)
+                audio_trail_end();
+            continue;
+        }
+#endif
         queue_wait(&audio_queue, &ev);
     }
 }

@@ -1,12 +1,7 @@
-/* P41 (#55): the phone remote as an app (sloppy_remote.inc, sloppy_net.c's
- * server, the page from sloppy-dev/remote). Included from ui_test.c after
- * batch_h.inc, whose helpers it uses.
- *   rm_tests()              in the suite
- *   SLOPPY_REMOTE_TESTS=1   the tests alone
- *   audit screen wifi-remote-code, shot with
- *   SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=wifi-remote ./ui-test
- *   SLOPPY_REMOTE_SERVE=<s> keeps the remote up that long with the player
- *   running, for a browser on this Mac (http://127.0.0.1:4400) */
+/* The phone remote as an app (sloppy_remote.inc, sloppy_net.c's server, the page from
+ * sloppy-dev/remote). Included from ui_test.c after batch_h.inc. rm_tests() in the suite;
+ * SLOPPY_REMOTE_TESTS=1 alone; shots: SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=wifi-remote
+ * ./ui-test; SLOPPY_REMOTE_SERVE=<s> keeps the remote up for a browser at http://127.0.0.1:4400. */
 #include "../sloppy_remote_page.h"           /* the page as the server has it */
 #define RMT_DIR "/RemoteTest"
 static char rmt_buf[1 << 20];            /* a whole answer: the 512 icon fits */
@@ -213,7 +208,7 @@ static void rm_pair_tests(void)
     char code[8], wrong[8], path[40], cookie[64], file[MAX_PATH];
     unsigned serial, s0;
     char *b;
-    snprintf(file, sizeof file, "%s/.rockbox/sloppy/remote-phones", sim_root_dir);
+    snprintf(file, sizeof file, "%s/.rockbox/gabagool/remote-phones", sim_root_dir);
     sl_net_remote_forget();
     assert(sl_net_remote_paired() == 0 && access(file, F_OK));
     rm_cookie[0] = '\0';
@@ -302,7 +297,7 @@ static void rm_pair_tests(void)
     assert(!rm_pair_obj && !sl_net_remote_pair_code(wrong, sizeof wrong, &serial));
     snprintf(path, sizeof path, "/pair?code=%s", code);
     rmt_get_as(path, "", 410);
-    rmt_get_as("/pair", "", 429);        /* the phone turned away puts no new page up (audit, 3 Dec) */
+    rmt_get_as("/pair", "", 429);        /* the phone turned away puts no new page up */
     assert(!sl_net_remote_pair_code(wrong, sizeof wrong, &serial));
     sl_net_remote_forget();              /* until the owner starts over */
 
@@ -509,6 +504,18 @@ static void rm_tests(void)
         snprintf(u, sizeof u, "/api/play?t=%d&m=queue", t);
         rmt_get(u, &b);
         assert(playlist_amount() == amount + 2);
+
+        /* a whole album from its page's sheet: Play next, then Add to queue */
+        int tl[5], an = sl_lib.n_tracks < 5 ? sl_lib.n_tracks : 5;   /* an album's song list, as the page passes it */
+        assert(an > 0);
+        for (int i = 0; i < an; i++) tl[i] = i;
+        for (int pass = 0; pass < 2; pass++)            /* Play next, then Add to queue; as much as the queue has room for */
+        {
+            int before = playlist_amount(), room = q_room();
+            q_add_many_at(tl, an, pass == 0);
+            assert(playlist_amount() == before + (an < room ? an : room));
+        }
+        printf("PASS: a whole album goes into the queue from its page, next or at the end (%d songs)\n", an);
     }
 
     /* the cover: a tag's picture, unsynchronised as ID3 keeps it, sent undone; then a folder's */

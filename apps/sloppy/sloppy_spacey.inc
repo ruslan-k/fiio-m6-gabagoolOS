@@ -1,35 +1,6 @@
-/*
- *  Spacey Lines: a finger's trail falling into a turning tunnel. After
- *  Chris Shier's line05x (csh.bz/line/05xp.html), written again here in
- *  C for a player with no GPU.
- *
- *  The trail is a rope of 65 points, each chasing the one before it by
- *  half the gap a step, the first chasing the finger; a still finger
- *  draws it in to a dot. Its 64 segments are drawn every frame with round
- *  caps, each in a hue that turns with time, runs along the rope and
- *  jumps with the segment's speed, and thinner the faster it goes.
- *
- *  Before the trail, the last frame is drawn back onto itself twice: once
- *  zoomed in by 2 px, and again turned about the middle by pi plus the
- *  number of touches, shrunk by 8 px (an odd count) or by 32 px and a
- *  radian further (even). Old strokes spiral down into the middle. A new
- *  touch turns the tunnel the other way; a finger held in a corner fades
- *  everything towards black, a tenth a frame.
- *
- *  Both passes are one affine map each, so a frame is a single pass over
- *  the picture: per pixel a few adds in 16.16 fixed point, a bounds test
- *  and a nearest-neighbour read, as the original reads with smoothing
- *  off. The picture is half the stage each way (226 x 338), in the
- *  panel's RGB565: pixels are only moved, never mixed, but for the edges
- *  of strokes and the fade, so nothing bands, and painting has nothing
- *  to convert. It is doubled to the screen with linear smoothing straight
- *  into LVGL's buffer, as the visualizer paints; only the stage is drawn
- *  again, and where the picture covers it, not even its black card. 30
- *  frames a second at most, further apart if the work and painting take
- *  more than 3/4 of that; the trail and its colours step at the
- *  original's 60 a second whatever the rate. What frames cost goes to the
- *  log when the page closes.
- */
+/* Spacey Lines: a finger's trail falling into a turning tunnel, after Chris Shier's line05x
+ * (csh.bz/line/05xp.html), in C for a player with no GPU. A frame is one 16.16 affine pass over
+ * a half-size RGB565 picture, doubled into LVGL's buffer; the trail steps at 60 Hz whatever the rate. */
 #define SPC_TRAIL   64          /* segments in the trail: 65 points */
 #define SPC_WIDTH   12          /* a slow stroke's width, screen px; a fast one thins to 2 */
 #define SPC_CORNER  20          /* px from a corner where a held finger clears */
@@ -92,7 +63,7 @@ static uint32_t spc_hue(float h)
     }
 }
 
-/* ------------------------------------------------------------ the tunnel */
+/* the tunnel */
 #define SPC_FX(v) ((int32_t)lroundf((v) * 65536.0f))
 /* The last frame into the next: zoomed in by 2 px, and, where the turned
  * and shrunk copy lands, that copy instead (read from the zoomed one, as
@@ -139,7 +110,7 @@ static void spc_fade(uint16_t *p, int n)
     }
 }
 
-/* ------------------------------------------------------------ the trail */
+/* the trail */
 static void spc_follow(void)
 {
     float tx = (float)spc.fx, ty = (float)spc.fy;
@@ -205,7 +176,7 @@ static void spc_draw_trail(uint16_t *pic)
     }
 }
 
-/* ------------------------------------------------------------ a frame */
+/* a frame */
 static bool spc_in_corner(void)
 {
     int x = spc.fx, y = spc.fy, r = spc.sw - 1 - SPC_CORNER, b = spc.sh - 1 - SPC_CORNER;
@@ -268,7 +239,7 @@ static void spc_tick(lv_timer_t *t)
     lv_timer_set_period(spc.timer, period < SPC_FRAME ? SPC_FRAME : period < 100 ? period : 100);
 }
 
-/* ------------------------------------------------------------ painting */
+/* painting */
 #define SPC_AVG(a, b, m) (((a) & (b)) + ((((a) ^ (b)) & (m)) >> 1))   /* RGB565 halfway */
 
 /* picture row k at stage width: each pixel, then halfway to the next */
@@ -300,10 +271,9 @@ static const uint16_t *spc_screen_row(int y)
     return spc_rows[2];
 }
 
-/* The picture, straight into LVGL's buffer, as much as the clip shows,
- * inside the stage's rounded corners. Asked first (user data 1): a clip
- * all inside them is painted whole, and the card's black under it is not
- * drawn at all. Otherwise after the card, which smooths the corners. */
+/* The picture straight into LVGL's buffer inside the stage's rounded corners. Asked first
+ * (user data 1): a clip clear of the corners is painted whole and the card under it skipped;
+ * otherwise after the card, which smooths the corners. */
 static void spc_paint_cb(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
@@ -340,7 +310,7 @@ static void spc_paint_cb(lv_event_t *e)
     spc.paint_us += sl_perf_now_us() - t0;   /* a frame's strips add up; the next tick counts them */
 }
 
-/* ------------------------------------------------------------ touch */
+/* touch */
 static void spc_hint_hidden(lv_anim_t *a) { lv_obj_add_flag(a->var, LV_OBJ_FLAG_HIDDEN); }
 static void spc_hint_out(uint32_t ms, uint32_t delay)
 {
@@ -400,7 +370,7 @@ static void spc_clear_cb(lv_event_t *e)
     spc.clearing = SPC_CLEAR;
 }
 
-/* ------------------------------------------------------------ open, close */
+/* open, close */
 static void spc_deleted(lv_event_t *e)
 {
     if (lv_event_get_target(e) != spc.page) return;

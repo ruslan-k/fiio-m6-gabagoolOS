@@ -1,8 +1,6 @@
 /*
- *  Cover Flow meter: what a frame, a touch and a cover cost on the player.
- *  Counted while Cover Flow is open (a few clock reads a frame), written to
- *  the log as one summary when it closes. Histograms, so the summary can
- *  give p99 and not just an average.
+ *  Cover Flow meter: what a frame, a touch and a cover cost, counted while Cover Flow
+ *  is open and logged as one summary when it closes (histograms, for p99).
  */
 #define CFM_BINS 64
 struct cfm_hist { uint32_t n, max, shift; uint64_t sum; uint32_t bin[CFM_BINS]; };

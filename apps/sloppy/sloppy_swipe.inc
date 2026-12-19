@@ -1,10 +1,5 @@
 /* Spotify-style song swipes and the Add to playlist sheet. GPLv2+.
- *
- * Drag any song row left to add it to the queue, or right to add it to a
- * playlist. The row rides the finger over a coloured strip that names the
- * action; once it has travelled far enough the icon pops with a tick and
- * letting go commits. Short of that it springs back and nothing happens.
- * Every song list and every row in Up Next works the same way. */
+ * Drag a song row left to queue it, right to add it to a playlist. */
 
 #include "src/core/lv_obj_private.h"   /* row coords: slide without a relayout */
 
@@ -44,9 +39,8 @@ static void sw_reveal_deleted(lv_event_t *e)
     if (lv_event_get_target(e) == sw_reveal) sw_reveal = sw_badge = sw_icon = sw_label = NULL;
 }
 
-/* Slide the row to 't' px from home. A translate style would relayout the
- * whole list on every finger move; moving the coords repaints just the
- * strip the row sweeps. The strip marks home, so a relayout that snaps
+/* Slide the row by moving its coords: a translate style would relayout the
+ * whole list on every move. The strip marks home, so a relayout that snaps
  * the row back is corrected on the next move. */
 static void sw_shift(int t)
 {
@@ -502,11 +496,9 @@ static int pl_item_lines(char *out, size_t size, int k, bool extinf)
     return pl_song_lines(out, size, pl_nmany > 1 ? pl_many[k] : pl_track, extinf);
 }
 
-/* Copy the playlist to a temporary file with the songs on the end, then
- * swap it in, so a pulled card never leaves half a playlist. A plain .m3u
- * without a byte order mark is read in the legacy codepage; it gains the
- * mark when a song with a non-ASCII name joins, if nothing in it would be
- * misread as a result. One copy for any number of songs. */
+/* Write to a temporary file, then swap it in, so a pulled card never leaves
+ * half a playlist. A BOM-less .m3u reads in the legacy codepage; it gains the
+ * BOM when a non-ASCII name joins, if nothing in it would then misread. */
 static bool pl_append(struct pl_entry *en)
 {
     if (!en->scanned) pl_scan(en, NULL);
@@ -583,7 +575,7 @@ static void pl_clean_name(char *out, size_t size, const char *in)
     if (s != out) memmove(out, s, strlen(s) + 1);
 }
 
-/* ------------------------------------------------------------ sheet UI */
+/* sheet UI */
 static void pl_free_items(void)
 {
     free(pl_many);
@@ -678,7 +670,7 @@ static void pl_create_cb(lv_event_t *e)
     if (!pl_path_for(path, sizeof path, name)) { toast("That name is too long"); return; }
     if (pl_exists(path))
     {
-        /* taken: replace it, add to it, or pick another name (#83) */
+        /* taken: replace it, add to it, or pick another name */
         strlcpy(pl_replace_path, path, sizeof pl_replace_path);
         strlcpy(pl_replace_name, name, sizeof pl_replace_name);
         pl_replace_view();

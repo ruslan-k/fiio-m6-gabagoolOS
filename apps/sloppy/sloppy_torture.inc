@@ -1,26 +1,14 @@
-/* Torture: the R1 plays with itself for a while, to shake out freezes,
- * glitches and leaks that a person finds only after days.
- *
- * On: a file .rockbox/sloppy/torture.txt at start, holding the minutes to
- * run (30 if it says nothing). It becomes torture.running while it runs and
- * torture.done when it ends; a start that finds torture.running says the
- * last run was cut short (a freeze, a crash, the battery), which is the
- * finding. Once it runs, a touch or a key stops it at once (not in the 20 s
- * before it starts: the screen may be woken then).
- *
- * It drives the player only through its own safe doors: skips and skip
- * storms, seeks, pause and play, the library's lists (scrolled, as a
- * fling would: never a finger of its own, which a slow frame could turn
- * into a hold, and a hold opens a sheet of actions), an album, Cover Flow, Now Playing and the queue, the quick
- * panel, the visualizer, For you, the games' page, a round of the music
- * quiz, and the screen locked and woken. It never taps a page's controls,
- * so nothing is deleted, reset or changed. Each step is in sloppy.log
- * ("torture 12: next"), next to the lag and watchdog lines it causes. */
+/* Torture: the R1 plays with itself to shake out freezes, glitches and leaks. On:
+ * .rockbox/gabagool/torture.txt at start holds the minutes (30 if empty); it becomes torture.running,
+ * then torture.done, and a start that finds torture.running means the last run was cut short. A
+ * touch or key stops it (not in the first 20 s). It only uses safe doors (lists scrolled as by a
+ * fling, never a finger that could become a hold; no page's controls tapped), so nothing is
+ * changed. Each step is in sloppy.log ("torture 12: next"). */
 
-#define TT_FILE    ROCKBOX_DIR "/sloppy/torture.txt"
-#define TT_RUNNING ROCKBOX_DIR "/sloppy/torture.running"
-#define TT_DONE    ROCKBOX_DIR "/sloppy/torture.done"
-#define TT_CUT     ROCKBOX_DIR "/sloppy/torture.cut"
+#define TT_FILE    ROCKBOX_DIR "/gabagool/torture.txt"
+#define TT_RUNNING ROCKBOX_DIR "/gabagool/torture.running"
+#define TT_DONE    ROCKBOX_DIR "/gabagool/torture.done"
+#define TT_CUT     ROCKBOX_DIR "/gabagool/torture.cut"
 
 static struct {
     bool armed, on;
@@ -173,7 +161,7 @@ static void tt_step(void)
     {
         /* the Music Quiz (clips from the library): leaving puts the song
          * back, its steps timed in the log. Found by its name: the second
-         * tile was Movie Trivia, which plays nothing (23 Nov's run) */
+         * tile was Movie Trivia, which plays nothing */
         quiz_page();
         lv_obj_t *t = npages ? tt_labelled(pages[npages - 1], "Music Quiz", 0) : NULL;
         while (t && !lv_obj_has_flag(t, LV_OBJ_FLAG_CLICKABLE)) t = lv_obj_get_parent(t);

@@ -1,20 +1,6 @@
 /* GabagoolOS keyboard. GPLv2+. Included by sloppy.c before its first user.
- *
- * One keyboard for every field: a bar of three suggestions over four rows
- * of keys, in the layout of the language being typed. The globe key flips
- * between the two keyboards chosen in Settings > Keyboards, and the space
- * bar names the one in use.
- *
- * One touch surface covers the keys, so a finger is always on the nearest
- * key (no dead gaps), it can slide to the right one before lifting, and a
- * path across several letters is read as a glided word
- * (sloppy_swipe_type.h). Holding a letter offers its accents (and, on the
- * top row, its digit); holding Delete repeats it, then takes whole words;
- * a finger dragged along the space bar moves the cursor. Pinyin turns
- * letters into hanzi from a candidate bar (sloppy_pinyin.h), and romaji
- * into kana (and a few kanji words) the same way (sloppy_kana.h). The phone
- * keypad (T9) types with twelve keys: a press a word from the dictionary,
- * or each key pressed until its letter comes up (P58). */
+ * One touch surface covers all keys, so a finger is always on the nearest key
+ * (no dead gaps) and a path across several letters reads as a glided word. */
 #include "sloppy_swipe_type.h"
 #include "sloppy_kb_dict.h"
 #include "sloppy_unshape.h"
@@ -117,7 +103,7 @@ static const char *kb_accents(uint32_t cp)
     }
 }
 
-/* ------------------------------------------------------------ geometry */
+/* geometry */
 #define KB_PAD_X   4            /* screen edge to the first key */
 #define KB_GAP     5            /* key to key, across */
 #define KB_ROW_GAP 8            /* row to row */
@@ -202,7 +188,7 @@ static bool kb_glides(const struct kb *kb)
 static bool kb_suggests(const struct kb *kb) { return kb->kind != KB_PASSWORD && kb_def_now(kb)->dict; }
 static bool kb_two(void) { return kb_chosen(0) != kb_chosen(1); }
 
-/* ------------------------------------------------------------ the field */
+/* the field */
 /* A field's words as typed. LVGL shapes Arabic as it stores a label's
  * text, so a field holds presentation forms (ﺣ for ح): read back, they
  * are the letters again, as names, searches and files need them. */
@@ -279,7 +265,7 @@ static int kb_cps(const char *t, int a, int b)
     return n;
 }
 
-/* ------------------------------------------------------------ the look */
+/* the look */
 static uint32_t kb_key_bg(int act) { return act == KA_CHAR || act == KA_SPACE || act == KA_T9 ? C_CARD : C_CARD_P; }
 static lv_obj_t *kb_key_obj(struct kb *kb, int w, int h)
 {
@@ -298,10 +284,8 @@ static lv_obj_t *kb_key_obj(struct kb *kb, int w, int h)
     }
     return o;
 }
-/* A key's face, from the theme's own colours: letters on the card
- * colour, the keys that do things a step back (in light and black, the
- * secondary ink washed thin over the tray), Enter in the accent. Pressed,
- * a letter sinks to the tray's step and a function key lifts. */
+/* Key faces from the theme: letters on the card colour, function keys a step
+ * back, Enter in the accent. Pressed, a letter sinks and a function key lifts. */
 static void kb_key_paint(struct kb *kb, int i, bool pressed)
 {
     struct kb_key *k = &kb->k[i];
@@ -381,7 +365,7 @@ static void kb_autocap(struct kb *kb)
     kb_set_shift(kb, cap ? 1 : 0);
 }
 
-/* ------------------------------------------------------------ the bar */
+/* the bar */
 static void kb_sug_cb(lv_event_t *e);
 static void kb_bar_clear(struct kb *kb)
 {
@@ -400,7 +384,7 @@ static void kb_bar_show(struct kb *kb)
     for (int i = 0; i < 2; i++) if (kb->sep[i]) lv_obj_update_flag(kb->sep[i], LV_OBJ_FLAG_HIDDEN, kb->nsug < 2);
 }
 
-/* ------------------------------------------------------------ words */
+/* words */
 static void kb_layout_geo(struct kb *kb)
 {
     kb->geo.n = 0;
@@ -557,11 +541,10 @@ static void kb_sug_pick(struct kb *kb, int slot)
     kb_changed(kb);
 }
 
-/* ------------------------------------------------------------ pinyin */
-/* Letters spell syllables; the bar offers what they can be: whole words
- * first (typed in full, or by their syllables' first letters: "zjl" for
- * 周杰伦), then the characters of the first syllable, the commonest first.
- * A pick types it and takes its letters off the front. */
+/* pinyin */
+/* Whole words first (in full, or by syllable initials: "zjl" for 周杰伦),
+ * then the first syllable's characters, commonest first. A pick types it and
+ * takes its letters off the front. */
 static int py_cmp_n(const char *a, const char *b, int n)
 {
     for (int i = 0; i < n; i++)
@@ -784,14 +767,10 @@ static void kb_py_pick_cb(lv_event_t *e)
     kb_py_pick(lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e)));
 }
 
-/* ------------------------------------------------------------ the phone keypad */
-/* Twelve keys as on a phone: 2 abc to 9 wxyz, 1 for punctuation, the
- * space bar for 0's space. Predictive (T9): each key once, and the
- * commonest word those keys spell is shown as it grows, the next ones in
- * the bar; the space keeps it. Multi-tap: a key pressed again within a
- * moment goes on to its next letter. Holding a key types its digit. The
- * words come from the other keyboard's dictionary when it is a Latin one
- * (German beside the keypad types German), else the menu language's. */
+/* the phone keypad */
+/* Predictive (T9) shows the commonest word the keys spell; multi-tap cycles a
+ * key's letters. Words come from the other keyboard's dictionary when it is
+ * Latin, else the menu language's. */
 static const char *const t9_keys[10] = { " 0", ".,?!'-1", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz" };
 #define T9_TAP_MS 900           /* a second press within this goes on to the next letter */
 static bool kb_t9(const struct kb *kb) { return (kb_def_now(kb)->flags & KBF_T9) && !kb->page; }
@@ -972,7 +951,7 @@ static bool t9_backspace(struct kb *kb)
     return true;
 }
 
-/* ------------------------------------------------------------ building */
+/* building */
 static void kb_build_keys(struct kb *kb);
 static void kb_pop_hide(struct kb *kb)
 {
@@ -1197,7 +1176,7 @@ static void kb_build_keys(struct kb *kb)
     kb_shift_icon(kb);
 }
 
-/* ------------------------------------------------------------ touch */
+/* touch */
 static int kb_key_at(struct kb *kb, int x, int y)
 {
     int best = -1;
@@ -1604,10 +1583,8 @@ static void kb_deleted(lv_event_t *e)
     free(kb);
 }
 
-/* The keyboard on page p, typing into ta: kind is KB_TEXT, KB_NAME
- * (capitals start it), KB_PASSWORD (no suggestions or glides) or
- * KB_SEARCH (a hide key where Enter is); enter runs on the wide key at the
- * bottom right, which says enter_label. */
+/* kind: KB_TEXT, KB_NAME (starts capitalised), KB_PASSWORD (no suggestions or
+ * glides) or KB_SEARCH (a hide key where Enter is). */
 static struct kb *kb_attach(lv_obj_t *p, lv_obj_t *ta, int kind, lv_event_cb_t enter, const char *enter_label)
 {
     uint32_t t0 = sl_ms();

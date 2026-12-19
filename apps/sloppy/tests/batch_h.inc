@@ -1,8 +1,6 @@
-/* Gate 1 batch H: the big builds. Podcasts first. Included from ui_test.c
- * after ui_audit.inc, whose helpers it uses.
- *   h_tests()                                       in the suite
- *   SLOPPY_H_TESTS=1                                the tests alone
- *   SLOPPY_H_SHOTS=<dir> SLOPPY_AUDIT_TAG=now      the screenshots (SLOPPY_AUDIT_ONLY=podcasts ...) */
+/* Batch H: podcasts first. Included from ui_test.c after ui_audit.inc, whose helpers it uses.
+ * h_tests() in the suite; SLOPPY_H_TESTS=1 alone; SLOPPY_H_SHOTS=<dir> SLOPPY_AUDIT_TAG=now
+ * the screenshots (SLOPPY_AUDIT_ONLY=podcasts ...) */
 
 #define H_ROOT SIM_ROOT ""
 #define H_POD "/Card/Podcasts"               /* the episodes, inside the sandboxed card: the queue takes them */
@@ -24,7 +22,7 @@ static bool h_has(const char *rb, const char *w)
 }
 
 /* ---- the internet the podcasts see */
-static int h_feed_gets, h_search_gets, h_art_gets, h_slow_ms, h_dl_polls;
+static int h_feed_gets, h_search_gets, h_art_gets, h_slow_ms, h_dl_polls, h_top_gets;
 static char h_last_url[512];
 static bool h_html_feed;                        /* the next feed is a web page, not a feed */
 static int h_feed_n = 48;                       /* episodes in history.xml */
@@ -92,7 +90,18 @@ static int h_fake(const char *url, char *out, size_t cap, const char *path)
     (void)path;
     snprintf(h_last_url, sizeof h_last_url, "%s", url);
     if (h_slow_ms) usleep((useconds_t)h_slow_ms * 1000);
-    if (strstr(url, "itunes.apple.com/search"))
+    /* browsing: Apple's chart (ids only; none for Israel's store here), then the directory's lookup of them */
+    if (strstr(url, "rss.applemarketingtools.com"))
+    {
+        __atomic_add_fetch(&h_top_gets, 1, __ATOMIC_SEQ_CST);
+        if (strstr(url, "/il/")) return 404;
+        snprintf(out, cap, "{\"feed\":{\"title\":\"Top Shows\",\"id\":\"https://rss.test/top\",\"results\":["
+                           "{\"artistName\":\"Mira Sol & Friends\",\"id\":\"111\",\"name\":\"Long History & Co\",\"genres\":[{\"genreId\":\"1487\"}]},"
+                           "{\"artistName\":\"Kite Radio\",\"id\":\"222\",\"name\":\"Night Shift\"}]}}");
+        return 200;
+    }
+    if (strstr(url, "itunes.apple.com/lookup") && !strstr(url, "id=111,222")) return 404;
+    if (strstr(url, "itunes.apple.com/search") || strstr(url, "itunes.apple.com/lookup"))
     {
         __atomic_add_fetch(&h_search_gets, 1, __ATOMIC_SEQ_CST);
         if (strstr(url, "term=nothing")) { snprintf(out, cap, "{\"resultCount\":0,\"results\":[]}"); return 200; }
@@ -150,12 +159,13 @@ static long long h_dl_size(const char *url)
 }
 static int h_dl_slice = 40000;
 static bool h_dl_hold_after;                    /* the test stops it after a slice */
+static bool h_dl_416;                           /* a server that refuses to resume a whole file */
 static int h_dl_fake(const char *url, const char *path, long long have)
 {
     __atomic_add_fetch(&h_dl_polls, 1, __ATOMIC_SEQ_CST);
     if (strstr(url, "gone")) return 404;
     long long total = h_dl_size(url);
-    if (have >= total) return 206;
+    if (have >= total) return h_dl_416 ? 416 : 206;
     FILE *f = fopen(path, "ab");
     if (!f) return -1;
     long long n = total - have < h_dl_slice ? total - have : h_dl_slice;
@@ -184,7 +194,7 @@ static bool h_worker_idle(void) { struct sl_pod_status s; sl_pod_status(&s); ret
 static void h_pod_reset(void)
 {
     sl_pod_test_forget();
-    assert(!system("rm -rf " H_ROOT "/.rockbox/sloppy/podcasts " H_ROOT H_POD " " H_ROOT "/Card/*.opml"));
+    assert(!system("rm -rf " H_ROOT "/.rockbox/gabagool/podcasts " H_ROOT H_POD " " H_ROOT "/Card/*.opml"));
     sl_pod_test_forget();
     memset(&pod_st, 0, sizeof pod_st);
     sl_pod_status(&pod_st);
@@ -323,6 +333,40 @@ static void h_pod_tests(void)
     assert(h_search_gets == s0 && !pod_want_found);   /* no Wi-Fi: nothing asked */
     wf_st.connected = true; sl_pod_online(true);
 
+    /* ---- browsing: the top shows and a category, answered as a search, from the language's store
+     * (Israel's has no chart here: the US one's instead) */
+    {
+        while (npages > 1) { page_pop(); frame(300); }
+        podcasts_page(); frame(300);
+        assert(has_text(pod_page_obj, "Browse shows"));
+        pod_browse_page(); frame(300);
+        assert(find_label(pages[npages - 1], "Top shows") && find_label(pages[npages - 1], "True Crime") && find_label(pages[npages - 1], "Kids & Family"));
+        shot("podcasts-browse.ppm");
+        int t0 = h_top_gets;
+        h_seq0 = pod_st.found_seq;
+        pod_top_cb(NULL);
+        h_wait(h_found_came, 8000);
+        assert(h_top_gets == t0 + 1 && strstr(h_last_url, "itunes.apple.com/lookup") && strstr(h_last_url, "country=us&id=111,222"));
+        assert(pod_found_obj && h_top() == pod_found_obj && pod_nfound == 2 && h_label_ci(pod_found_obj, "Long History & Co"));
+        page_pop(); frame(300);
+        h_seq0 = pod_st.found_seq;
+        pod_browse_go("Comedy", "genre:1303:us");
+        h_wait(h_found_came, 8000);
+        assert(strstr(h_last_url, "term=podcast&country=us&genreId=1303") && pod_found_obj && h_top() == pod_found_obj && pod_nfound == 2);
+        page_pop(); frame(300);
+        int lang0 = global_settings.sloppy_language;
+        global_settings.sloppy_language = 4;   /* Hebrew */
+        assert(!strcmp(pod_store(), "il"));
+        t0 = h_top_gets;
+        h_seq0 = pod_st.found_seq;
+        pod_top_cb(NULL);
+        h_wait(h_found_came, 8000);
+        assert(h_top_gets == t0 + 2 && strstr(h_last_url, "country=us") && pod_nfound == 2);   /* Israel's, then the US one */
+        global_settings.sloppy_language = lang0;
+        while (npages > 1) { page_pop(); frame(300); }
+        printf("PASS: podcasts: browse the top shows and 16 categories, from the language's store or the US one.\n");
+    }
+
     /* ---- found, looked at, followed: one read of the feed, the picture from the directory */
     uint32_t id = h_follow_history();
     struct sl_pod_show sh;
@@ -384,6 +428,23 @@ static void h_pod_tests(void)
     snprintf(path, sizeof path, H_POD "/Long History & Co/%s", name1);
     assert(h_file_pattern(path, h_dl_size(pod_eps.ep[k1].url)) && !h_file(part1, &st));
     printf("podcasts: a download stopped by USB mode at %lld bytes carried on from there, the file whole\n", (long long)held);
+    /* ---- a whole part the server won't resume (416): done, not tried again forever */
+    {
+        h_dl_416 = true;
+        int k2 = 4;                             /* one the picking below downloads anyway */
+        uint32_t key2 = pod_eps.ep[k2].key;
+        assert(sl_pod_download(id, &key2, 1) == 1);
+        h_wait(h_dl_idle, 10000);
+        char name2[200], p2[400];
+        sl_pod_file_name(name2, sizeof name2, pod_eps.ep[k2].date, pod_eps.ep[k2].title, pod_eps.ep[k2].url);
+        snprintf(p2, sizeof p2, H_POD "/Long History & Co/%s", name2);
+        snprintf(rb, sizeof rb, "%s.part", p2);
+        assert(h_file_pattern(p2, h_dl_size(pod_eps.ep[k2].url)) && !h_file(rb, &st));
+        pod_poll();
+        assert(pod_st.queued == 0);
+        h_dl_416 = false;
+        printf("PASS: podcasts: a whole file the server won't resume (416) is kept as done, not retried forever (#12)\n");
+    }
     /* gone from the web: not tried again */
     {
         for (int i = 0; i < 10; i++) frame(50);
@@ -545,8 +606,11 @@ static void h_pod_tests(void)
     /* ---- unfollow: keep the files, or not */
     while (npages > 1) { page_pop(); frame(300); }
     podcasts_page(); frame(300);
-    pod_show_page(id); frame(300);
-    pod_unfollow_cb(NULL); frame(300);
+    {   /* held in the list, not opened: Unfollow comes up */
+        lv_obj_t *name = find_label(h_top(), "Long History & Co");
+        assert(name);
+        lv_obj_send_event(lv_obj_get_parent(name), LV_EVENT_LONG_PRESSED, NULL); frame(300);
+    }
     assert(has_text(h_top(), "Unfollow and delete") && has_text(h_top(), "Keep following"));
     int dls = sh.n_dl;
     assert(dls == 3);
@@ -556,7 +620,7 @@ static void h_pod_tests(void)
     assert(!h_file(H_POD "/Long History & Co", &st));
     assert(h_top() == pod_page_obj);
     sl_pod_art_name(rb, sizeof rb, id, SL_POD_ART_BIG); assert(!h_file(rb, &st));
-    printf("PASS: podcasts: by address (a web page refused, Atom followed), a slow server never holds the UI, unfollowed with its files.\n");
+    printf("PASS: podcasts: by address (a web page refused, Atom followed), a slow server never holds the UI, unfollowed with its files by holding it in the list.\n");
     while (npages > 1) { page_pop(); frame(300); }
     if (np_open) { np_hide(0); frame(500); }
     test_track = track0; test_status = status0;
@@ -799,8 +863,391 @@ static void h_dl_checked_tests(void)
     printf("PASS: song downloads over HTTPS: new, continued, a Range ignored, already whole, a server that can't prove who it is, stopped half way, plain http by wget.\n");
 }
 
+/* ---- a show behind a tracker's chain, over a real socket (podtrac > pdst > pscrb > mgln >
+ * megaphone, with length="0" for every episode in the feed) */
+static int h_rd_lfd, h_rd_port;
+static volatile int h_rd_hits;
+#define H_RD_EP 230000                         /* an episode's bytes */
+static void h_rd_send(int c, const char *b, size_t n)
+{
+    while (n) { ssize_t w = send(c, b, n, 0); if (w <= 0) return; b += w; n -= (size_t)w; }
+}
+static void *h_rd_server(void *unused)
+{
+    (void)unused;
+    for (;;)
+    {
+        int c = accept(h_rd_lfd, NULL, NULL);
+        if (c < 0) break;
+        char req[2048];
+        ssize_t n = recv(c, req, sizeof req - 1, 0);
+        req[n > 0 ? n : 0] = '\0';
+        h_rd_hits++;
+        char path[256] = "";
+        sscanf(req, "GET %255s", path);
+        static char out[8192];
+        int o = 0, hop = 0, ep = 0;
+        /* /f<hop>: the feed's chain; /e<hop>/<ep>.mp3: an episode's; /loop<hop>: one that never ends */
+        if (sscanf(path, "/f%d", &hop) == 1 && hop < 5)
+        {
+            if (hop == 2) o = snprintf(out, sizeof out, "HTTP/1.1 301 Moved\r\nLocation: /f3\r\nContent-Length: 0\r\n\r\n");   /* on the same host */
+            else o = snprintf(out, sizeof out, "HTTP/1.1 302 Found\r\nLocation: http://%s:%d/f%d\r\nContent-Length: 0\r\n\r\n",
+                              hop % 2 ? "127.0.0.1" : "localhost", h_rd_port, hop + 1);
+        }
+        else if (!strcmp(path, "/f5"))
+        {
+            static char feed[4096];
+            int k = snprintf(feed, sizeof feed, "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Chain Cast</title>");
+            for (int i = 2; i >= 1; i--)
+                k += snprintf(feed + k, sizeof feed - (size_t)k, "<item><title>Chained %d</title><guid>chain-%d</guid>"
+                              "<pubDate>Mon, 1%d Dec 2026 10:00:00 +0000</pubDate>"
+                              "<enclosure url=\"http://127.0.0.1:%d/e0/%d.mp3?updated=1765&amp;src=rss\" length=\"0\" type=\"audio/mpeg\"/></item>",
+                              i, i, i, h_rd_port, i);
+            k += snprintf(feed + k, sizeof feed - (size_t)k, "</channel></rss>");
+            o = snprintf(out, sizeof out, "HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nContent-Length: %d\r\n\r\n%s", k, feed);
+        }
+        else if (sscanf(path, "/e%d/%d.mp3", &hop, &ep) == 2 && hop < 5)
+            o = snprintf(out, sizeof out, "HTTP/1.1 302 Found\r\nLocation: http://%s:%d/e%d/%d.mp3?hop=%d\r\nContent-Length: 0\r\n\r\n",
+                         hop % 2 ? "127.0.0.1" : "localhost", h_rd_port, hop + 1, ep, hop + 1);
+        else if (sscanf(path, "/e5/%d.mp3", &ep) == 1)
+        {
+            /* the file, no size said ahead (chunked would do too): slowly, so the page sees it coming */
+            o = snprintf(out, sizeof out, "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n");
+            h_rd_send(c, out, (size_t)o);
+            static char b[10000];
+            for (int at = 0; at < H_RD_EP; at += (int)sizeof b)
+            {
+                int m = H_RD_EP - at < (int)sizeof b ? H_RD_EP - at : (int)sizeof b;
+                for (int i = 0; i < m; i++) b[i] = (char)((at + i) * 7 % 251);
+                h_rd_send(c, b, (size_t)m);
+                usleep(25000);
+            }
+            o = 0;
+        }
+        else if (sscanf(path, "/loop%d", &hop) == 1)
+            o = snprintf(out, sizeof out, "HTTP/1.1 302 Found\r\nLocation: /loop%d\r\nContent-Length: 0\r\n\r\n", hop + 1);
+        else o = snprintf(out, sizeof out, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        if (o) h_rd_send(c, out, (size_t)o);
+        close(c);
+    }
+    return NULL;
+}
+static bool h_rd_coming(void) { return pod_st.dl_show && pod_st.dl_got > 20000; }
+static void h_redirect_tests(void)
+{
+    h_pod_setup();
+    h_pod_reset();
+    bool conn0 = wf_st.connected;
+    wf_st.connected = true; sl_pod_online(true);
+    int (*kept_req)(struct sl_net_req *) = sl_net_req_fake;
+    sl_net_req_fake = NULL;                 /* the client itself, to the server below */
+    sl_net_follow_real = true;
+    h_rd_lfd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(h_rd_lfd >= 0);
+    int one = 1;
+    setsockopt(h_rd_lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = 0 };
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    assert(!bind(h_rd_lfd, (struct sockaddr *)&a, sizeof a) && !listen(h_rd_lfd, 8));
+    socklen_t al = sizeof a;
+    getsockname(h_rd_lfd, (struct sockaddr *)&a, &al);
+    h_rd_port = ntohs(a.sin_port);
+    pthread_t th;
+    assert(!pthread_create(&th, NULL, h_rd_server, NULL));
+
+    /* what went wrong is said: a chain that never ends, a page not there, a server not there */
+    char url[128], why[96];
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/loop0", h_rd_port);
+    assert(sl_net_http_stream_follow(url, "UA", 5000, NULL, NULL, NULL, why, sizeof why) == -1 && !strcmp(why, "more than seven redirects"));
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/nothing", h_rd_port);
+    assert(sl_net_http_stream_follow(url, "UA", 5000, NULL, NULL, NULL, why, sizeof why) == 404 && !strcmp(why, "HTTP 404"));
+    assert(sl_net_http_stream_follow("http://127.0.0.1:1/f0", "UA", 5000, NULL, NULL, NULL, why, sizeof why) == -1 && strstr(why, "not reached"));
+    sl_net_follow_real = false;             /* wget's way (the fakes): its words too */
+    assert(sl_net_http_stream_follow("https://feeds.test/missing.xml", "UA", 5000, NULL, NULL, NULL, why, sizeof why) == 404 && !strcmp(why, "HTTP 404"));
+    sl_net_follow_real = true;
+
+    /* followed: the feed five redirects away, over two hosts and a same-host link */
+    char feed[80];
+    snprintf(feed, sizeof feed, "http://127.0.0.1:%d/f0", h_rd_port);
+    h_seq0 = pod_st.done_seq;
+    assert(sl_pod_follow(feed, "Chain Cast", "", ""));
+    h_wait(h_done_came, 10000);
+    h_wait(h_worker_idle, 10000);
+    uint32_t id = sl_pod_feed_id(feed);
+    struct sl_pod_eps e;
+    assert(pod_st.done_ok && sl_pod_eps_load(id, &e) && e.n == 2 && e.ep[0].bytes == 0 && e.ep[1].bytes == 0);
+    uint32_t key = e.ep[0].key;
+    char name[200], path[400], title[64];
+    snprintf(title, sizeof title, "%s", e.ep[0].title);
+    sl_pod_file_name(name, sizeof name, e.ep[0].date, e.ep[0].title, e.ep[0].url);
+    sl_pod_eps_free(&e);
+    assert(!strcmp(title, "Chained 2"));
+
+    /* its episode, five more redirects away, with no size: it comes, the page says how much, never a percent */
+    assert(sl_pod_download(id, &key, 1) == 1);
+    h_wait(h_rd_coming, 10000);
+    assert(h_rd_coming() && pod_st.dl_total == 0);
+    char b[160];
+    pod_dl_words(b, sizeof b);
+    assert(!strchr(b, '%'));
+    pod_dl_now_text(b, sizeof b);
+    assert(b[0] && !strchr(b, '%') && !strchr(b, '/'));
+    h_wait(h_dl_idle, 20000);
+    snprintf(path, sizeof path, H_POD "/Chain Cast/%s", name);
+    assert(h_file_pattern(path, H_RD_EP));
+    char rb[420];
+    struct stat st;
+    snprintf(rb, sizeof rb, "%s.part", path); assert(!h_file(rb, &st));
+    assert(sl_pod_eps_load(id, &e));
+    for (int i = 0; i < e.n; i++) if (e.ep[i].key == key) assert(e.ep[i].dl == SL_POD_DL_DONE && e.ep[i].bytes == H_RD_EP);   /* its own size from now on */
+    sl_pod_eps_free(&e);
+
+    shutdown(h_rd_lfd, SHUT_RDWR);
+    close(h_rd_lfd);
+    pthread_join(th, NULL);
+    sl_net_follow_real = false;
+    sl_net_req_fake = kept_req;
+    h_pod_reset();
+    wf_st.connected = conn0; sl_pod_online(conn0);
+    sl_net_http_fake = NULL; sl_net_dl_fake = NULL;
+    printf("PASS: podcasts: a feed and its episode each behind five redirects over two hosts, sizes of 0 downloaded whole with no percent; a failed read says why (%d requests).\n", h_rd_hits);
+}
+
+/* ---- reports over Wi-Fi: Send a report now, and a crash's report sent by itself */
+static int h_rs_status = 200, h_rs_posts;
+static char h_rs_body_head[64];
+static int h_rs_fake(struct sl_net_req *r)
+{
+    h_rs_posts++;
+    assert(!strcmp(r->method, "POST") && !strcmp(r->url, RS_URL) && r->body && !strncmp(r->ctype, "text/plain", 10));
+    snprintf(h_rs_body_head, sizeof h_rs_body_head, "%s", r->body);
+    if (h_rs_status != 200) { snprintf(r->why, sizeof r->why, "test: no answer"); return h_rs_status; }
+    r->status = 200;
+    static const char a[] = "{\"code\":\"GB-T3ST7\"}";
+    r->sink(r->ctx, a, sizeof a - 1);
+    return 200;
+}
+static bool h_rs_there(const char *p) { int fd = open(p, O_RDONLY); if (fd >= 0) close(fd); return fd >= 0; }   /* as the player opens it */
+static void h_rs_wait(void) { for (int i = 0; i < 400 && rs.busy; i++) { usleep(5000); rs_tick(); } frame(80); }
+static void h_report_tests(void)
+{
+    int (*kept)(struct sl_net_req *) = sl_net_req_fake;
+    bool conn0 = wf_st.connected;
+    int on0 = global_settings.sloppy_crash_send;
+    sl_net_req_fake = h_rs_fake;
+    rs_retry_ms = 1;
+    while (npages > 1) { page_pop(); frame(200); }
+    /* asked for, no Wi-Fi: nothing goes */
+    wf_st.connected = false;
+    report_send_cb(NULL); frame(80);
+    assert(!rs.busy && h_rs_posts == 0);
+    /* asked for: the report goes, its code comes back big on its own page, the file leaves the card */
+    wf_st.connected = true;
+    report_send_cb(NULL);
+    assert(rs.busy);
+    h_rs_wait();
+    assert(h_rs_posts == 1 && !strncmp(h_rs_body_head, "GabagoolOS bug report\n", 22));
+    assert(!strcmp(rs.code, "GB-T3ST7") && has_text(pages[npages - 1], "GB-T3ST7") && !h_rs_there(rs.path));
+    while (npages > 1) { page_pop(); frame(200); }
+    /* a crash's report: nothing while the switch is off; on, it waits for Wi-Fi, then goes once */
+    remove(RS_PENDING);
+    global_settings.sloppy_crash_send = 0;
+    sl_unclean_start = true; rs_tick();
+    assert(!h_rs_there(RS_PENDING) && !rs.busy);
+    global_settings.sloppy_crash_send = 1;
+    wf_st.connected = false;
+    sl_unclean_start = true; rs_tick();
+    assert(h_rs_there(RS_PENDING) && !rs.busy);
+    /* a failed try: the note stays, and it waits ten minutes */
+    wf_st.connected = true; h_rs_status = -1; rs_next_try = 0;
+    rs_tick(); h_rs_wait();
+    assert(h_rs_posts == 5 && h_rs_there(RS_PENDING) && !h_rs_there(rs.path) && rs_next_try);   /* tried four times */
+    rs_tick(); assert(!rs.busy);
+    h_rs_status = 200; rs_next_try = 0;
+    rs_tick(); h_rs_wait();
+    assert(h_rs_posts == 6 && !h_rs_there(RS_PENDING) && !h_rs_there(rs.path) && npages == 1);   /* sent by itself: no page */
+    rs_tick(); assert(!rs.busy && h_rs_posts == 6);
+    /* switched off: a waiting one is dropped */
+    wf_st.connected = false;
+    sl_unclean_start = true; rs_tick(); assert(h_rs_there(RS_PENDING) && !rs.busy);
+    rs_set(0); assert(!h_rs_there(RS_PENDING) && !global_settings.sloppy_crash_send);
+    {   /* it waited two clean starts for Wi-Fi: the start that ended badly goes with it (GB-74HXJ had only the clean ones) */
+        int f = open(RS_PENDING, O_WRONLY | O_CREAT | O_TRUNC, 0666); assert(f >= 0); assert(write(f, "3", 1) == 1); close(f);
+        const char *mark = "[    488.16] watchdog: the start that froze\n";
+        f = open(ROCKBOX_DIR "/gabagool/sloppy.prev3.log", O_WRONLY | O_CREAT | O_TRUNC, 0666); assert(f >= 0);
+        assert(write(f, mark, strlen(mark)) == (ssize_t)strlen(mark)); close(f);
+        char rp[MAX_PATH]; assert(sl_report_write(rp, sizeof rp));
+        assert(fake_has(rp, "sloppy.prev3.log (the start that ended badly, 3 starts before)") && fake_has(rp, "watchdog: the start that froze"));
+        remove(rp); remove(RS_PENDING); remove(ROCKBOX_DIR "/gabagool/sloppy.prev3.log");
+        printf("PASS: a crash's report that waited for Wi-Fi carries the start that ended badly, however many starts back.\n");
+    }
+    {   /* a song that froze the player: the watchdog wrote its path; from then on it's passed over, until the file changes */
+        static const char song[] = FAKE_CARD "/Stuck Song.opus";
+        fake_put(song, "OggS0123", 8);
+        int f = open(STUCK_SONG, O_WRONLY | O_CREAT | O_TRUNC, 0666); assert(f >= 0);
+        assert(write(f, song, strlen(song)) == (ssize_t)strlen(song) && write(f, "\n", 1) == 1); close(f);
+        stuck_read = false; stuck_path[0] = '\0';
+        assert(!sl_song_froze(FAKE_CARD "/Another.opus"));
+        assert(sl_song_froze(song) && fake_has(STUCK_SONG, "Stuck Song.opus\n8 0\n"));   /* its size kept at the first start */
+        stuck_song_note();
+        assert(!stuck_skipped && nh.n > 0 && (strstr(nh.list[0].title, "Stuck Song.opus: it froze the player") || strstr(nh.list[0].body, "Stuck Song.opus: it froze the player")));
+        stuck_read = false; stuck_path[0] = '\0';
+        assert(sl_song_froze(song));                                          /* and at the starts after */
+        fake_put(song, "OggS012345", 10);                                     /* a new copy */
+        assert(!sl_song_froze(song) && fake_size(STUCK_SONG) < 0 && !sl_song_froze(song));
+        remove(song);
+        printf("PASS: a song that froze the player is skipped with a note from then on, and played again once the file changes.\n");
+    }
+    global_settings.sloppy_crash_send = on0;
+    wf_st.connected = conn0;
+    sl_net_req_fake = kept;
+    {   /* after a restart: the saved place's song by name (the file the player keeps), not "Nothing playing" */
+        int ri = global_status.resume_index; uint32_t rc = global_status.resume_crc32;
+        static const char kept[] = "/Music/Kite/Night Shift.flac\nNight Shift\nKite Radio\n";
+        int fd = open(SAVED_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666); assert(fd >= 0); assert(write(fd, kept, sizeof kept - 1) > 0); close(fd);
+        saved_read = -1;
+        const char *t = NULL, *ar = NULL;
+        global_status.resume_index = 3; global_status.resume_crc32 = saved_path_crc("/Music/Kite/Night Shift.flac");
+        assert(sl_saved_song(&t, &ar) && !strcmp(t, "Night Shift") && !strcmp(ar, "Kite Radio"));
+        global_status.resume_crc32 ^= 1; assert(!sl_saved_song(&t, &ar));   /* another song saved: not this one's name */
+        global_status.resume_index = -1; assert(!sl_saved_song(&t, &ar));
+        remove(SAVED_FILE); saved_read = -1;
+        global_status.resume_index = ri; global_status.resume_crc32 = rc;
+    }
+    {   /* the place is on the card at each song and each pause, not only at a clean power-off */
+        int st0 = test_status, saves = status_saves; uint32_t el0 = global_status.resume_elapsed;
+        char p0[MAX_PATH]; strlcpy(p0, test_track.path, sizeof p0);
+        unsigned long e0 = test_track.elapsed;
+        strlcpy(test_track.path, "/Music/Kite/Night Shift.flac", sizeof test_track.path);
+        saved_seen[0] = '\0'; saved_paused = false;
+        test_status = AUDIO_STATUS_PLAY; test_track.elapsed = 0;
+        sl_saved_song_note();
+        assert(status_saves == saves + 1);                                   /* a new song */
+        sl_saved_song_note(); assert(status_saves == saves + 1);             /* once */
+        test_track.elapsed = 45000; audio_pause(); sl_saved_song_note();
+        assert(status_saves == saves + 2 && global_status.resume_elapsed == 45000);
+        audio_resume(); sl_saved_song_note(); assert(status_saves == saves + 2);
+        remove(SAVED_FILE); saved_read = -1; saved_seen[0] = '\0'; saved_paused = false;
+        strlcpy(test_track.path, p0, sizeof test_track.path); test_track.elapsed = e0;
+        test_status = st0; global_status.resume_elapsed = el0;
+        printf("PASS: the song and its place are kept on the card as each song starts and at each pause.\n");
+    }
+    {   /* after a restart the Now playing tile carries on from the saved song */
+        int ri = global_status.resume_index, st0 = test_status; uint32_t rc = global_status.resume_crc32;
+        static const char kept[] = "/Music/Kite/Night Shift.flac\nNight Shift\nKite Radio\n";
+        int fd = open(SAVED_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666); assert(fd >= 0); assert(write(fd, kept, sizeof kept - 1) > 0); close(fd);
+        saved_read = -1; test_status = 0; resume_ret = 0;
+        global_status.resume_index = 3; global_status.resume_crc32 = saved_path_crc("/Music/Kite/Night Shift.flac");
+        mt_open(MT_OPEN_NP); frame(500);
+        assert(something_playing() && np_open);
+        np_hide(0); frame(500);
+        resume_ret = -1; test_status = 0; global_status.resume_index = -1;
+        mt_open(MT_OPEN_NP); frame(300); assert(!np_open);                  /* nothing saved: the note as before */
+        remove(SAVED_FILE); saved_read = -1;
+        global_status.resume_index = ri; global_status.resume_crc32 = rc; test_status = st0;
+        printf("PASS: after a restart the Now playing tile carries on from the saved song.\n");
+    }
+    {   /* the start-up question: asked once; a yes turns sending on, either answer means never again */
+        int asked0 = global_settings.sloppy_crash_asked, send0 = global_settings.sloppy_crash_send;
+        while (npages > 1) { page_pop(); frame(200); }
+        global_settings.sloppy_crash_asked = 0; global_settings.sloppy_crash_send = 0;
+        rs_ask(); frame(600);
+        assert(acts && global_settings.sloppy_crash_asked == 1 && has_text(acts, "Yes, send reports"));
+        shot("report-ask.ppm");
+        lv_obj_t *yes = find_label(acts, "Yes, send reports");
+        assert(yes);
+        lv_obj_send_event(lv_obj_get_parent(yes), LV_EVENT_CLICKED, NULL); frame(600);
+        assert(global_settings.sloppy_crash_send == 1);
+        rs_tick(); frame(100); assert(!acts || lv_obj_has_flag(acts, LV_OBJ_FLAG_HIDDEN) || !has_text(acts, "Yes, send reports"));   /* not asked again */
+        global_settings.sloppy_crash_asked = asked0; global_settings.sloppy_crash_send = send0;
+    }
+    {   /* every language at the biggest text: the question fits the screen, every word inside it; the new rows too */
+        int step0 = sl_text_step, size0 = global_settings.sloppy_text_size, lang0 = global_settings.sloppy_language;
+        int asked0 = global_settings.sloppy_crash_asked, send0 = global_settings.sloppy_crash_send;
+        for (int lang = 0; lang <= SL_LANG_LAST; lang++)
+        {
+            global_settings.sloppy_language = lang; sl_text_step = 3; global_settings.sloppy_text_size = 3;
+            appearance_reload((void *)2); frame(700); while (npages > 1) { page_pop(); frame(400); }
+            rs_ask(); frame(700);
+            lv_area_t sa; lv_obj_update_layout(acts); lv_obj_get_coords(acts, &sa);
+            assert(sa.y1 >= 0 && sa.y2 <= H && sa.x1 >= 0 && sa.x2 <= W);
+            lv_obj_t *st[256]; int sp = 0; st[sp++] = acts;
+            while (sp)
+            {
+                lv_obj_t *o = st[--sp];
+                for (uint32_t i = 0; i < lv_obj_get_child_count(o) && sp < 255; i++) st[sp++] = lv_obj_get_child(o, i);
+                if (!lv_obj_check_type(o, &lv_label_class)) continue;
+                lv_area_t la; lv_obj_get_coords(o, &la);
+                if (la.x1 < sa.x1 || la.x2 > sa.x2 || la.y1 < sa.y1 || la.y2 > sa.y2)
+                    { printf("report question, language %d: '%s' out of the sheet\n", lang, lv_label_get_text(o)); assert(0); }
+            }
+            {   /* the heart and the title never touch */
+                lv_obj_t *head = lv_obj_get_child(acts, 0), *t = lv_obj_get_child(head, 0), *hrt = lv_obj_get_child(head, -1);
+                lv_area_t ta, ha; lv_obj_get_coords(t, &ta); lv_obj_get_coords(hrt, &ha);
+                int pl = lv_obj_get_style_pad_left(t, 0), pr = lv_obj_get_style_pad_right(t, 0);
+                assert(sl_ui_rtl() ? ta.x1 + pl >= ha.x2 : ta.x2 - pr <= ha.x1);
+            }
+            if (lang == 4) shot("report-ask-he-largest.ppm");
+            if (lang == 5) shot("report-ask-ar-largest.ppm");
+            if (lang == 12) shot("report-ask-ru-largest.ppm");
+            acts_close(); frame(500);
+            advanced_page(); frame(400);
+            if (lang == 4) shot("advanced-he-largest.ppm");
+            if (lang == 5)
+            {   /* "Send a report now" ends in الآن: lam and alef madda join into one letter */
+                char ap[64];
+                lv_text_ap_proc("\xd8\xa7\xd9\x84\xd8\xa2\xd9\x86", ap);
+                assert(strstr(ap, "\xef\xbb\xb5"));
+                shot("advanced-ar-largest.ppm");
+            }
+            page_pop(); frame(300);
+            usb_screen_page(); frame(400);
+            if (lang == 5) shot("usb-screen-ar-largest.ppm");
+            page_pop(); frame(300);
+            themes_page(); frame(400);
+            {   /* the note under the grid ends inside the page at the biggest text */
+                lv_obj_t *pg = pages[npages - 1];
+                lv_obj_scroll_to_y(lv_obj_get_child(pg, 1) ? lv_obj_get_child(pg, 1) : pg, 2000, LV_ANIM_OFF); frame(200);
+            }
+            if (lang == 4) shot("themes-he-largest.ppm");
+            if (lang == 5) shot("themes-ar-largest.ppm");
+            if (lang == 12) shot("themes-ru-largest.ppm");
+            page_pop(); frame(300);
+        }
+        global_settings.sloppy_language = lang0; sl_text_step = step0; global_settings.sloppy_text_size = size0;
+        global_settings.sloppy_crash_asked = asked0; global_settings.sloppy_crash_send = send0;
+        appearance_reload((void *)2); frame(700); while (npages > 1) { page_pop(); frame(400); }
+    }
+    printf("PASS: reports: Send a report now posts the scrubbed report and shows its code; a crash's report waits for Wi-Fi with the switch on, tries again later, goes once (%d posts).\n", h_rs_posts);
+}
+
+/* Bluetooth rests while the screen is dark with nothing on it, so the R1 can sleep */
+static void h_bt_rest_tests(void)
+{
+    bool known = sl_bt_known;
+    sl_bt_known = true; sl_bt_demo_on = true; sl_bt_demo_index = -1;
+    sl_bt_state.enabled = true; sl_bt_state.connected = sl_bt_state.routed = false;
+    sl_bt_rest_tick(true, SL_BT_REST_AFTER_MS - 1000, false); assert(!sl_bt_resting);   /* not dark long enough */
+    sl_bt_rest_tick(true, SL_BT_REST_AFTER_MS, true); assert(!sl_bt_resting);           /* playing */
+    sl_bt_state.connected = true;
+    sl_bt_rest_tick(true, SL_BT_REST_AFTER_MS, false); assert(!sl_bt_resting);          /* headphones on it */
+    sl_bt_state.connected = false;
+    sl_bt_rest_tick(true, SL_BT_REST_AFTER_MS, false); assert(sl_bt_resting);
+    for (int k = 0; k < 100 && sl_bt_busy; k++) frame(100);
+    assert(!sl_bt_busy && !sl_bt_demo_on);                                              /* the radio off */
+    sl_bt_rest_tick(true, SL_BT_REST_AFTER_MS * 3, false); assert(sl_bt_resting && !sl_bt_busy);   /* once */
+    sl_bt_rest_tick(false, 0, false); assert(!sl_bt_resting);                           /* the screen back: on again */
+    for (int k = 0; k < 100 && sl_bt_busy; k++) frame(100);
+    assert(!sl_bt_busy && sl_bt_demo_on);
+    sl_bt_known = known;
+    printf("PASS: Bluetooth rests after %u s dark with nothing connected or playing, once, and is back on with the screen.\n", SL_BT_REST_AFTER_MS / 1000);
+}
+
 static void h_tests(void)
 {
     h_pod_tests();
+    h_redirect_tests();
     h_dl_checked_tests();
+    h_report_tests();
+    h_bt_rest_tests();
 }

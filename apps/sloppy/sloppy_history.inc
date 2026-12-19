@@ -1,13 +1,10 @@
 /* GabagoolOS listening history, smart playlists and Wrapped. GPLv2+.
  * Included by sloppy.c after the quiz (clips are not music listening).
- * hist_poll() runs with the 250 ms UI tick and appends a record to
- * plays.dat when a song counts as played. The For you page reads the log
- * once and builds Recently added, Most played, Recently played, Not played
- * yet and Forgotten favorites from it, plus a yearly Wrapped page. */
+ * hist_poll() appends to plays.dat when a song counts; For you reads it once. */
 #include "sloppy_history_state.h"
 #include "sloppy_grave_state.h"
 
-#define HIST_FILE ROCKBOX_DIR "/sloppy/plays.dat"
+#define HIST_FILE ROCKBOX_DIR "/gabagool/plays.dat"
 #define HIST_LIST_MAX 100
 
 static struct sl_hist_tracker hist_tracker;
@@ -30,7 +27,7 @@ static uint32_t hist_clock(void)
 
 static void hist_append(const struct sl_play *p)
 {
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(HIST_FILE, O_RDWR | O_CREAT, 0666);
     if (fd < 0) return;
     uint32_t magic = 0;
@@ -158,7 +155,7 @@ static void hist_flush(void)
     sl_net_scrobble_flush(1000);          /* the listen is on the card before the power goes */
 }
 
-/* ------------------------------------------------------------ reading */
+/* reading */
 struct hist_view {
     struct sl_play *plays;  /* in time order */
     int n;
@@ -223,7 +220,7 @@ static struct hist_view *hist_view_load(void)
         }
     }
     if (fd >= 0) close(fd);
-    /* a record torn by a power cut before this fix, or a clock gone wild,
+    /* a record torn by a power cut, or a clock gone wild,
      * must not add days of listening */
     for (int i = 0; i < v->n; i++)
         if (v->plays[i].ms > 3u * 3600u * 1000u) v->plays[i].ms = 3u * 3600u * 1000u;
@@ -255,7 +252,7 @@ static struct hist_view *hist_view_load(void)
     return v;
 }
 
-/* ------------------------------------------------------ smart lists */
+/* smart lists */
 enum { SMART_ADDED, SMART_MOST, SMART_RECENT, SMART_UNPLAYED, SMART_FORGOTTEN, SMART_COUNT };
 static const char *const smart_titles[SMART_COUNT] = {
     "Recently added", "Most played", "Recently played", "Not played yet", "Forgotten favorites" };
@@ -426,7 +423,7 @@ static void smart_list_page(int kind)
 
 static void smart_row_cb(lv_event_t *e) { smart_list_page((int)(intptr_t)lv_event_get_user_data(e)); }
 
-/* ----------------------------------------------------------- Wrapped */
+/* Wrapped */
 
 struct wrapped {
     uint64_t ms;
@@ -761,7 +758,7 @@ static void grave_open_cb(lv_event_t *e) { (void)e; grave_page(); }
 static void mix_page(void);
 static void mix_open_cb(lv_event_t *e) { (void)e; mix_page(); }
 
-/* ----------------------------------------------------------- For you */
+/* For you */
 /* One of For you's rows: a coloured icon, a name and what it is. */
 static void fy_row(lv_obj_t *body, const char *sym_s, uint32_t color, const char *title, const char *sub,
                    lv_event_cb_t cb, int ud)

@@ -1,11 +1,6 @@
-/* The database scan must see USB mode asked for (tagcache.c's
- * check_event_queue) even when another event is ahead of it in the
- * thread's queue. On the R1 a plugged-in cable broadcasts
- * SYS_CHARGER_CONNECTED just before SYS_USB_CONNECTED: a scan that only
- * looked at the head ran on through USB mode, kept album folders and
- * database_tmp.tcd open, and the card could not be unmounted (EBUSY).
- * Real queue.c, and check_event_queue's own body, cut from tagcache.c by
- * run-tagcache-usb-test.sh. */
+/* The database scan must see USB mode (tagcache.c's check_event_queue) behind another event:
+ * on the R1 SYS_CHARGER_CONNECTED comes just before SYS_USB_CONNECTED, and a scan that only
+ * read the head kept files open (EBUSY on unmount). Body cut out by run-tagcache-usb-test.sh. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../../firmware/kernel/queue.c"

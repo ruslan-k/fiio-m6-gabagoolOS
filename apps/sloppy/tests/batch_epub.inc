@@ -1,11 +1,6 @@
-/* P51: the e-book reader (sloppy_epub.c, sloppy_reader.inc). Included from
- * ui_test.c after batch_h.inc, whose helpers it uses.
- *   ep_tests()            in the suite
- *   SLOPPY_EPUB_TESTS=1   the tests alone
- *   audit screens ebook-*, shot with
- *   SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=ebook ./ui-test
- * The books are made at test time by epub_fixtures.py (Python's zipfile),
- * into the card the worker reads (H_ROOT). */
+/* The e-book reader's tests. Included from ui_test.c after batch_h.inc, whose helpers
+ * it uses. SLOPPY_EPUB_TESTS=1 alone; shots: SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=ebook.
+ * The books are made at test time by epub_fixtures.py into H_ROOT. */
 #define EP_BOOKS "/Books"
 #define EP_ODD "/EpubTests"                   /* the broken ones: not on the shelf */
 static bool ep_made;

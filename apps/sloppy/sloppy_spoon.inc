@@ -1,22 +1,13 @@
 /* Freaky Spoon: bounce up out of a pot of soup. GPLv2+.
- *
- * The rules are in sloppy_spoon_state.h. This file is the picture, the
- * sound and the two big arrows. The scene is one RGB565 canvas drawn by hand
- * every frame (the camera moves, so almost everything moves): background rows
- * are filled 32 bits at a time and the shapes are small, anti-aliased on
- * their edges only. Words (score, banners, cards) are LVGL labels on top.
- *
- * Steering: hold an arrow. The pad is one touch target split down the
- * middle, so a thumb can rock from one arrow to the other without lifting.
- * The simulator's and R1's left/right keys steer too. The first press
- * starts a run; after a death the card offers Play again, and a fresh press
- * of either arrow does the same once the card is up. */
+ * Rules in sloppy_spoon_state.h; here one hand-drawn RGB565 canvas a frame (the
+ * camera moves) with LVGL labels on top. The arrow pad is one target split down
+ * the middle, so a thumb rocks between arrows without lifting. */
 #include "sloppy_spoon_state.h"
 #define SPN_X ((W - SL_SPOON_W) / 2)
 #define SPN_Y (SB_H + 66 + 4)
 #define SPN_PAD_Y (SPN_Y + SL_SPOON_H + 12)
 #define SPN_PAD_H (H - SPN_PAD_Y - 14)
-#define SPN_SAVE ROCKBOX_DIR "/sloppy/spoon.txt"
+#define SPN_SAVE ROCKBOX_DIR "/gabagool/spoon.txt"
 #define SPN_BITS 72
 #define SPN_POPS 5
 #define SPN_STEP_US 8333
@@ -68,7 +59,7 @@ static const char *const spn_secret_how[SS_COUNT] = {
     "5 jellies in one run", "300 m without a single O", "bounced right over the soup",
     "gone in under 4 seconds" };
 
-/* ---- spoons to unlock ------------------------------------------------------ */
+/* spoons to unlock */
 struct spn_skin { const char *name, *how; uint32_t bowl, rim, handle, shoe; };
 static const struct spn_skin spn_skins[] = {
     { "Silver",  "",                         0xe3ebf1, 0x8f9fad, 0xc9d5de, 0xff4d6d },
@@ -131,7 +122,7 @@ static void spn_store(void)
     char b[96];
     int len = snprintf(b, sizeof b, "SPOON2 %d %d %d %d %u %d\n", spn_save.best, spn_save.best_m,
                        spn_save.best_combo, spn_save.runs, (unsigned)spn_save.secrets, spn_save.skin);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(SPN_SAVE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool okay = write(fd, b, len) == len;
@@ -141,7 +132,7 @@ static void spn_store(void)
     spn_dirty = false;
 }
 
-/* ---- pixels ------------------------------------------------------------------ */
+/* pixels */
 static inline uint16_t spn_565(uint32_t c)
 { return (uint16_t)((c >> 19 & 31) << 11 | (c >> 10 & 63) << 5 | (c >> 3 & 31)); }
 /* a in 0..32 */
@@ -253,7 +244,7 @@ static uint32_t spn_lerp_col(uint32_t a, uint32_t b, float t)
 }
 static uint32_t spn_hash(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; return x ^ x >> 16; }
 
-/* ---- the kitchen, the cupboard, space... ------------------------------------ */
+/* the kitchen, the cupboard, space... */
 static const uint32_t spn_top[SL_SPOON_PHASES] = { 0x16233a, 0x2e1b12, 0x0d2c44, 0x28306e, 0x05041a, 0x2a0636 };
 static const uint32_t spn_bot[SL_SPOON_PHASES] = { 0x2f4b66, 0x62391f, 0x4f9cc2, 0xee8558, 0x251247, 0x0b3a3a };
 static void spn_background(uint32_t now)
@@ -358,7 +349,7 @@ static void spn_background(uint32_t now)
     }
 }
 
-/* ---- the soup -------------------------------------------------------------------- */
+/* the soup */
 static void spn_soup(uint32_t now)
 {
     const struct sl_spoon_state *s = &spoon_state;
@@ -406,7 +397,7 @@ static void spn_soup(uint32_t now)
     }
 }
 
-/* ---- platforms, treats and cutlery ------------------------------------------- */
+/* platforms, treats and cutlery */
 static void spn_plate(const struct sl_spoon_plat *p, float cam, uint32_t now)
 {
     float x = p->x, y = p->y - cam, w = p->w;
@@ -606,16 +597,14 @@ static void spn_foe(const struct sl_spoon_foe *f, float cam, uint32_t now)
         }
 }
 
-/* ---- the spoon ---------------------------------------------------------------------- */
+/* the spoon */
 static uint32_t spn_skin_bowl(int skin, uint32_t now)
 {
     if (skin == 5 || spoon_state.freaky > 0) return spn_hsv(now * 0.25f, 0.55f, 1);
     return spn_skins[skin].bowl;
 }
-/* The spoon stands on its handle in tiny sneakers, bowl up, with a face in
- * the bowl: googly eyes that do not match, noodle arms with cartoon gloves,
- * and a tongue that will not stay in. face: false for the golden spoon's
- * calmer cousin mode is never used; everything gets the face. */
+/* The spoon on its handle in tiny sneakers, bowl up, a face in the bowl:
+ * mismatched googly eyes, noodle arms with gloves, a tongue that won't stay in. */
 static void spn_spoon_art(float sx, float sy, float sqx, float sqy, float lean, float scale, int skin,
                           uint32_t now, bool alive, bool face)
 {
@@ -807,7 +796,7 @@ static void spn_draw_spoon(uint32_t now, float dt)
     }
 }
 
-/* ---- confetti, crumbs, splashes -------------------------------------------------- */
+/* confetti, crumbs, splashes */
 static void spn_burst(float x, float y, int n, float power, uint32_t col, float g)
 {
     static const uint32_t party[] = { 0xff375f, 0xff9f0a, 0xffd60a, 0x30d158, 0x0a84ff, 0xbf5af2 };
@@ -837,7 +826,7 @@ static void spn_draw_bits(float dt)
     }
 }
 
-/* ---- lights out ------------------------------------------------------------------ */
+/* lights out */
 static void spn_darkness(void)
 {
     const struct sl_spoon_state *s = &spoon_state;
@@ -870,7 +859,7 @@ static void spn_darkness(void)
     }
 }
 
-/* ---- one frame of the picture ---------------------------------------------------- */
+/* one frame of the picture */
 static void spn_draw(uint32_t now, float dt)
 {
     const struct sl_spoon_state *s = &spoon_state;
@@ -946,7 +935,7 @@ static void spn_draw(uint32_t now, float dt)
     lv_obj_invalidate(spn_canvas);
 }
 
-/* ---- words ------------------------------------------------------------------------- */
+/* words */
 static void spn_num(char *b, size_t n, int v)
 {
     if (v >= 1000000) snprintf(b, n, "%d,%03d,%03d", v / 1000000, v / 1000 % 1000, v % 1000);
@@ -1165,7 +1154,7 @@ static void spn_effects(uint32_t now)
     s->fxn = 0;
 }
 
-/* ---- the HUD, the banner, popups, the speech bubble ------------------------------- */
+/* the HUD, the banner, popups, the speech bubble */
 static void spn_hud(uint32_t now)
 {
     const struct sl_spoon_state *s = &spoon_state;
@@ -1269,7 +1258,7 @@ static void spn_hud(uint32_t now)
     }
 }
 
-/* ---- the arrows ---------------------------------------------------------------------- */
+/* the arrows */
 static bool spn_replay_ready(void)
 {
     return spn_mode == SPN_OVER && lv_tick_get() - spn_over_at >= SPN_CARD_DELAY + SPN_REPLAY_LOCK;
@@ -1351,12 +1340,9 @@ static bool spoon_on_top(void)
 {
     return spoon_page_obj && npages && pages[npages - 1] == spoon_page_obj;
 }
-/* Every press on the pad during a run steers for at least SPN_JAB_STEPS of
- * the game, taken from the driver's trail and not from the one point
- * touch_read sees a frame: with music and an impulse response on, a frame
- * runs long, and a quick jab that began and ended inside one, slid a
- * little, or was followed at once by the other thumb, was never a press
- * at all (the owner: "missing taps"). In the order they came, four kept. */
+/* Every press steers for at least SPN_JAB_STEPS, read from the driver's trail,
+ * not touch_read's one point a frame: a long frame can swallow a quick jab
+ * whole. Four kept, in order. */
 #define SPN_JAB_STEPS 7                  /* 58 ms of the game: most of the way to full speed */
 static unsigned spn_trail_at;
 static bool spn_trail_down;
@@ -1396,7 +1382,7 @@ static int spn_step_dir(void)
     return d;
 }
 
-/* ---- cards ---------------------------------------------------------------------------- */
+/* cards */
 static void spn_card_show(void)
 {
     lv_obj_remove_flag(spn_card, LV_OBJ_FLAG_HIDDEN);
@@ -1528,7 +1514,7 @@ static void spn_skin_cb(lv_event_t *e)
 }
 static void spn_again_cb(lv_event_t *e) { (void)e; if (spn_mode == SPN_OVER) spn_restart(); }
 
-/* ---- the loop -------------------------------------------------------------------------- */
+/* the loop */
 static void spn_reset(bool play)
 {
     struct sl_spoon_state *s = &spoon_state;
@@ -1646,10 +1632,8 @@ static void spoon_page(void)
     lv_canvas_set_buffer(spn_canvas, spn_px, SL_SPOON_W, SL_SPOON_H, LV_COLOR_FORMAT_RGB565);
     lv_obj_set_pos(spn_canvas, SPN_X, SPN_Y);
     lv_obj_add_flag(spn_canvas, LV_OBJ_FLAG_USER_1);   /* no back-swipe across the scene */
-    /* the scene steers too: anywhere on the left half of the screen under the
-     * header is left, the right half right, not the two arrows alone (the
-     * owner: "the whole left and right segments of the screen should be
-     * recognized") */
+    /* the scene steers too: left half of the screen under the header is left,
+     * the right half right, not the two arrows alone */
     lv_obj_add_flag(spn_canvas, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_remove_flag(spn_canvas, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_ext_click_area(spn_canvas, SPN_X);

@@ -80,7 +80,7 @@ static bool bt_is_enabled(void);
 #define BOOT_SETTING_FILE ROCKBOX_DIR"/rb_bt_on.txt"
 #define BT_SYS_PATH "/sys/class/bluetooth"
 #define BT_DEBUG_LOG_FILE "/data/mnt/sd_0/rockbox-bt-debug.log"
-#define BT_FALLBACK_LOG_FILE ROCKBOX_DIR "/sloppy/bluetooth.log"
+#define BT_FALLBACK_LOG_FILE ROCKBOX_DIR "/gabagool/bluetooth.log"
 #ifndef BT_SCRIPT_DIR
 #define BT_SCRIPT_DIR "/usr/bin/"   /* HiBy's bt_suspend and bt_resume (the tests' own fakes) */
 #endif
@@ -91,6 +91,7 @@ static bool bt_is_enabled(void);
 #endif
 
 const int BT_REMOTE_INPUT_IDX = 4;
+const int BT_REMOTE_INPUT_LAST = 7;      /* button-devinput.c's NR_POLL_DESC - 1 */
 
 
 struct bt_device
@@ -193,7 +194,7 @@ void hiby_debug_log(const char *format, ...)
     fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
     {
-        mkdir(ROCKBOX_DIR "/sloppy");
+        mkdir(ROCKBOX_DIR "/gabagool");
         path = BT_FALLBACK_LOG_FILE;
         fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
         if (fd < 0) return;
@@ -1035,7 +1036,7 @@ static void bt_set_selected(const struct bt_device *device)
     }
 }
 
-/* SloppyOS runs Bluetooth jobs on a plain pthread so the UI keeps moving.
+/* GabagoolOS runs Bluetooth jobs on a plain pthread so the UI keeps moving.
  * Rockbox threads on the R1 are cooperative (sigaltstack) and share one OS
  * thread, so that worker must never enter the Rockbox kernel: it sleeps
  * with usleep and leaves restarting the audio to the UI thread. */
@@ -1174,7 +1175,7 @@ static bool bt_route_to_bluetooth(const char *mac, const char* codec)
         bt_watch_routed(true);
         bt_pause_pending = false;
         bt_kick_audio_if_playing();
-        /* SloppyOS gives Bluetooth its own level and sends it from the UI
+        /* GabagoolOS gives Bluetooth its own level and sends it from the UI
          * thread; sending the jack's level first would blip it loud */
         if (!hiby_bt_volume_by_ui)
             hiby_bt_absvol_resync();
@@ -1582,7 +1583,7 @@ static bool bt_prepare_stack(void)
 {
     /* Powering on while bt_init still loads the chip's firmware fails, and
      * bt_resume over it races the init. Let it finish; no splash, as this
-     * runs on SloppyOS's worker thread too. */
+     * runs on GabagoolOS's worker thread too. */
     for (int i = 0; i < 30 && bt_init_running(); i++)
     {
         if (i == 0) hiby_debug_log("stack: waiting for bt_init");
@@ -1802,7 +1803,8 @@ static void bt_disconnect(void)
 {
     hiby_debug_log("disconnect: routing to local output");
     is_busy = true;
-    button_remove_input_device(BT_REMOTE_INPUT_IDX);
+    for (int i = BT_REMOTE_INPUT_IDX; i <= BT_REMOTE_INPUT_LAST; i++)
+        button_remove_input_device(i);
 
     //bt_set_selected(NULL);
     bt_active_codec[0] = 0;
@@ -2052,7 +2054,8 @@ static void bt_show_status(void)
             }
             else if (t_info.selection > 0)
             {
-                button_remove_input_device(BT_REMOTE_INPUT_IDX);
+                for (int i = BT_REMOTE_INPUT_IDX; i <= BT_REMOTE_INPUT_LAST; i++)
+                    button_remove_input_device(i);
                 bt_route_to_local();
                 if (suspend)
                 {
@@ -2089,7 +2092,7 @@ static void bt_show_status(void)
     }
 }
 
-/* SloppyOS uses these operations without opening Rockbox lists or splashes. */
+/* GabagoolOS uses these operations without opening Rockbox lists or splashes. */
 /* The answer comes from every source there is, most direct first: audio
  * routed to a device (our own state), then an A2DP sink in BlueALSA, then
  * bluetoothctl. bluetoothctl alone used to decide "on", and it fails or
@@ -2189,7 +2192,8 @@ bool hiby_bt_power(bool on)
     else
     {
         if (bt_embedded_scan) hiby_bt_scan_finish(NULL, 0);
-        button_remove_input_device(BT_REMOTE_INPUT_IDX);
+        for (int i = BT_REMOTE_INPUT_IDX; i <= BT_REMOTE_INPUT_LAST; i++)
+            button_remove_input_device(i);
         bt_route_to_local();
         ok = bt_is_suspended_fast() || bt_disable();
         bt_ready_done = false;
@@ -2202,6 +2206,16 @@ bool hiby_bt_power(bool on)
     }
     is_busy = false;
     bt_embedded_ui = false;
+    return ok;
+}
+
+/* Resting while the screen is dark (sloppy_bluetooth.inc): the radio goes
+ * off as the switch would turn it off, so the player can sleep, but the
+ * file that says "Bluetooth on" at the next start stays. */
+bool hiby_bt_rest(bool on)
+{
+    bool ok = hiby_bt_power(on);
+    if (ok && !on) bt_remember_boot_on();
     return ok;
 }
 
@@ -2390,7 +2404,7 @@ int hiby_bluetooth_menu(void)
  * an A2DP sink, as HiBy's own bluealsa_profile does it; a bluetoothctl
  * kept open is the pairing agent (it answers yes) and makes the player
  * visible as GabagoolOS R1; the phone's decoded audio comes out of
- * "bluealsa-cli open" into a ring that SloppyOS's mixer channel drains.
+ * "bluealsa-cli open" into a ring that GabagoolOS's mixer channel drains.
  * One thread runs the whole session and, however it ends, puts back
  * today's source mode: the bluealsa bt_init starts, the old name, the
  * old visibility. Each step is logged here and queued for the field log. */
@@ -3257,7 +3271,7 @@ bool hiby_btrx_take_event(char *line, int size)
  * the SBC quality. BlueZ's own store sits in a path the R1's rootfs points
  * nowhere useful (/var/lib/bluetooth is a dangling link in 1.6 and 2.0),
  * so its aliases are given back to it from here whenever the stack comes up. */
-#define BT_CFG_FILE ROCKBOX_DIR "/sloppy/bluetooth.cfg"
+#define BT_CFG_FILE ROCKBOX_DIR "/gabagool/bluetooth.cfg"
 #define BT_CFG_NAMES 16
 static pthread_mutex_t bt_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct
@@ -3308,7 +3322,7 @@ static void bt_cfg_save_locked(void)
     int fd = open(BT_CFG_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0)
     {
-        mkdir(ROCKBOX_DIR "/sloppy");
+        mkdir(ROCKBOX_DIR "/gabagool");
         fd = open(BT_CFG_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     }
     if (fd < 0) { hiby_debug_log("cfg: could not save %s", BT_CFG_FILE); return; }

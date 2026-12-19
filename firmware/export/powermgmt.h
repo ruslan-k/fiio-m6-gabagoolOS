@@ -187,6 +187,7 @@ void lineout_set(bool);
 #endif
 #ifdef HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT
 void set_charge_limit_voltage(int value);
+void set_poweron_delay(void);
 void set_charge_current(int value);
 #endif
 #if ((CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE))

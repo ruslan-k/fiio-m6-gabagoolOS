@@ -52,10 +52,8 @@ static bool sl_suffix(const char *name, const char *suffix)
     return n >= s && !strcasecmp(name + n - s, suffix);
 }
 
-/* Every file type Rockbox has a decoder for, as lib/rbcodec/metadata/
- * metadata.c lists them (the suite reads that table and checks this one
- * has them all): trackers, chiptunes, MIDI, DSD and WavPack too, not just
- * the usual ten. */
+/* Every file type Rockbox has a decoder for, as lib/rbcodec/metadata/metadata.c
+ * lists them (the suite checks this table has them all). */
 #define SL_AUDIO_EXTS "|mp3|mp2|mp1|mpa|flac|ogg|oga|opus|spx|wav|at3|w64|aif|aiff|au|snd|m4a|m4b|mp4|aac" \
                       "|ape|mac|wv|mpc|tta|shn|wma|wmv|asf|a52|ac3|rm|ra|rmvb|oma|aa3|dsf|dff|iso" \
                       "|mod|sid|spc|nsf|nsfe|sap|cmc|cm3|cmr|cms|dmc|dlt|mpt|mpd|rmt|tmc|tm8|tm2" \
@@ -76,10 +74,9 @@ static bool sl_ext_in(const char *name, const char *list)
 }
 static bool sl_audio_name(const char *name) { return sl_ext_in(name, SL_AUDIO_EXTS); }
 
-/* Natural order (#164): a run of digits is one number, so "Track 2" comes
- * before "Track 10" and "Disc 9" before "Disc 10"; letters without case.
- * Equal by that, fewer leading zeros first, then plain bytes, so no two
- * names ever tie. */
+/* Natural order: a run of digits is one number, so "Track 2" comes before "Track 10";
+ * letters without case. Equal by that, fewer leading zeros first, then plain bytes,
+ * so no two names ever tie. */
 static int sl_natcmp(const char *a, const char *b)
 {
     const char *a0 = a, *b0 = b;
@@ -164,11 +161,9 @@ static void sl_play_saved(const char *path)
     sl_log("playlist play: %s", path);
     np_show_auto();
 }
-/* ---- a saved playlist, opened: its songs as a list, Play and Shuffle on
- * top, Rename and Delete under it. Its lines are matched to the library
- * (relative to the playlist's folder, Windows slashes and a UTF-8 mark
- * allowed); a song not in the library is counted, and Play then hands the
- * file to Rockbox, which plays whatever it can find. */
+/* ---- a saved playlist, opened. Its lines are matched to the library (relative to
+ * the playlist's folder, Windows slashes and a UTF-8 mark allowed); a song not in
+ * the library is counted, and Play then hands the file to Rockbox. */
 #define PLS_MAX 5000
 static char pls_path[MAX_PATH], pls_name[96];
 static int *pls_tracks, pls_n, pls_missing;
@@ -177,6 +172,17 @@ static lv_obj_t *mn_pill(lv_obj_t *parent, const char *label, int w, int h, bool
 static void wf_kb_build(lv_obj_t *p, lv_obj_t *ta, int kind, lv_event_cb_t enter, const char *enter_label);
 static void sl_saved_playlists_page_at(int offset, bool replace);
 
+/* A playlist's song line l (changed in place) as a full path in full:
+ * Windows slashes, a drive letter, a path from the playlist's folder dir */
+static void pls_line_path(const char *dir, char *l, char *full, size_t size)
+{
+    for (char *c = l; *c; c++) if (*c == '\\') *c = '/';
+    /* HiBy's own lists and Windows ones name the card as a drive:
+     * "a:\Music\x.flac" is the card's /Music/x.flac */
+    if (isalpha((unsigned char)l[0]) && l[1] == ':' && l[2] == '/') l += 2;
+    if (l[0] == '/') strlcpy(full, l, size);
+    else snprintf(full, size, "%s/%s", dir, l);
+}
 static int pls_read_gone;                /* of the last read's missing ones, how many aren't on the card at all */
 static int pls_read(const char *path, int **out, int *missing)
 {
@@ -199,9 +205,7 @@ static int pls_read(const char *path, int **out, int *missing)
         if (first && (unsigned char)l[0] == 0xef && (unsigned char)l[1] == 0xbb && (unsigned char)l[2] == 0xbf) l += 3;
         while (*l == ' ' || *l == '\t') l++;
         if (!*l || *l == '#') continue;
-        for (char *c = l; *c; c++) if (*c == '\\') *c = '/';
-        if (l[0] == '/') strlcpy(full, l, sizeof full);
-        else snprintf(full, sizeof full, "%s/%s", dir, l);
+        pls_line_path(dir, l, full, sizeof full);
         int t = sl_lib_find_path(full);
         if (t >= 0) list[n++] = t;
         else { (*missing)++; if (!file_exists(full)) pls_read_gone++; }   /* deleted, or never there */
@@ -226,11 +230,12 @@ static void pls_deleted(lv_event_t *e)
 }
 static void pls_rename_page(lv_event_t *e);
 static void pls_delete_page(lv_event_t *e);
-static void pls_page(const char *path)
+static void pls_edit_page(lv_event_t *e);       /* sloppy_plsedit.inc */
+static lv_obj_t *pls_page_build(const char *path)
 {
     int *tracks, missing, n = pls_read(path, &tracks, &missing), gone = pls_read_gone;
-    if (n < 0) { toast_warn("Playlist file is unavailable"); return; }
-    if (!n && !missing) { free(tracks); toast("Playlist file is empty"); return; }
+    if (n < 0) { toast_warn("Playlist file is unavailable"); return NULL; }
+    if (!n && !missing) { free(tracks); toast("Playlist file is empty"); return NULL; }
     strlcpy(pls_path, path, sizeof pls_path);
     const char *base = strrchr(path, '/');
     strlcpy(pls_name, base ? base + 1 : path, sizeof pls_name);
@@ -283,13 +288,21 @@ static void pls_page(const char *path)
     }
     if (n) song_list(body, pls_tracks, n, SL_LIST_CUSTOM);   /* a tap plays from that song, a hold picks songs */
     section(body, "THIS PLAYLIST");
+    lv_obj_t *ed = card_row(body, "Edit songs", NULL, ACT_SOON);   /* move or take out songs */
+    lv_obj_remove_event_cb_with_user_data(ed, card_row_cb, (void *)(intptr_t)ACT_SOON);
+    on_click(ed, pls_edit_page, NULL);
     lv_obj_t *rn = card_row(body, "Rename", NULL, ACT_SOON);
     lv_obj_remove_event_cb_with_user_data(rn, card_row_cb, (void *)(intptr_t)ACT_SOON);
     on_click(rn, pls_rename_page, NULL);
     lv_obj_t *dl = card_row(body, "Delete", NULL, ACT_SOON);
     lv_obj_remove_event_cb_with_user_data(dl, card_row_cb, (void *)(intptr_t)ACT_SOON);
     on_click(dl, pls_delete_page, NULL);
-    page_push(p);
+    return p;
+}
+static void pls_page(const char *path)
+{
+    lv_obj_t *p = pls_page_build(path);
+    if (p) page_push(p);
 }
 /* After a rename or a delete: back to the list of playlists, read again */
 static void pls_back_to_list(void)
@@ -425,9 +438,8 @@ static void pls_all_free(void)
 static const char *pls_base(const char *name) { const char *s = strrchr(name, '/'); return s ? s + 1 : name; }
 static int pls_cmp_name(const void *a, const void *b) { return sl_natcmp(pls_base(*(char *const *)a), pls_base(*(char *const *)b)); }
 /* HiBy's own firmware keeps its playlists here (as "a:\\..." paths, which
- * playlist.c already reads); someone coming from it finds them listed too.
- * Their names are kept whole ("/playlist_data/x.m3u") so pls_full needs no
- * second guess at the folder. */
+ * playlist.c reads). Their names are kept whole ("/playlist_data/x.m3u") so
+ * pls_full needs no second guess at the folder. */
 #define PLS_HIBY_DIR "/playlist_data"
 /* the playlist folders' .m3u and .m3u8 files into a fresh list; the caller frees it */
 static int pls_list_names(char ***out)
@@ -674,33 +686,37 @@ static void sl_saved_playlists_page_at(int offset, bool replace)
     }
     if (!offset)                         /* a way on to another page, in its own card */
         sl_target_set_row(set_group(body, NULL), "Spotify playlists", NULL,
-                          ROCKBOX_DIR "/sloppy/spotify", 0, true, sl_spotify_row_cb);
+                          ROCKBOX_DIR "/gabagool/spotify", 0, true, sl_spotify_row_cb);
     if (replace) page_replace(p, false); else page_push(p);
 }
 
+/* the games hidden in Arrange apps and games stay out of the Playroom too */
+static bool ha_act_hidden(int act);
+static lv_obj_t *sl_apps_build(void);   /* Apps in one folder: sloppy.c */
 static void sl_games_page(void)
 {
+    if (global_settings.sloppy_apps_folder) { page_push(sl_apps_build()); return; }
     lv_obj_t *p, *body = page_new("Playroom", &p);
     set_header(body, "TAKE A LITTLE BREAK");
-    sl_app_row(body, "Tamagotchi", "A little friend, always growing", ACT_PET, IC_PET, 0xb57c8f);
-    sl_app_row(body, "Ragdoll", "Grab, toss and watch it tumble", ACT_RAGDOLL, IC_RAGDOLL, 0x6199a1);
-    sl_app_row(body, "Snake", "Classic walls or level challenge", ACT_SNAKE, IC_SNAKE, 0x6aa87c);
-    sl_app_row(body, "2048", "Slide the tiles, join the twins", ACT_2048, IC_2048, 0xd9893b);
-    sl_app_row(body, "Sudoku", "Four levels, with notes and hints", ACT_SUDOKU, IC_SUDOKU, 0x4f7fe0);
-    sl_app_row(body, "24 Points", "Make 24 from four cards", ACT_POINTS, IC_POINTS, 0xc2574a);
-    sl_app_row(body, "Flappy Bird", "Tap to flap through the pipes", ACT_FLAPPY, IC_FLAPPY, 0x4fb8c4);
-    sl_app_row(body, "Sloppy FM", "Tap to tune and grow your station", ACT_RADIO, IC_RADIO, 0x6b9eaa);
-    sl_app_row(body, "Freaky Spoon", "Bounce up with a very strange spoon", ACT_SPOON, IC_SPOON, 0x947da7);
-    sl_app_row(body, "Music Bip Bop Smarty", "Music, movies and TV trivia", ACT_QUIZ, IC_QUIZ, 0x738b7d);
-    sl_app_row(body, "Flip a Coin", "A quick call for heads or tails", ACT_COIN, IC_COIN, 0xba8957);
-    sl_app_row(body, "Magic 8 Ball", "Ask a question and tap the ball", ACT_MAGIC, IC_MAGIC, 0x6d83ba);
-    sl_app_row(body, "Chess", "Play the computer or a friend", ACT_CHESS, IC_CHESS, 0x8a6a4a);
-    sl_app_row(body, "Clicker", "Count anything, one tap at a time", ACT_CLICKER, IC_CLICKER, 0x4e9e8f);
-    sl_app_row(body, "Metronome", "Keep time, 30 to 250 beats a minute", ACT_METRONOME, IC_METRONOME, 0xc4794a);
-    sl_app_row(body, "Arcade", "Game Boy and NES games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6);
-    sl_app_row(body, "Spectrum", "Full screen, sideways", ACT_SPECTRUM, IC_SPECTRUM, 0x8a4fc9);
-    sl_app_row(body, "Visualizer", "Your music, painting the screen", ACT_VISUALIZER, IC_VISUALIZER, 0x4b6fd6);
-    sl_app_row(body, "Spacey Lines", "Draw into a spinning tunnel", ACT_SPACEY, IC_SPACEY, 0xb5568a);
+    if (!ha_act_hidden(ACT_PET)) sl_app_row(body, "Tamagotchi", "A little friend, always growing", ACT_PET, IC_PET, 0xb57c8f);
+    if (!ha_act_hidden(ACT_RAGDOLL)) sl_app_row(body, "Ragdoll", "Grab, toss and watch it tumble", ACT_RAGDOLL, IC_RAGDOLL, 0x6199a1);
+    if (!ha_act_hidden(ACT_SNAKE)) sl_app_row(body, "Snake", "Classic walls or level challenge", ACT_SNAKE, IC_SNAKE, 0x6aa87c);
+    if (!ha_act_hidden(ACT_2048)) sl_app_row(body, "2048", "Slide the tiles, join the twins", ACT_2048, IC_2048, 0xd9893b);
+    if (!ha_act_hidden(ACT_SUDOKU)) sl_app_row(body, "Sudoku", "Four levels, with notes and hints", ACT_SUDOKU, IC_SUDOKU, 0x4f7fe0);
+    if (!ha_act_hidden(ACT_POINTS)) sl_app_row(body, "24 Points", "Make 24 from four cards", ACT_POINTS, IC_POINTS, 0xc2574a);
+    if (!ha_act_hidden(ACT_FLAPPY)) sl_app_row(body, "Flappy Bird", "Tap to flap through the pipes", ACT_FLAPPY, IC_FLAPPY, 0x4fb8c4);
+    if (!ha_act_hidden(ACT_RADIO)) sl_app_row(body, "Sloppy FM", "Tap to tune and grow your station", ACT_RADIO, IC_RADIO, 0x6b9eaa);
+    if (!ha_act_hidden(ACT_SPOON)) sl_app_row(body, "Freaky Spoon", "Bounce up with a very strange spoon", ACT_SPOON, IC_SPOON, 0x947da7);
+    if (!ha_act_hidden(ACT_QUIZ)) sl_app_row(body, "Music Bip Bop Smarty", "Music, movies and TV trivia", ACT_QUIZ, IC_QUIZ, 0x738b7d);
+    if (!ha_act_hidden(ACT_COIN)) sl_app_row(body, "Flip a Coin", "A quick call for heads or tails", ACT_COIN, IC_COIN, 0xba8957);
+    if (!ha_act_hidden(ACT_MAGIC)) sl_app_row(body, "Magic 8 Ball", "Ask a question and tap the ball", ACT_MAGIC, IC_MAGIC, 0x6d83ba);
+    if (!ha_act_hidden(ACT_CHESS)) sl_app_row(body, "Chess", "Play the computer or a friend", ACT_CHESS, IC_CHESS, 0x8a6a4a);
+    if (!ha_act_hidden(ACT_CLICKER)) sl_app_row(body, "Clicker", "Count anything, one tap at a time", ACT_CLICKER, IC_CLICKER, 0x4e9e8f);
+    if (!ha_act_hidden(ACT_METRONOME)) sl_app_row(body, "Metronome", "Keep time, 30 to 250 beats a minute", ACT_METRONOME, IC_METRONOME, 0xc4794a);
+    if (!ha_act_hidden(ACT_ARCADE)) sl_app_row(body, "Arcade", "Game Boy and NES games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6);
+    if (!ha_act_hidden(ACT_SPECTRUM)) sl_app_row(body, "Spectrum", "Full screen, sideways", ACT_SPECTRUM, IC_SPECTRUM, 0x8a4fc9);
+    if (!ha_act_hidden(ACT_VISUALIZER)) sl_app_row(body, "Visualizer", "Your music, painting the screen", ACT_VISUALIZER, IC_VISUALIZER, 0x4b6fd6);
+    if (!ha_act_hidden(ACT_SPACEY)) sl_app_row(body, "Spacey Lines", "Draw into a spinning tunnel", ACT_SPACEY, IC_SPACEY, 0xb5568a);
     page_push(p);
 }
 

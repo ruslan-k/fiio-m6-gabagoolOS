@@ -1,16 +1,6 @@
-/* Convolution with an impulse response, uniformly partitioned (overlap and
- * save): the response is cut into blocks of SL_CONV_BLOCK samples and each
- * block's spectrum is kept; every block of sound is turned to its spectrum
- * once, multiplied with the response's blocks against the sound's last
- * blocks, and turned back once. The cost grows with the response's length
- * a block at a time, not a sample at a time.
- *
- * Whole numbers all the way once the response is in: floats on the R1 cost
- * some fifty times a multiply (measured: 95 samples took half the
- * processor). Both sides go through one transform, the left as the real
- * part and the right as the imaginary one. No memory is asked for after
- * sl_conv_new, and nothing here knows of the player: the tests build this
- * file alone. */
+/* Convolution with an impulse response, uniformly partitioned overlap-save. Integers once
+ * the response is in (a float on the R1 costs some fifty multiplies); both sides share one
+ * transform. No allocation after sl_conv_new; no player code, the tests build this file alone. */
 #include "sloppy_conv.h"
 
 #include <math.h>
@@ -214,10 +204,8 @@ unsigned sl_conv_bytes(const struct sl_conv *c)
     return c ? (unsigned)(sizeof *c + (size_t)(c->paths + 2) * c->parts * BINS * 2 * sizeof(int32_t)) : 0;
 }
 
-/* The sum of a bin's products over the blocks, its real part and then its
- * imaginary one, each in a loop of its own: one running 64-bit sum is what
- * the R1's multiply-and-add keeps in its own register; two at once went
- * through the stack on every product. Not static: the tests call them. */
+/* A bin's products summed over the blocks, real then imaginary in separate loops: the R1's
+ * multiply-and-add keeps one 64-bit sum in HI/LO, two spill to the stack. Not static: tests. */
 #if defined(__mips__) && !defined(SL_CONV_PLAIN)
 /* sloppy_conv_mips.S: the same two sums, the running sum never leaving HI/LO */
 int64_t sl_conv_dot_re(int64_t acc, const int32_t *x, const int32_t *h, int n);

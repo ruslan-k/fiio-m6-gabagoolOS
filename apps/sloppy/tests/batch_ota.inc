@@ -1,16 +1,6 @@
-/* P69 (#36), option A: software updates from the card and from the phone
- * remote (sloppy_ota.c, sloppy_update.inc, sloppy_net.c's POST /update,
- * sloppy-dev/ota/make-update.py). Included from ui_test.c after
- * batch_remote.inc, whose rmt_get it uses.
- *   ot_tests()             in the suite
- *   SLOPPY_OTA_TESTS=1     the tests alone
- *   audit screens update-*, shot with
- *   SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=update ./ui-test
- *
- * The signatures are real Ed25519 through OpenSSL 1.1.1 loaded with dlopen,
- * as the player loads /usr/lib/libcrypto.so.1.1: the copy DaVinci Resolve
- * keeps on this Mac (SLOPPY_OTA_CRYPTO=<path> for another). The key pair
- * is made here, at random, for this run only; no key is kept anywhere. */
+/* Software updates from the card and the phone remote; included from ui_test.c after
+ * batch_remote.inc (uses rmt_get). Signatures are real Ed25519 via OpenSSL 1.1.1 loaded with
+ * dlopen as on the player (SLOPPY_OTA_CRYPTO=<path>); the key pair is per run, never kept. */
 #include <dlfcn.h>
 #include "inflate.h"
 #include "sloppy_ota_key.h"
@@ -121,7 +111,7 @@ static bool ot_there(const char *rel) { char p[600]; struct stat st; ot_path(p, 
 static char *ot_r1_old, *ot_r1_new;
 static const char ot_a_old[] = "codec a, 1.0", ot_a_new[] = "codec a, 1.1, a little longer", ot_gone[] = "a codec 1.1 drops",
                   ot_same[] = "the same in both", ot_rock[] = "a plugin 1.1 brings";
-static const char *const ot_user[] = { ".rockbox/sloppy/ota_test_save.dat", "Playlists/ota_test.m3u", ".rockbox/ota_test_playlist_control" };
+static const char *const ot_user[] = { ".rockbox/gabagool/ota_test_save.dat", "Playlists/ota_test.m3u", ".rockbox/ota_test_playlist_control" };
 static char *ot_cfg0;                    /* config.cfg as it was, if there was one */
 static size_t ot_cfg0_n;
 static void ot_fill(char *b, size_t n, unsigned seed)
@@ -146,6 +136,7 @@ static void ot_card_old(void)
     ot_path(p, sizeof p, ".rockbox/codecs/ota_gone.codec"); ot_put(p, ot_gone, sizeof ot_gone);
     ot_path(p, sizeof p, ".rockbox/langs/ota_same.lng"); ot_put(p, ot_same, sizeof ot_same);
     ot_path(p, sizeof p, ".rockbox/rocks/ota_new.rock"); unlink(p);
+    ot_path(p, sizeof p, ".rockbox/gabagool/tape/ota_shell.raw"); unlink(p);
     for (unsigned i = 0; i < ARRAYLEN(ot_user); i++) { ot_path(p, sizeof p, ot_user[i]); ot_put(p, ot_user[i], strlen(ot_user[i])); }
     ot_sh("rm -rf '%s/.rockbox/update' '%s/" SL_OTA_UNDO "'", sim_root_dir, sim_root_dir);
     snprintf(sl_ota_running, sizeof sl_ota_running, "1.0");   /* the old build is the one running, whatever this build is */
@@ -186,7 +177,8 @@ static void ot_release(const char *dir, bool new)
     if (new) { snprintf(p, sizeof p, "%s/.rockbox/rocks/ota_new.rock", dir); ot_put(p, ot_rock, sizeof ot_rock); }
     else { snprintf(p, sizeof p, "%s/.rockbox/codecs/ota_gone.codec", dir); ot_put(p, ot_gone, sizeof ot_gone); }
     /* what a release also carries and an update must leave */
-    snprintf(p, sizeof p, "%s/.rockbox/sloppy/gabagool.wav", dir); ot_put(p, "RIFF", 4);
+    snprintf(p, sizeof p, "%s/.rockbox/gabagool/gabagool.wav", dir); ot_put(p, "RIFF", 4);
+    if (new) { snprintf(p, sizeof p, "%s/.rockbox/gabagool/tape/ota_shell.raw", dir); ot_put(p, "TAPE", 4); }
     snprintf(p, sizeof p, "%s/Games/Put mario.gbc here.txt", dir); ot_put(p, "x", 1);
     ot_sh("cd '%s' && rm -f ../%s.zip && COPYFILE_DISABLE=1 zip -qrX ../%s.zip .rockbox Games", dir, new ? "new" : "old", new ? "new" : "old");
 }
@@ -205,7 +197,8 @@ static void ot_make(void)
     ot_man = ot_slurp(OT_W "/u11.manifest.json", &ot_man_n);
     ot_zip = ot_slurp(OT_W "/u11.payload.zip", &ot_zip_n);
     assert(ot_man && ot_zip);
-    assert(!strstr(ot_man, "sloppy/") && !strstr(ot_man, "Games/") && !strstr(ot_man, "ota_same"));
+    assert(!strstr(ot_man, "sloppy/") && !strstr(ot_man, "gabagool/gabagool.wav") && !strstr(ot_man, "Games/") && !strstr(ot_man, "ota_same"));
+    assert(strstr(ot_man, "\".rockbox/gabagool/tape/ota_shell.raw\""));   /* program art in the owner's folder goes in */
     assert(strstr(ot_man, "\"remove\":[\".rockbox/codecs/ota_gone.codec\"]"));
     /* signed here, packed by the tool */
     unsigned char sig[64];
@@ -367,9 +360,8 @@ static int ot_post(const void *b, size_t n, size_t send_n, char *answer, size_t 
     return atoi(answer + 9);
 }
 
-/* GitHub's answer to a release's "latest/download" link, as measured (29 Nov): a 302
- * with 5.6 KB of head, one line of it over 4 KB, and a Location of 900 letters on
- * another host. The client's 4 KB head and 600-letter Location ended every check. */
+/* GitHub's answer to a release's "latest/download" link: a 302 with 5.6 KB of head,
+ * one line of it over 4 KB, and a 900-letter Location on another host. */
 static int ot_gh_lfd, ot_gh_port;
 static void *ot_gh_server(void *unused)
 {
@@ -478,9 +470,8 @@ static void ot_tests(void)
     ot_keys();
     printf("PASS: ota: no OpenSSL with Ed25519: refused, the page says so.\n");
 
-    /* ---- as the release script writes it: nothing to remove, no notes. An empty list or
-     * object was read as a broken manifest, and every real update was refused on the R1
-     * (the tests' own always had a file to remove and notes). */
+    /* ---- as the release script writes it: nothing to remove, no notes. An empty
+     * list or object must not read as a broken manifest. */
     {
         char *m1 = ot_sub(ot_man, "\"remove\":[\".rockbox/codecs/ota_gone.codec\"]", "\"remove\":[]");
         char *n0 = strstr(m1, "\"notes\":{"), *n1 = n0 ? strchr(n0, '}') : NULL;
@@ -507,7 +498,7 @@ static void ot_tests(void)
             { "a byte of the zip changed", ot_man, 4, SL_OTA_E_DAMAGED, true },
             { "a file outside .rockbox", ot_sub(ot_man, "\".rockbox/rocks/ota_new.rock\"", "\"Music/ota_new.rock\""), 0, SL_OTA_E_PATH, false },
             { "a climb out with ..", ot_sub(ot_man, "\".rockbox/rocks/ota_new.rock\"", "\".rockbox/../ota_new.rock\""), 0, SL_OTA_E_PATH, false },
-            { "the owner's saves", ot_sub(ot_man, "\".rockbox/rocks/ota_new.rock\"", "\".rockbox/sloppy/pet.dat\""), 0, SL_OTA_E_PATH, false },
+            { "the owner's saves", ot_sub(ot_man, "\".rockbox/rocks/ota_new.rock\"", "\".rockbox/gabagool/pet.dat\""), 0, SL_OTA_E_PATH, false },
             { "config.cfg", ot_sub(ot_man, "\".rockbox/rocks/ota_new.rock\"", "\".rockbox/config.cfg\""), 0, SL_OTA_E_PATH, false },
             { "a remove outside", ot_sub(ot_man, "\"remove\":[\".rockbox/codecs/ota_gone.codec\"]", "\"remove\":[\"Music/song.flac\"]"), 0, SL_OTA_E_PATH, false },
             { "not a manifest", ot_sub(ot_man, "\"product\":\"GabagoolOS\"", "\"product\":\"SonixOS\""), 0, SL_OTA_E_NOTOURS, false },
@@ -546,12 +537,9 @@ static void ot_tests(void)
     printf("PASS: ota: a bad signature, an older version, min_from too high, a wrong hash, a cut file, a changed zip and "
            "files outside .rockbox are each refused; the card is as it was.\n");
 
-    /* ---- a file whose deflate stream ends less than a code's width after its last code. Inflate
-     * takes in a whole code's width (up to 15 bits) before it decodes one; with nothing past the
-     * file's end it gave up (-33), and the update was "damaged": 1.2.8's cube.rock, vu_meter.rock
-     * and sgt-pegs.rock end so, and no player on 1.2.4 to 1.2.7 could take it. Six bytes over
-     * 0x8f are a fixed block of 9-bit codes whose end-of-block code ends 7 bits before the
-     * stream's last byte does, short of the 9 the table wants. */
+    /* ---- a deflate stream ending under a code's width after its last code: inflate reads
+     * a whole code's width (up to 15 bits) first and must not fail (-33) at the file's end.
+     * Six bytes over 0x8f: a fixed block whose end code stops 7 bits before the last byte. */
     {
         static const char tail[] = "\xa0\xb1\xc2\xd3\xe4\xf5";
         ot_sh("rm -rf " OT_W "/tail && cp -R " OT_W "/new " OT_W "/tail");
@@ -608,10 +596,10 @@ static void ot_tests(void)
         ot_keys();
         ot_sh("rm -f '%s'/*.gbupdate && cp " OT_W "/ut.gbupdate '%s/GabagoolOS 1.1.gbupdate'", sim_root_dir, sim_root_dir);
         s = ot_scan();
-        assert(s.state == SL_OTA_FOUND && s.files == 4);
+        assert(s.state == SL_OTA_FOUND && s.files == 5);
         s = ot_install();
-        if (s.state != SL_OTA_READY) printf("ota: the stream that ends short: state %d why %d\n", s.state, s.why);
-        assert(s.state == SL_OTA_READY && s.changed == 4);
+        if (s.state != SL_OTA_READY || s.changed != 5) printf("ota: the stream that ends short: state %d why %d changed %d\n", s.state, s.why, s.changed);
+        assert(s.state == SL_OTA_READY && s.changed == 5);
         assert(ot_is(".rockbox/update/stage/.rockbox/rocks/ota_tail.rock", tail, sizeof tail - 1) && ot_set_old());
         ot_user_untouched();
         free(m); free(z);
@@ -627,7 +615,7 @@ static void ot_tests(void)
     sl_ota_lang("en");
     s = ot_scan();
     assert(s.state == SL_OTA_FOUND && !strcmp(s.version, "1.1") && !strcmp(s.min_from, "1.0") && !strcmp(s.file, "GabagoolOS 1.1.gbupdate"));
-    assert(strstr(s.notes, "Sudoku hints") && s.files == 3 && s.size == 20 + ot_man_n + 64 + ot_zip_n);
+    assert(strstr(s.notes, "Sudoku hints") && s.files == 4 && s.size == 20 + ot_man_n + 64 + ot_zip_n);
     sl_ota_lang("he");
     s = ot_scan();
     assert(!strncmp(s.notes, "\xd7\x9e\xd7\xa9\xd7\x97\xd7\xa7", 8));
@@ -675,7 +663,7 @@ static void ot_tests(void)
         malloc_statistics_t m0, m1;
         malloc_zone_statistics(NULL, &m0);
         s = ot_install();
-        assert(s.state == SL_OTA_READY && s.changed == 3);
+        assert(s.state == SL_OTA_READY && s.changed == 4);
         malloc_zone_statistics(NULL, &m1);
         long after = ((long)m1.size_in_use - (long)m0.size_in_use) / 1024;
         printf("ota: memory: the engine's state %u KB always; %ld KB left after a check and stage of %zu KB\n",
@@ -906,6 +894,20 @@ static void ot_tests(void)
         assert(!sl_ota_feed_parse("<html>Not Found</html>", v, sizeof v, f, sizeof f, &sz));
         assert(!sl_ota_feed_parse("GBFEED1\nversion 1.2\nfile ../../x.gbupdate\nsize 9\n", v, sizeof v, f, sizeof f, &sz));
         assert(!sl_ota_feed_parse("GBFEED1\nversion 1.2\nfile x.gbupdate?a=b\nsize 9\n", v, sizeof v, f, sizeof f, &sz));
+        /* What's new rides after the first kilobyte's lines: the old parse still reads the feed,
+         * the notes come in the language asked for, else English, a \n a new line */
+        {
+            static const char fd[] = "GBFEED1\nversion 1.6\nfile GabagoolOS-1.6.gbupdate\nsize 99\n"
+                                     "notes en Snow on Home.\\nSanta on the lock screen.\n"
+                                     "notes he \xd7\xa9\xd7\x9c\xd7\x92\n";
+            char nt[200];
+            assert(sl_ota_feed_parse(fd, v, sizeof v, f, sizeof f, &sz) && !strcmp(v, "1.6") && sz == 99);
+            assert(sl_ota_feed_notes(fd, "en", nt, sizeof nt) && !strcmp(nt, "Snow on Home.\nSanta on the lock screen."));
+            assert(sl_ota_feed_notes(fd, "he", nt, sizeof nt) && !strcmp(nt, "\xd7\xa9\xd7\x9c\xd7\x92"));
+            assert(sl_ota_feed_notes(fd, "fr", nt, sizeof nt) && !strncmp(nt, "Snow on Home.", 13));
+            assert(!sl_ota_feed_notes("GBFEED1\nversion 1.2\nfile a.gbupdate\nsize 9\n", "en", nt, sizeof nt) && !nt[0]);
+            printf("PASS: update: the feed's What's new, in the language asked for or English, old players' lines untouched\n");
+        }
         assert(!sl_ota_feed_parse("GBFEED1\nversion 1.2\nfile x.zip\nsize 9\n", v, sizeof v, f, sizeof f, &sz));
         assert(!sl_ota_feed_parse("GBFEED1\nversion x1\nfile x.gbupdate\nsize 9\n", v, sizeof v, f, sizeof f, &sz));
         assert(!sl_ota_feed_parse("GBFEED1\nversion 1.2\nfile x.gbupdate\nsize 0\n", v, sizeof v, f, sizeof f, &sz));
@@ -925,7 +927,8 @@ static void ot_tests(void)
         char want[160];
         snprintf(want, sizeof want, "GBFEED1\nversion 1.1\nfile GabagoolOS-1.1.gbupdate\nsize %zu\n", n);
         char *fd = ot_slurp(OT_W "/gabagoolOS-update.txt", NULL);
-        assert(fd && !strcmp(fd, want));
+        assert(fd && !strncmp(fd, want, strlen(want)));   /* the old lines first, What's new after them */
+        for (const char *l = fd + strlen(want); *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : l + strlen(l)) assert(!strncmp(l, "notes ", 6));
         static char feed[200];
         snprintf(feed, sizeof feed, "%s", fd);
         free(fd);
@@ -995,6 +998,81 @@ static void ot_tests(void)
                  !has_text(lv_screen_active(), "Couldn't reach the update server"));
           wf_st.connected = was; }
         ot_net_feed = feed;
+        /* Once a day by itself: a look on Wi-Fi with the battery at 30% or charging, a
+         * question on a quiet home screen, not now kept for a day or until a newer version, Update now
+         * opening Software update with the download started, nothing at all with the setting off */
+        {
+            bool was = wf_st.connected, chg = test_charging;
+            int lvl = test_level, ks = test_status;
+            while (npages > 1) { page_pop(); frame(300); }
+            if (acts_open_now) { acts_close(); frame(300); }
+            remove(UP_AUTO_FILE);
+            memset(&up_auto, 0, sizeof up_auto);
+            global_settings.sloppy_update_auto = 1;
+            test_status = 0; test_charging = false; test_level = 83;
+            struct sl_ota_status z; memset(&z, 0, sizeof z); z.key = true; sl_ota_test_force(&z);   /* nothing known yet */
+            bool ua_wifi = false;                                     /* held: the Wi-Fi tick puts its own word back between frames */
+            #define UA_POLL(n) do { for (int i_ = 0; i_ < (n); i_++) { wf_st.connected = ua_wifi; up_poll(); frame(50); } } while (0)
+            #define UA_TAP(label) do { lv_obj_t *l_ = find_label(acts, label); assert(l_); \
+                                       lv_obj_send_event(lv_obj_get_parent(l_), LV_EVENT_CLICKED, NULL); frame(300); } while (0)
+            /* off Wi-Fi, or on a low battery: nothing asked of the internet */
+            ua_wifi = false; ot_net_asked[0] = '\0';
+            UA_POLL(4); assert(!ot_net_asked[0] && !up_auto.mine);
+            ua_wifi = true; test_level = 20;
+            UA_POLL(4); assert(!ot_net_asked[0] && !up_auto.mine);
+            test_level = 83;
+            /* the look: the feed only, and the question on the home screen */
+            UA_POLL(1); assert(up_auto.mine);
+            ot_net_wait();
+            assert(strstr(ot_net_asked, SL_OTA_FEED_NAME) && !strstr(ot_net_asked, ".gbupdate"));   /* the feed's lines only */
+            UA_POLL(3);
+            assert(!up_auto.mine && up_auto.last > 0 && acts_open_now && has_text(acts, "GabagoolOS 1.1 is available") && has_text(acts, "Update now"));
+            shot("update-daily-ask.ppm");
+            /* not now: kept, the next start does not ask again today */
+            UA_TAP("Not now");
+            assert(!acts_open_now && !strcmp(up_auto.no, "1.1"));
+            memset(&up_auto, 0, sizeof up_auto);                      /* the next start */
+            UA_POLL(4); assert(!up_auto.mine && !acts_open_now && !strcmp(up_auto.no, "1.1"));
+            /* a day later: looked at again, and asked again */
+            up_auto.last -= UP_AUTO_DAY + 5; up_auto.no_at -= UP_AUTO_DAY + 5; up_auto_save();
+            memset(&up_auto, 0, sizeof up_auto); z.net = SL_OTA_NET_IDLE; sl_ota_test_force(&z); ot_net_asked[0] = '\0';
+            UA_POLL(1); assert(up_auto.mine); ot_net_wait(); UA_POLL(3);
+            assert(acts_open_now && has_text(acts, "GabagoolOS 1.1 is available"));
+            UA_TAP("Not now");
+            /* a newer version the same day: asked at once */
+            static const char *feed12 = "GBFEED1\nversion 1.2\nfile GabagoolOS-1.2.gbupdate\nsize 99\n";
+            ot_net_feed = feed12; up_auto.last -= UP_AUTO_DAY + 5; up_auto_save();
+            memset(&up_auto, 0, sizeof up_auto); sl_ota_test_force(&z);
+            UA_POLL(1); ot_net_wait(); UA_POLL(3);
+            assert(acts_open_now && has_text(acts, "GabagoolOS 1.2 is available"));
+            /* Update now: Software update opens, and the download starts */
+            ot_net_asked[0] = '\0';
+            UA_TAP("Update now");
+            assert(!acts_open_now && npages == 2 && has_text(lv_screen_active(), "Software update") && strstr(ot_net_asked, "GabagoolOS-1.2.gbupdate"));
+            ot_net_wait(); ot_wait();
+            while (npages > 1) { page_pop(); frame(300); }
+            /* music playing: the question waits; the setting off: no look at all */
+            memset(&up_auto, 0, sizeof up_auto); remove(UP_AUTO_FILE); sl_ota_test_force(&z);
+            test_status = AUDIO_STATUS_PLAY;
+            UA_POLL(1); ot_net_wait(); UA_POLL(3); assert(!acts_open_now);
+            test_status = 0; UA_POLL(2); assert(acts_open_now); acts_close(); frame(300);
+            memset(&up_auto, 0, sizeof up_auto); remove(UP_AUTO_FILE); sl_ota_test_force(&z);
+            global_settings.sloppy_update_auto = 0; ot_net_asked[0] = '\0';
+            UA_POLL(6); assert(!ot_net_asked[0] && !acts_open_now);
+            /* the switch on Software update */
+            update_page(); frame(300);
+            assert(has_text(lv_screen_active(), "Check for updates automatically"));
+            shot("update-daily-switch.ppm");
+            page_pop(); frame(300);
+            global_settings.sloppy_update_auto = 1;
+            #undef UA_POLL
+            #undef UA_TAP
+            remove(UP_AUTO_FILE); memset(&up_auto, 0, sizeof up_auto); up_auto.looked = true; up_auto.last = (long)time(NULL);
+            ot_net_feed = feed; sl_ota_test_force(&z);
+            wf_st.connected = was; test_charging = chg; test_level = lvl; test_status = ks;
+            update_page(); frame(300);                               /* the page the tests after this read, as it was */
+            printf("PASS: update: once a day by itself on Wi-Fi with battery, the question on a quiet home, not now for a day or until a newer one, Update now downloads, off means off\n");
+        }
         /* a damaged file from the internet: refused by its signature, as one from anywhere */
         sl_ota_check_online(); s = ot_net_wait();
         u[n - 10] ^= 1;
@@ -1003,8 +1081,7 @@ static void ot_tests(void)
         ot_wait();
         s = ot_install();
         assert(s.state == SL_OTA_REJECTED && s.why == SL_OTA_E_DAMAGED && ot_set_old() && !ot_there(".rockbox/update/incoming.gbupdate"));
-        /* bytes arriving move the bar and its line, though no state changes while they come
-         * (a 22 MB download once sat at "0.0 MB" from its first byte to its last) */
+        /* bytes arriving move the bar and its line, though no state changes while they come */
         {
             static char half[512 * 1024];
             assert(sl_ota_upload_begin(1 << 20) == 0);
@@ -1024,9 +1101,62 @@ static void ot_tests(void)
     ot_user_untouched();
     printf("PASS: ota: online: the newest release's text, then its file, checked and installed; up to date, cut short, no answer and damaged are said and keep nothing.\n");
 
+    /* ---- the boot menu: carried under .rockbox/bootmenu, put in through
+     * HiBy's recovery (a stand-in tool and switch here), back after */
+    {
+        char run[600], tool[600], flag[600], t[1400];
+        snprintf(run, sizeof run, "%s", OT_W "/bootloader.rb");
+        snprintf(tool, sizeof tool, "%s", OT_W "/bootmode.sh");
+        snprintf(flag, sizeof flag, "%s", OT_W "/mtd5");
+        ot_sh("mkdir -p '%s/.rockbox/bootmenu' && printf old > '%s' && printf 'ota:kernel' > '%s'", sim_root_dir, run, flag);
+        snprintf(t, sizeof t, "#!/bin/sh\n[ \"$1\" = Recovery ] && printf '%%-256s' ota:kernel2 > '%s' || printf '%%-256s' ota:kernel > '%s'\n", flag, flag);
+        ot_put(tool, t, strlen(t));
+        ot_sh("chmod +x '%s' && printf 'HIBYFIRMWARE' > '%s/.rockbox/bootmenu/r1.upt' && printf 'keep me' > '%s/r1.upt'", tool, sim_root_dir, sim_root_dir);
+        /* the menu inside: "new" */
+        ot_sh("printf 'menu %%s\\nsize 12\\n' $(printf new | shasum -a 256 | cut -c1-64) > '%s/.rockbox/bootmenu/bootmenu.txt'", sim_root_dir);
+        const char *r0 = sl_ota_bm_running, *t0 = sl_ota_bm_tool, *f0 = sl_ota_bm_flag;
+        sl_ota_bm_running = run; sl_ota_bm_tool = tool; sl_ota_bm_flag = flag;
+        sl_ota_boot();
+        sl_ota_status(&s);
+        assert(s.bm == SL_OTA_BM_DUE);
+        update_page(); frame(300);
+        assert(has_text(lv_screen_active(), sl_tr("Install the boot menu")));
+        page_pop(); frame(300);
+        assert(sl_ota_bootmenu_go() == SL_OTA_OK);
+        assert(ot_is("r1.upt", "HIBYFIRMWARE", 12) && ot_is("r1.upt.before-gabagoolos", "keep me", 7));
+        assert(!ot_there(".rockbox/bootmenu/r1.upt") && ot_there(".rockbox/bootmenu/moved"));
+        { FILE *ff = fopen(flag, "r"); char fb[12] = { 0 }; assert(ff && fread(fb, 1, 11, ff) == 11 && !strcmp(fb, "ota:kernel2")); fclose(ff); }
+        /* HiBy's recovery wrote it: the next start finds the new menu, r1.upt goes home */
+        ot_sh("printf new > '%s' && printf 'ota:kernel' > '%s'", run, flag);
+        sl_ota_boot();
+        sl_ota_status(&s);
+        assert(s.bm == SL_OTA_BM_NONE && ot_is(".rockbox/bootmenu/r1.upt", "HIBYFIRMWARE", 12) && !ot_there("r1.upt")
+               && !ot_there(".rockbox/bootmenu/moved") && ot_is("r1.upt.before-gabagoolos", "keep me", 7));
+        /* an install that did not take: said, and offered again */
+        ot_sh("printf old > '%s'", run);
+        sl_ota_boot();
+        assert(sl_ota_bootmenu_go() == SL_OTA_OK);
+        sl_ota_boot();
+        sl_ota_status(&s);
+        assert(s.bm == SL_OTA_BM_FAILED && ot_there(".rockbox/bootmenu/r1.upt") && !ot_there("r1.upt"));
+        /* HiBy's switch that will not move: nothing changed */
+        ot_sh("printf '#!/bin/sh\\nexit 0\\n' > '%s' && printf 'ota:kernel' > '%s'", tool, flag);
+        assert(sl_ota_bootmenu_go() != SL_OTA_OK);
+        assert(ot_there(".rockbox/bootmenu/r1.upt") && !ot_there("r1.upt") && !ot_there(".rockbox/bootmenu/moved"));
+        /* a file of the wrong size: nothing offered */
+        ot_sh("printf short > '%s/.rockbox/bootmenu/r1.upt'", sim_root_dir);
+        sl_ota_boot();
+        sl_ota_status(&s);
+        assert(s.bm == SL_OTA_BM_NONE);
+        sl_ota_bm_running = r0; sl_ota_bm_tool = t0; sl_ota_bm_flag = f0;
+        ot_sh("rm -rf '%s/.rockbox/bootmenu' '%s/r1.upt.before-gabagoolos'", sim_root_dir, sim_root_dir);
+        sl_ota_boot();
+        printf("PASS: ota: boot menu: offered when the one running differs, r1.upt to the top and HiBy's recovery chosen, back home after; a failed install is offered again; a switch that will not move changes nothing.\n");
+    }
+
     /* ---- tidy: the card as it was */
     ot_sh("rm -rf '%s/.rockbox/update' '%s/" SL_OTA_UNDO "' '%s/.rockbox/rockbox.r1' '%s/.rockbox/codecs/ota_a.codec' '%s/.rockbox/codecs/ota_gone.codec' "
-          "'%s/.rockbox/langs/ota_same.lng' '%s/.rockbox/rocks/ota_new.rock' '%s/.rockbox/sloppy/ota_test_save.dat' '%s/Playlists/ota_test.m3u' "
+          "'%s/.rockbox/langs/ota_same.lng' '%s/.rockbox/rocks/ota_new.rock' '%s/.rockbox/gabagool/ota_test_save.dat' '%s/Playlists/ota_test.m3u' "
           "'%s/.rockbox/ota_test_playlist_control' " OT_W, sim_root_dir, sim_root_dir, sim_root_dir, sim_root_dir, sim_root_dir, sim_root_dir,
           sim_root_dir, sim_root_dir, sim_root_dir, sim_root_dir);
     ot_sh("rm -f '%s'/*.gbupdate", sim_root_dir);
@@ -1080,6 +1210,8 @@ static void ot_au(int which)
         case 13: s.state = SL_OTA_REJECTED; s.why = SL_OTA_E_NOCRYPTO; break;
         case 14: s.state = SL_OTA_FOUND; s.file[0] = '\0'; s.boot_menu = true; break;
         case 15: s.state = SL_OTA_NONE; s.notes[0] = '\0'; s.prev = true; snprintf(s.prev_version, sizeof s.prev_version, "0.9"); break;
+        case 16: case 17: s.state = SL_OTA_NONE; s.notes[0] = '\0'; s.bm = SL_OTA_BM_DUE; break;
+        case 18: s.state = SL_OTA_NONE; s.notes[0] = '\0'; s.bm = SL_OTA_BM_FAILED; break;
     }
     sl_ota_test_frozen = true;
     sl_ota_test_force(&s);
@@ -1087,4 +1219,5 @@ static void ot_au(int which)
     if (which == 15) { up_st = s; up_revert_page(); return; }
     update_page();
     frame(300);
+    if (which >= 17) { up_bm_sheet(s.bm); frame(400); }
 }

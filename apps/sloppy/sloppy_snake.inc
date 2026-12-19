@@ -1,25 +1,12 @@
-/* Snake in the spirit of Tiny Decisions. GPLv2+.
- *
- * Clean paper (white in the light theme, true black in the dark ones), a
- * soft chequered board, grey pills and round buttons, and one glossy snake.
- *
- * The rules still step on a grid (sloppy_snake_state.h). Only the picture is
- * continuous. The snake is drawn every frame as one tapered tube along a
- * path that runs through the cell centres and turns corners on quarter
- * circles, and the whole body slides along that path by how far we are
- * between two steps, so it glides and curves instead of hopping. The head
- * trails the rules by half a cell; that is what lets it round a corner
- * before the corner exists.
- *
- * The board is one RGB565 canvas drawn by hand with analytic anti-aliasing.
- * Each frame restores the background only under what was drawn last frame
- * and redraws there, so a short snake costs a few thousand pixels. */
+/* Snake in the spirit of Tiny Decisions. GPLv2+. The rules step on a grid (sloppy_snake_state.h);
+ * the picture is one tapered tube through the cell centres, slid by how far between two steps. The
+ * head trails the rules by half a cell, so it rounds a corner before the corner exists. */
 #include "sloppy_snake_state.h"
 #define SNAKE_CELL 27
 #define SNAKE_BOARD (SL_SNAKE_GRID * SNAKE_CELL)       /* 432 */
 #define SNAKE_BX ((W - SNAKE_BOARD) / 2)
 #define SNAKE_BY (SB_H + 66 + 60)
-#define SNAKE_SCORES ROCKBOX_DIR "/sloppy/snake-scores.txt"
+#define SNAKE_SCORES ROCKBOX_DIR "/gabagool/snake-scores.txt"
 #define SNAKE_R 10.4f                                   /* body radius */
 #define SNAKE_RMAX 16.0f                                /* head + gulp, with room */
 #define SNAKE_PRIMS (2 * SL_SNAKE_MAX + 8)
@@ -132,7 +119,7 @@ static void snake_scores_save(void)
     if (!snake_scores_dirty) return;
     char b[64];
     int len = snprintf(b, sizeof b, "SNAKE2 %d %d %d\n", snake_best[0], snake_best[1], snake_speed);
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(SNAKE_SCORES ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool okay = write(fd, b, len) == len;
@@ -143,7 +130,7 @@ static void snake_scores_save(void)
     snake_scores_dirty = false;
 }
 
-/* ---- pixels -------------------------------------------------------------- */
+/* pixels */
 static inline uint16_t snk_565(int r, int g, int b)
 {
     if (r > 255) r = 255;
@@ -265,7 +252,7 @@ static void snk_paint_bg(void)
         snk_block(snake_bg_px, snake_state.obstacle_x[i], snake_state.obstacle_y[i], 1);
 }
 
-/* ---- the path ------------------------------------------------------------ */
+/* the path */
 /* cell k of the path, counted from the head: -1 is where the head is going,
  * len and len + 1 are the cells the tail has just left */
 static void snk_cell(int k, float *x, float *y)
@@ -460,10 +447,8 @@ static inline float snk_prim_far(const struct snk_prim *g, float px, float py)
     float da = snk_len2(px - g->ax, py - g->ay), db = snk_len2(px - g->bx, py - g->by);
     return da <= db ? da : db;
 }
-/* mid: the pixel is beside the piece's own length (inside a turn's
- * quarter, or between a run's ends), where the pieces joined to it cannot
- * be nearer: they leave from its ends, going away. Only the ones after
- * those are asked. */
+/* mid: the pixel is beside the piece's own length, where the pieces joined to it (leaving from its
+ * ends, going away) cannot be nearer: only the ones after those are asked. */
 static bool snk_owner_at(int i, float px, float py, float d, bool mid)
 {
     /* the answer is the same in any order; by an end, the piece joined
@@ -473,17 +458,14 @@ static bool snk_owner_at(int i, float px, float py, float d, bool mid)
     {
         int j = i + order[mid][o];
         if (j < 0 || j >= snk_nprim) continue;
-        /* outside a neighbour's box by 4 px, it is RMAX + 4 away at least:
-         * farther than any pixel either pass draws (RMAX + 3), so it can't
-         * be the nearer one. The exact distance cost four of every five
-         * calls a frame (a long snake ran at 65-81 ms on the R1) */
+        /* outside a neighbour's box by 4 px it is at least RMAX + 4 away, farther than any pixel
+         * either pass draws (RMAX + 3), so it can't be the nearer one. The exact distance cost four
+         * of every five calls a frame. */
         const struct snk_prim *n = &snk_prim[j];
         if (px < n->x0 - 4 || px > n->x1 + 4 || py < n->y0 - 4 || py > n->y1 + 4) continue;
-        /* The piece lies inside its unpadded box, so it is no nearer than
-         * the box is: farther than d, it cannot be the nearer one (the
-         * next row of the body, 27 px away, whose padded box reaches over
-         * this one). 0.01 px to spare: a pixel as near both (a tie, common
-         * on the grid) must still be measured, and d is a rounded root */
+        /* The piece lies inside its unpadded box, so it is no nearer than the box: farther than d,
+         * it cannot be the nearer one. 0.01 px to spare: a tie (common on the grid) must still be
+         * measured, and d is a rounded root. */
         float ox = n->gx0 - px > px - n->gx1 ? n->gx0 - px : px - n->gx1;
         float oy = n->gy0 - py > py - n->gy1 ? n->gy0 - py : py - n->gy1;
         if (ox < 0) ox = 0;
@@ -495,7 +477,7 @@ static bool snk_owner_at(int i, float px, float py, float d, bool mid)
     return true;
 }
 
-/* ---- the apple ----------------------------------------------------------- */
+/* the apple */
 static float snk_apple_sdf(float x, float y, float sc)
 {
     float r = 7.3f * sc;
@@ -556,7 +538,7 @@ static void snk_apple(float cx, float cy, float sc, float lift, float opa)
         }
 }
 
-/* ---- the snake ----------------------------------------------------------- */
+/* the snake */
 static void snk_body_colour(float t, float *r, float *g, float *b)
 {
     if (SNK_ZULE)
@@ -589,11 +571,8 @@ static bool snk_alone(int i, float x0, float y0, float x1, float y1, float reach
     }
     return true;
 }
-/* A turn's box is mostly far from the turn. -1: this pixel is farther
- * than lim from it for sure (what snk_prim_d would measure, without its
- * roots and its angle: inside the quarter by how far from the circle,
- * outside it by how far from the two ends); 1: inside the quarter; 0: by
- * an end. */
+/* A turn's box is mostly far from the turn. -1: farther than lim for sure (snk_prim_d's measure
+ * without its roots and angle); 1: inside the quarter; 0: by an end. */
 static inline int snk_arc_where(const struct snk_prim *g, float px, float py, float lim)
 {
     const float R = SNAKE_CELL / 2.0f;
@@ -610,15 +589,9 @@ static float snk_widest(const struct snk_prim *g, const struct snk_paint *q)
 {
     return SNAKE_R + 1.8f * fmaxf(0, 1 - (g->p0 - snk_ph) * SNAKE_CELL / 22) + q->gulp_amp;
 }
-/* Past an end of its piece, where snk_prim_d measures from that end, a
- * pixel is nearer the piece joined there when that piece runs on toward
- * it: a step along it from the shared end comes nearer. snk_owner_at would
- * say no (by a tie, too, behind the first end: the earlier piece wins it).
- * About half of a turn's box is such pixels, each costing two roots and up
- * to four neighbours' distances to throw away. Kept to clear cases: whole
- * pieces, joined exactly, the pixel a quarter pixel or more on the far
- * side (on the grid, half a pixel), so that the nearer piece is nearer by
- * far more than a rounding. */
+/* Past an end of its piece, a pixel is nearer the piece joined there when that piece runs on toward
+ * it (snk_owner_at would say no). Kept to clear cases (whole pieces joined exactly, a quarter pixel
+ * or more beyond) so the margin is far more than a rounding. */
 static inline bool snk_beyond(int i, const struct snk_prim *g, float px, float py)
 {
     bool at_a;
@@ -699,15 +672,10 @@ static inline void snk_body_px(int i, const struct snk_prim *g, int x, int y, co
     }
     snk_blend(snake_px, x, y, cr, cg, cb, cov);
 }
-/* A straight run along the grid, which is most of a long snake: across
- * it, the edge, the light and the shadow depend only on how far a pixel
- * is from the middle line, so they are worked out once a run (40 values)
- * and not once a pixel, and a spot's root is taken only at a spot. Painted
- * a pixel at a time, a 40-long snake took 67 ms a frame on the R1, 78 with
- * music over Bluetooth (a test R1's log, Nov 12). The ends of a run, the
- * head's swell, the tail's taper, a swallowed apple on its way down and a
- * dying snake keep the plain way, a column at a time. The picture is the
- * same, pixel for pixel (the test keeps the painter before to hold it to). */
+/* A straight run: edge, light and shadow depend only on the distance from the middle line, so they
+ * are worked out once a run (40 values), not per pixel (67 ms a frame for a 40-long snake). Ends, a
+ * swallowed apple and a dying snake keep the column painter; the test holds both to the same
+ * pixels. */
 /* the body is its plain width all along this piece: past the head's
  * swell, before the tail's taper, and no swallowed apple inside it */
 static bool snk_flat(const struct snk_prim *g, const struct snk_paint *q)
@@ -924,7 +892,7 @@ static void snk_draw_face(uint32_t now, float look_x, float look_y)
     }
 }
 
-/* ---- confetti -------------------------------------------------------------- */
+/* confetti */
 static void snk_burst(float x, float y, int n, float power)
 {
     static const uint32_t cols[] = { 0xff375f, 0xff9f0a, 0xffd60a, 0x30d158, 0x0a84ff, 0xbf5af2 };
@@ -958,18 +926,16 @@ static void snk_draw_bits(uint32_t now, float dt)
     }
 }
 
-/* ---- one frame of the board ------------------------------------------------ */
+/* one frame of the board */
 static float snk_u(uint32_t now)
 {
     if (snk_fresh) return 1;
     uint32_t at = snake_paused ? snk_pause_at : now;
     return snk_clamp01((int32_t)(at - snk_step_at) / (float)sl_snake_period(&snake_state));
 }
-/* What LVGL was last handed, to hand it only the tiles that differ: the
- * box around everything redrawn spans head to tail, but along a gliding
- * body the pixels come out the same, and flushing them was most of a
- * frame on the R1 (60-80 ms a frame, 19 Nov). Up to SNK_RECTS boxes, so
- * LVGL's list of areas never overflows into a whole-screen redraw. */
+/* What LVGL was last handed, so only tiles that differ are flushed: along a gliding body most
+ * redrawn pixels come out the same, and flushing them was most of a frame. Up to SNK_RECTS boxes,
+ * so LVGL's area list never overflows into a whole-screen redraw. */
 #define SNK_TILE 24
 #define SNK_RECTS 12
 static uint16_t snk_given[SNAKE_BOARD * SNAKE_BOARD];
@@ -1158,7 +1124,7 @@ static void snake_draw(uint32_t now)
     if (u0 < u1 && v0 < v1) snk_invalidate(u0, v0, u1, v1);
 }
 
-/* ---- words around the board ------------------------------------------------ */
+/* words around the board */
 static void snake_ui(uint32_t now)
 {
     if (!snake_page_obj) return;
@@ -1265,7 +1231,7 @@ static void snake_animate(uint32_t now)
         lv_obj_set_style_translate_x(snake_board, shake, 0);
 }
 
-/* ---- rules ------------------------------------------------------------------ */
+/* rules */
 /* the board as it was before the last step, for a turn that re-steers it */
 static struct sl_snake_state snk_before;
 static int snk_before_trail[2][2];
@@ -1434,12 +1400,9 @@ static void snake_reset(bool levels)
     snake_ui(now);
     snake_draw(now);
 }
-/* The first swipe starts the game straight away, with a step. After that a
- * turn is never left waiting a whole step: one that comes just after a step
- * re-steers that step (the head has hardly left the cell's centre, so the
- * corner still looks right), and one that comes late in a step takes the
- * next step at once. In between it waits for the next centre, as a grid
- * snake must. Reversing onto itself is still refused (sl_snake_turn). */
+/* The first swipe starts the game with a step. A turn never waits a whole step: just after a step
+ * it re-steers that step (the head has hardly left the centre), late in a step it takes the next at
+ * once, between it waits for the next centre. Reversing is refused (sl_snake_turn). */
 static void snake_steer(int dx, int dy)
 {
     struct sl_snake_state *s = &snake_state;
@@ -1483,10 +1446,9 @@ static void snake_steer(int dx, int dy)
     }
 }
 
-/* Swipes, read by touch_read (G_GAME) at the touch rate anywhere below the
- * header, so they never have to start on the board. Each couple of
- * millimetres of travel in a clear direction steers, and the anchor moves
- * with the finger: up, right, down in one stroke is three turns. */
+/* Swipes, read by touch_read (G_GAME) anywhere below the header. Each couple of millimetres in a
+ * clear direction steers and the anchor follows the finger: up, right, down in one stroke is three
+ * turns. */
 #define SNK_SWIPE_PX 16
 static int snk_ax, snk_ay, snk_swipe_dir;
 static bool snake_takes_swipe(int y)
@@ -1519,11 +1481,9 @@ static void snake_swipe_end(int x, int y)
     snk_swipe_dir = dir;
     snake_steer(sx[dir], sy[dir]);
 }
-/* The swipes come from the driver's trail, every sample in order, not from
- * the one point touch_read sees each frame: a game frame on the R1 takes
- * 50-90 ms and a quick flick could start and end inside one, never seen
- * (a test R1, Nov 12). The lift's point counts too. Off the game, or
- * blocked, the trail is skipped: nothing old steers later. */
+/* Swipes come from the driver's trail, every sample in order: a game frame takes 50-90 ms and a
+ * quick flick can start and end inside one. The lift's point counts too. Off the game, or blocked,
+ * the trail is skipped so nothing old steers later. */
 static unsigned snk_trail_at;
 static bool snk_trail_down, snk_trail_ok;
 static bool snake_trail_live(void) { return snake_takes_swipe(H - 1); }

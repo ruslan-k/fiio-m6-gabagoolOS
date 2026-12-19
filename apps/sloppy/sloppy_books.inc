@@ -1,10 +1,7 @@
-/* Audiobooks: the Audiobook Mod's library (apps/audiobooks) in this
- * interface. The book being listened to is a card of its own, to pick up
- * where it was left (the mod rewinds a little after a long pause and puts
- * the book's own speed back); below it, the books a page at a time, each
- * with how far through it is. The mod is started the first time the page
- * opens, not at boot, so a player without books pays nothing for it.
- * Included by sloppy.c after the shared helpers. */
+/* Audiobooks: the Audiobook Mod's library (apps/audiobooks) in this interface: the book in progress
+ * as its own card, then the books a page at a time. The mod starts the first time the page opens,
+ * not at boot, so a player without books pays nothing. Included by sloppy.c after the shared
+ * helpers. */
 #include "audiobooks/abdb.h"
 #include "audiobooks/audiobooks.h"
 #define BK_PER_PAGE 40
@@ -305,14 +302,10 @@ static void bk_chapter_cb(lv_event_t *e)
     else toast_warn("Could not play this book");
 }
 
-/* ---- bookmarks: the Audiobook Mod's own, in the book folder's .bmark
- * (the file Rockbox's bookmark menu and the mod's Bookmarks page read).
- * Each line is a Rockbox bookmark: the chapter (the book's file, its
- * place in the playlist the mod makes) and the ms into it, with the
- * bookmark's title as an optional token (BM_TITLE, apps/bookmark.c) - the
- * fields stock 2.0 keeps for m4b (path, ms, chapter, title). A single-file
- * book shares its folder's file with the books beside it: each line is
- * matched to its book by file name, and the others are kept as they are. */
+/* bookmarks: the mod's own, in the book folder's .bmark (read by Rockbox's bookmark menu and the
+ * mod's Bookmarks page). Each line is a Rockbox bookmark: the chapter (file and playlist place), ms
+ * into it, an optional title token (BM_TITLE, apps/bookmark.c). A single-file book shares its
+ * folder's file: lines match by file name, the others are kept. */
 #define BK_BM_MAX 64
 #define BK_BM_LINE 350                  /* apps/bookmark.c's MAX_BOOKMARK_SIZE */
 #define BK_BM_TITLE 0x04                /* apps/bookmark.c's BM_TITLE */

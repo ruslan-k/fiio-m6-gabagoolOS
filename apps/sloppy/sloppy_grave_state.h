@@ -1,13 +1,6 @@
-/* GabagoolOS Skip Graveyard: songs you keep skipping get buried. No LVGL or
- * Rockbox. GPLv2+.
- *
- * A skip is moving on to a different song after hearing at least a second
- * of this one, but not enough for it to count as a play, and not at its end.
- * Three skips dig a grave. Every real play halves the count, so a song you
- * start enjoying again climbs back out on its own. A haunted song stays
- * buried whatever its count, and the player skips it for you.
- *
- * The whole table is one small file, /.rockbox/sloppy/graves.dat. */
+/* GabagoolOS Skip Graveyard. No LVGL or Rockbox. GPLv2+. A skip: moving on after at
+ * least a second, short of a play and not at the end. Three skips dig a grave; every
+ * real play halves the count. The table is one small file, /.rockbox/gabagool/graves.dat. */
 #ifndef SLOPPY_GRAVE_STATE_H
 #define SLOPPY_GRAVE_STATE_H
 #include <stdbool.h>

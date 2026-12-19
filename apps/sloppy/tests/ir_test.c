@@ -1,7 +1,5 @@
-/* sloppy_ir.c: WAV files of each kind read as they should be, the ones
- * that are not responses refused with their reason, a response brought to
- * another rate keeps a tone's level, and the level never lets a frequency
- * out louder than it went in. Built alone: run-conv-test.sh. */
+/* sloppy_ir.c: WAV reading and refusals, resampling and the level rule (no frequency
+ * out louder than it went in). Built alone: run-conv-test.sh. */
 #include "../sloppy_ir.h"
 
 #include <assert.h>

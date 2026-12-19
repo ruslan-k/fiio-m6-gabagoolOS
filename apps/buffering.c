@@ -1159,6 +1159,83 @@ int bufalloc(const void *src, size_t size, enum data_type type)
     return handle_id;
 }
 
+#ifdef HAVE_ALBUMART
+/* GabagoolOS: a picture in two steps, for a song that is about to sound
+   (apps/playback.c): its room now, in the place bufopen would give it ahead
+   of the song's audio, and the picture made into that room once the song
+   plays. bufopen makes the picture before it returns, which kept a song
+   picked from a list silent for the second or more a big cover takes. */
+int buf_bitmap_reserve(const struct dim *dim)
+{
+    /* sized as bufopen sizes one */
+    size_t size = BM_SIZE(dim->width, dim->height, FORMAT_NATIVE, false);
+    size += sizeof(struct bitmap);
+#ifdef HAVE_JPEG
+    size += JPEG_DECODE_OVERHEAD;
+#endif
+#ifdef HAVE_LCD_COLOR
+    size += sizeof(struct uint32_argb) * 3 * dim->width;
+#else
+    size += sizeof(uint32_t) * 3 * dim->width;
+#endif
+    size = STORAGE_PAD(size);
+
+    int handle_id = bufalloc(NULL, size, TYPE_BITMAP);
+    if (handle_id == ERR_BUFFER_FULL && size >= buffer_len - 64*1024)
+        return ERR_BITMAP_TOO_LARGE;
+
+    return handle_id;
+}
+
+/* The picture, made into a handle from buf_bitmap_reserve. The decoder
+   yields, and the list is not held meanwhile (the song's audio goes on
+   being buffered): the handle is pinned instead, so it stays where it is.
+   Only the thread that closes handles may call this. false: no picture;
+   the handle is as it was and the caller closes it or tries another. */
+bool buf_bitmap_load(int handle_id, const char *file,
+                     struct bufopen_bitmap_data *data)
+{
+    mutex_lock(&llist_mutex);
+
+    struct memory_handle *h = find_handle(handle_id);
+    if (!h || h->type != TYPE_BITMAP) {
+        mutex_unlock(&llist_mutex);
+        return false;
+    }
+
+    size_t bufidx = h->data;
+    size_t max_size = h->filesize;
+    h->pinned++;
+
+    mutex_unlock(&llist_mutex);
+
+    int rc = -1;
+    int fd = open(file, O_RDONLY);
+    if (fd >= 0) {
+        rc = load_image(fd, file, data, bufidx, max_size);
+        close(fd);
+    }
+
+    mutex_lock(&llist_mutex);
+
+    h = find_handle(handle_id);
+    if (h && h->pinned > 0)
+        h->pinned--;
+
+    if (h && rc > 0) {
+        /* what the picture took, as bufopen leaves one: the decoder's
+           working room after it is free again */
+        h->widx     = ringbuf_add(h->data, rc);
+        h->filesize = rc;
+        h->end      = rc;
+    }
+
+    mutex_unlock(&llist_mutex);
+
+    return h && rc > 0;
+}
+#endif /* HAVE_ALBUMART */
+
 /* Close the handle. Return true for success and false for failure */
 bool bufclose(int handle_id)
 {

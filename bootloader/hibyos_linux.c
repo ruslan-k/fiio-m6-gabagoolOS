@@ -46,6 +46,7 @@
 #include <sys/wait.h>
 #include <stdarg.h>
 #include "version.h"
+#include "string-extra.h"
 
 //#define ENABLE_LOGGING
 //#define AUTO_ENABLE_ADB
@@ -144,6 +145,11 @@
 #if SB_W != LCD_WIDTH || SB_H != LCD_HEIGHT
 #error "sloppy_boot_menu.h is drawn for a 480x800 screen"
 #endif
+#include "sloppy_boot_other.h"
+#include "sloppy_boot_touch.h"
+#define OTHER_DIR BASE_DIR "/" SO_FOLDER
+#define OTHER_ARG "--other"   /* this program, started again to run one of its folders */
+#define MENU_IDLE (120 * HZ)  /* left alone this long, the launcher turns the player off */
 #endif
 
 /* don't issue an error when parsing the file for dependencies */
@@ -186,6 +192,9 @@ enum boot_mode
     BOOT_ROCKBOX,
     BOOT_TOOLS,
     BOOT_OF,
+#ifdef HIBY_R1
+    BOOT_OTHER, /* one of the OSes in the card's other-firmware folder */
+#endif
     BOOT_COUNT,
     BOOT_STOP, /* power down/suspend */
     BOOT_CANARY,
@@ -210,6 +219,7 @@ static void display_text_centerf(int y, const char *format, ...)
 }
 #endif
 
+#ifndef HIBY_R1   /* the R1's launcher waits to be told */
 /* get timeout before taking action if the user doesn't touch the device */
 static int get_inactivity_tmo(int same_as_last)
 {
@@ -234,6 +244,7 @@ static enum boot_mode inactivity_action(enum boot_mode cur_selection)
 #endif
         return cur_selection; /* return last choice */
 }
+#endif
 
 static int mounted = 0;
 
@@ -250,6 +261,208 @@ static void mount_storage(int enable)
     }
     mounted = enable;
 }
+
+#ifdef HIBY_R1
+static int is_btn_ok(int btn);
+static int is_btn_next(int btn);
+static int is_btn_prev(int btn);
+static bool card_failed = false;
+/* One of the card's other OSes was started and has ended, and whether it
+ * ended too soon to have worked. Set before anything else in main(). */
+static bool other_back = false, other_failed = false;
+/* the other OSes on the card, by their folders' names, and the one chosen */
+static char other_names[SO_MAX][SO_NAME_MAX];
+static int other_count, other_pick;
+#define CARD_PATH 512   /* the card's mount point, a folder name and .rockbox/rockbox.r1 */
+
+static bool card_has_rockbox(const char *dir)
+{
+    char path[CARD_PATH];
+    snprintf(path, sizeof path, "%s/" BOOTFILE, dir);
+    return access(path, F_OK) == 0;
+}
+
+/* GabagoolOS copied to the card a folder too deep (the unzipped folder
+ * copied whole, common on a Mac where .rockbox is hidden), or with the dot
+ * lost: move it to the top of the card. Nothing is ever deleted; a .rockbox
+ * already at the top without GabagoolOS in it is renamed aside. */
+static bool card_fix_rockbox(void)
+{
+    static const char top[] = BASE_DIR "/.rockbox";
+    char found[CARD_PATH] = "";
+    if (card_has_rockbox(top))
+        return true;
+    if (card_has_rockbox(BASE_DIR "/rockbox"))
+        strlcpy(found, BASE_DIR "/rockbox", sizeof found);
+    else
+    {
+        DIR *d = opendir(BASE_DIR);
+        struct dirent *e;
+        while (d && (e = readdir(d)))
+        {
+            if (e->d_name[0] == '.')
+                continue;
+            char path[CARD_PATH];
+            snprintf(path, sizeof path, BASE_DIR "/%s/.rockbox", e->d_name);
+            if (card_has_rockbox(path))
+            {
+                strlcpy(found, path, sizeof found);
+                break;
+            }
+        }
+        if (d)
+            closedir(d);
+    }
+    if (!found[0])
+    {
+        printf("card: no %s found\n", BOOTFILE);
+        return false;
+    }
+    struct stat st;
+    if (!stat(top, &st))
+    {
+        char aside[CARD_PATH];
+        for (int n = 1; n < 100; n++)
+        {
+            snprintf(aside, sizeof aside, BASE_DIR "/.rockbox-old-%d", n);
+            if (stat(aside, &st))
+                break;
+        }
+        if (rename(top, aside))
+        {
+            printf("card: can't set %s aside: %s\n", top, strerror(errno));
+            return false;
+        }
+        printf("card: set the old %s aside as %s\n", top, aside);
+    }
+    if (rename(found, top))
+    {
+        printf("card: can't move %s: %s\n", found, strerror(errno));
+        return false;
+    }
+    printf("card: moved %s to %s\n", found, top);
+    sync();
+    return card_has_rockbox(top);
+}
+
+/* A screen of sb_frame until a button is pressed (or two minutes pass). */
+static void wait_screen(void)
+{
+    lcd_bitmap(sb_frame, 0, 0, SB_W, SB_H);
+    lcd_update();
+    long end = current_tick + 120 * HZ;
+    button_clear_queue();
+    while (TIME_BEFORE(current_tick, end))
+    {
+        int btn = button_get_w_tmo(HZ / 10);
+        if (btn != BUTTON_NONE && !(btn & BUTTON_REL))
+            break;
+    }
+    /* wait for the release, so the press doesn't also act in the menu */
+    while (button_status() != BUTTON_NONE)
+        sleep(HZ / 20);
+    button_clear_queue();
+}
+
+/* The card screen, then back to the boot menu with the HiBy player chosen. */
+static void card_screen(bool bad)
+{
+    card_failed = true;
+    sb_draw_card(bad);
+    wait_screen();
+}
+
+/* Reads the card's other OSes into other_names. One whose name has nothing
+ * the menu can draw is left out: its row would be blank. */
+static void other_find(void)
+{
+    int n = so_list(OTHER_DIR, other_names);
+    other_count = 0;
+    for (int k = 0; k < n; k++)
+        if (sb_text(&sb_f_title, other_names[k], 0, 0, SB_W, sb_white, sb_bg, false))
+        {
+            if (k != other_count)
+                memcpy(other_names[other_count], other_names[k], SO_NAME_MAX);
+            other_count++;
+        }
+}
+
+static void menu_show(void (*draw)(int sel), int sel)
+{
+    draw(sel);
+    lcd_bitmap(sb_frame, 0, 0, SB_W, SB_H);
+    lcd_update();
+}
+
+/* One of the launcher's screens, until a row is chosen: tapped, or walked
+ * to with Volume and started with Next or Power. draw puts the screen in
+ * sb_frame with row sel chosen. Returns the row, or -1 when nothing was
+ * touched for MENU_IDLE (never with idle false). */
+static int menu_pick(void (*draw)(int sel), int sel, bool idle)
+{
+    bool dirty = true, first = true;
+    int pressed = -1;                /* the row under a finger that is down */
+    long last = current_tick;
+    st_flush(SB_W, SB_H);
+    button_clear_queue();
+    while (true)
+    {
+        if (dirty)
+        {
+            menu_show(draw, sel);
+            dirty = false;
+        }
+        if (first)
+        {
+            /* a button still held from the screen before (Volume Down at
+             * power-on, the press that opened this list) isn't a choice here */
+            for (int i = 0; i < 60 && button_status() != BUTTON_NONE; i++)
+                sleep(HZ / 20);
+            button_clear_queue();
+            first = false;
+        }
+        int btn = button_get_w_tmo(HZ / 25);
+        int x, y, ev;
+        while ((ev = st_poll(SB_W, SB_H, &x, &y)) != ST_NONE)
+        {
+            int at = sb_hit_at(x, y);
+            last = current_tick;
+            if (ev == ST_DOWN)
+            {
+                pressed = at;
+                if (at >= 0 && at != sel)
+                {
+                    sel = at;
+                    dirty = true;
+                }
+            }
+            else if (ev == ST_MOVE && at != pressed)
+                pressed = -1;        /* slid off it: lifting now starts nothing */
+            else if (ev == ST_UP && pressed >= 0)
+            {
+                if (dirty)
+                    menu_show(draw, sel);    /* a quick tap still lights its row */
+                return pressed;
+            }
+        }
+        if (btn != BUTTON_NONE)
+            last = current_tick;
+        if (idle && !adb_running && TIME_AFTER(current_tick, last + MENU_IDLE))
+            return -1;
+        /* ignore release, allow repeat */
+        if (btn == BUTTON_NONE || (btn & BUTTON_REL))
+            continue;
+        btn &= ~BUTTON_REPEAT;
+        if (is_btn_ok(btn))
+            return sel;
+        if (is_btn_next(btn) || is_btn_prev(btn))
+        {
+            sel = (sel + (is_btn_next(btn) ? 1 : sb_n - 1)) % sb_n;
+            dirty = true;
+        }
+    }
+}
+#endif
 static bool is_rb_bluetooth_on(void)
 {
     mount_storage(true);
@@ -324,14 +537,92 @@ static int is_btn_prev(int btn)
     ;
 }
 
+#ifdef HIBY_R1
+static int main_sel;                 /* boot_mode chosen on the first screen */
+static void draw_main(int sel)
+{
+    const int *order = other_count ? sb_order4 : sb_order;
+    main_sel = order[sel];
+    sb_draw_main(main_sel, other_count);
+}
+static void draw_others(int sel)
+{
+    const char *names[SO_MAX];
+    for (int k = 0; k < other_count; k++)
+        names[k] = other_names[k];
+    sb_draw_others(names, other_count, sel);
+}
+
+/* The Gabagool Launcher: what to start, chosen by a tap or with the buttons.
+ * It waits; nothing starts on its own. Left alone for MENU_IDLE it turns the
+ * player off, so one switched on in a bag doesn't sit lit until it is flat. */
+static enum boot_mode launcher(void)
+{
+    static bool opened;
+    if (!opened)
+    {
+        st_open();
+        backlight_set_timeout(0);    /* lit for as long as it waits */
+        opened = true;
+    }
+    sb_load_accent(BASE_DIR "/.rockbox/config.cfg");
+    other_find();
+    const int *order = other_count ? sb_order4 : sb_order, nr_modes = other_count ? 4 : 3;
+    enum boot_mode mode = load_boot_mode(BOOT_ROCKBOX);
+    if ((unsigned)mode >= BOOT_COUNT || (mode == BOOT_OTHER && !other_count))
+        mode = BOOT_ROCKBOX;         /* a choice this card no longer offers */
+    /* GabagoolOS couldn't start: the HiBy player is the one to offer */
+    if (card_failed && mode == BOOT_ROCKBOX)
+        mode = BOOT_OF;
+    /* One of the other OSes has ended: GabagoolOS is offered. One that never
+     * got going says so first. */
+    if (other_back)
+    {
+        if (other_failed)
+        {
+            sb_draw_other();
+            wait_screen();
+        }
+        other_back = other_failed = false;
+        mode = BOOT_ROCKBOX;
+    }
+    while (true)
+    {
+        int at = 0;
+        while (at < nr_modes - 1 && order[at] != (int)mode)
+            at++;
+        at = menu_pick(draw_main, at, true);
+        if (at < 0)
+        {
+            power_off();
+            continue;
+        }
+        mode = order[at];
+        if (mode == BOOT_OTHER)
+        {
+            at = menu_pick(draw_others, 0, true);
+            if (at < 0)
+                power_off();
+            if (at < 0 || at >= other_count)
+                continue;            /* Back */
+            other_pick = at;
+        }
+        save_boot_mode(mode);
+        return mode;
+    }
+}
+#endif
+
 static enum boot_mode get_boot_mode(void)
 {
 #ifdef HIBY_R1
     /* The first attempt boots straight into GabagoolOS. Settings can request
      * this menu once, and holding Volume Down keeps a physical recovery
      * path when the Rockbox application cannot start. A failed exec comes
-     * back here with first_attempt cleared, so it also shows the menu. */
+     * back here with first_attempt cleared, so it also shows the launcher. */
     static bool first_attempt = true;
+    if (other_back)
+        first_attempt = false;   /* back from another OS: the launcher */
     if (first_attempt)
     {
         first_attempt = false;
@@ -346,11 +637,9 @@ static enum boot_mode get_boot_mode(void)
         if (!requested && !(button_status() & BUTTON_DOWN))
             return BOOT_ROCKBOX;
     }
-#endif
+    return launcher();
+#else
     enum boot_mode init_mode = load_boot_mode(BOOT_CANARY);
-#ifdef HIBY_R1
-    sb_load_accent(BASE_DIR "/.rockbox/config.cfg");
-#endif
     /* wait for user action */
     enum boot_mode mode = (init_mode == BOOT_CANARY) ? BOOT_ROCKBOX : init_mode;
     int last_activity = current_tick;
@@ -361,10 +650,6 @@ static enum boot_mode get_boot_mode(void)
 #endif
     while(true)
     {
-#ifdef HIBY_R1
-        sb_draw(mode, timeout - current_tick, get_inactivity_tmo(same_as_last));
-        lcd_bitmap(sb_frame, 0, 0, SB_W, SB_H);
-#else
         /* redraw */
         lcd_clear_display();
         /* display top text */
@@ -403,7 +688,6 @@ static enum boot_mode get_boot_mode(void)
         lcd_set_foreground(LCD_RGBPACK(0, 255, 0));
         display_text_centerf(LCD_HEIGHT - arrow_height * 3 / 2, "timeout in %d sec",
             (timeout - current_tick + HZ - 1) / HZ);
-#endif
 
         lcd_update();
         /* wait for a key  */
@@ -454,6 +738,7 @@ static enum boot_mode get_boot_mode(void)
     /* save mode */
     save_boot_mode(mode);
     return mode;
+#endif
 }
 
 void error_screen(const char *msg)
@@ -635,13 +920,27 @@ static void adb(int start)
 #endif
 }
 
+#ifdef HIBY_R1
+static void draw_tools(int sel)
+{
+    char foot[96];
+    snprintf(foot, sizeof foot, "%s  %s", MODEL_NAME, rbversion);
+    sb_draw_tools(sel, foot);
+}
+#endif
+
 static void tools_screen(void)
 {
-    const char *extra[] = { MODEL_NAME, rbversion };
     printf("Version: %s\n", rbversion);
     printf("%s\n", MODEL_NAME);
+#ifdef HIBY_R1
+    /* the launcher's own list; it stays up while ADB is in use */
+    int choice = menu_pick(draw_tools, 0, false);
+#else
+    const char *extra[] = { MODEL_NAME, rbversion };
     const char *choices[] = {"ADB start", "ADB stop", "Run script", "Remount SD", "Restart", "Shutdown", "Recovery", "Back"};
     int choice = choice_screen("TOOLS MENU", true, 8, choices, 2, extra);
+#endif
     if(choice == 0)
     {
         /* run service menu */
@@ -713,6 +1012,23 @@ int main(int argc, char **argv)
     (void) argc;
     (void) argv;
 
+#ifdef HIBY_R1
+    /* Started again by the launcher below to run one of the card's other
+     * OSes, named by its folder. Nothing of the boot menu is running yet in
+     * this process, so the screen, the buttons and the backlight are all
+     * that OS's; what the menu had open is closed first. When it ends, go
+     * on into the launcher as usual. */
+    if (argc > 1 && !strcmp(argv[1], OTHER_ARG))
+    {
+        for (int fd = 3; fd < 256; fd++)
+            close(fd);
+        other_back = true;
+        so_mark(BASE_DIR, OTHER_DIR, argc > 2 ? argv[2] : "");
+        other_failed = so_run(OTHER_DIR, argc > 2 ? argv[2] : "") < SO_QUICK;
+        so_catch(BASE_DIR, OTHER_DIR);
+    }
+#endif
+
 #ifdef AUTO_ENABLE_ADB
     // Boot with adb for debugging
     adb(1);
@@ -749,6 +1065,11 @@ int main(int argc, char **argv)
 //        lcd_setfont(font_id);
 
     mount_storage(true);
+#ifdef HIBY_R1
+    /* an OS from the card that restarted the player itself never came back
+     * above: its update file, if it left one, is taken in now */
+    so_catch(BASE_DIR, OTHER_DIR);
+#endif
 
     /* run all tools menu */
     while(true)
@@ -779,6 +1100,18 @@ int main(int argc, char **argv)
         {
             tools_screen();
         }
+#ifdef HIBY_R1
+        else if (mode == BOOT_OTHER)
+        {
+            /* The card stays mounted: the OS lives on it. Like the HiBy
+             * player, it finds Wi-Fi and Bluetooth as the system left them. */
+            const char *self = argv[0][0] == '/' ? argv[0] : "/proc/self/exe";
+            fflush(stdout);
+            execl(self, self, OTHER_ARG, other_names[other_pick], (char *)NULL);
+            printf("other OS: can't start over: %s\n", strerror(errno));
+            other_back = other_failed = true;
+        }
+#endif
         else if(mode == BOOT_ROCKBOX)
         {
 #if defined(HIBY_R3PROII) || defined(HIBY_R1)
@@ -806,6 +1139,13 @@ int main(int argc, char **argv)
 #endif
             fflush(stdout);
             mount_storage(true);
+#ifdef HIBY_R1
+            if (!card_fix_rockbox())
+            {
+                card_screen(false);
+                continue;
+            }
+#endif
             system("/bin/cp " BASE_DIR "/.rockbox/" BOOTFILE " /tmp");
             system("/bin/chmod +x /tmp/" BOOTFILE);
 #ifdef HIBY_R1
@@ -821,9 +1161,13 @@ int main(int argc, char **argv)
             execl("/tmp/" BOOTFILE, BOOTFILE, NULL);
 #endif
             printf("execvp failed: %s\n", strerror(errno));
+#ifdef HIBY_R1
+            card_screen(true);
+#else
             error_screen("Cannot boot Rockbox!");
             mode = BOOT_TOOLS;
             sleep(2 * HZ);
+#endif
         }
         else
         {

@@ -1,21 +1,8 @@
-/* GabagoolOS and a music server: the worker, the files and the answers'
- * reader. See sloppy_subsonic.h. Included at the end of sloppy_libjob.c,
- * after sloppy_podjob.inc, whose file helpers (pj_real, pj_write, pj_slurp,
- * pj_buf, pj_f, pj_next, pj_fnv, the picture squares) it uses. GPLv2+.
- *
- * One lock guards everything here; the network is never waited on under
- * it. Answers are read as they arrive by a small JSON reader of our own,
- * never kept whole: a list of a thousand songs costs its strings, once.
- * The password is the token's only ingredient: each request carries
- * md5(password + salt) and a new salt (or the OpenSubsonic API key the
- * server offers), and the password itself is never logged or sent, except
- * to a server that takes no tokens over HTTPS, the API's old way.
- *
- * Jellyfin and Emby speak their own API (the sj_jf_ part below): the
- * password goes once, to sign in, and what is kept is the key the server
- * gives back, sent in a header (in the address only for a download, which
- * wget fetches). Their answers fill the same lists, so the pages, the
- * cache and everything after are the same for all three. */
+/* GabagoolOS and a music server: the worker, the files and the answers' reader (see
+ * sloppy_subsonic.h), included after sloppy_podjob.inc, whose file helpers it uses. GPLv2+. One
+ * lock guards everything; the network is never waited on under it. Subsonic requests carry
+ * md5(password + salt) with a new salt, or the OpenSubsonic API key; the password is never logged
+ * or sent, except over HTTPS to a server that takes no tokens. */
 #include "sloppy_subsonic.h"
 #include "sloppy_lastfm_state.h"           /* MD5 */
 
@@ -110,7 +97,7 @@ static struct {
 
 static uint32_t sj_ms(void) { return lj_ms(); }
 
-/* ---------------------------------------------------------------- small things */
+/* small things */
 static void sj_hex(char *out, const unsigned char *b, size_t n)
 {
     static const char x[] = "0123456789abcdef";
@@ -198,12 +185,9 @@ void sl_sub_file_name(char *out, size_t n, int disc, int track, const char *titl
     snprintf(out, n, "%s%s.%s", num, t, sl_pod_clean_ext(ext, "mp3"));
 }
 
-/* ---------------------------------------------------------------- the answers' reader
- * A JSON reader fed bytes as they come. It keeps the path it is in (the
- * kind of each container and the key it is under) and tells the builder
- * of every container opened and closed and every value. The builder is
- * the Subsonic one below, or another's (Audiobookshelf's, sloppy_absjob.inc)
- * through the three calls. */
+/* the answers' reader: a JSON reader fed bytes as they come. It keeps its path (each container's
+ * kind and key) and tells the builder (the Subsonic one below, or Audiobookshelf's in
+ * sloppy_absjob.inc) of every container opened and closed and every value. */
 #define SJ_DEPTH 20
 struct sj_json {
     int d;                                /* containers open; the root object is 1 */
@@ -444,7 +428,7 @@ static void sjb_value(struct sj_build *b, struct sj_json *j, const char *v, bool
     else if (b->head_d && d == b->head_d && !b->item_d) sjb_field(b->l, &b->l->head, k, v);
 }
 
-/* ---------------------------------------------------------------- servers */
+/* servers */
 static void sj_srv_load(void)
 {
     if (sj.srv_read) return;
@@ -532,7 +516,7 @@ static struct sj_srv *sj_srv_find(uint32_t id)
     return NULL;
 }
 
-/* ---------------------------------------------------------------- settings */
+/* settings */
 static void sj_prefs_load(void)
 {
     if (sj.prefs_read) return;
@@ -545,7 +529,7 @@ static void sj_prefs_load(void)
     free(b);
 }
 
-/* ---------------------------------------------------------------- the cache */
+/* the cache */
 static void sj_song_free(struct sj_song *s) { free(s->f[0]); memset(s, 0, sizeof *s); }
 static bool sj_song_set(struct sj_song *s, const char *const v[SF_N])
 {
@@ -696,7 +680,7 @@ static bool sj_make_room(uint32_t need_kb)
     return sj.used_kb + need_kb <= sj_limit_kb();
 }
 
-/* ---------------------------------------------------------------- kept offline */
+/* kept offline */
 static void sj_pins_load(void)
 {
     if (sj.pins_read) return;
@@ -765,13 +749,9 @@ static bool sj_pinned_song(uint32_t server, const char *id)
     return false;
 }
 
-/* ---------------------------------------------------------------- Jellyfin and Emby
- * One API, two names for its headers. Every list asks /Items (or
- * /Artists, /Playlists/<id>/Items) and its answer, {"Items":[...],
- * "TotalRecordCount":n}, is read as it comes into the same sl_sub_list
- * the Subsonic answers fill. The key goes in a header; a download, which
- * wget fetches and which takes no header, carries it in its address.
- * Pictures need no key on either. */
+/* Jellyfin and Emby: one API, two names for its headers. Lists ask /Items (or /Artists,
+ * /Playlists/<id>/Items), read as they come into the same sl_sub_list. The key goes in a header; a
+ * wget download, which takes no header, carries it in its address. Pictures need no key. */
 #define SJ_JF_VER "1.1"
 #define SJ_JF_F "&Fields=ChildCount&EnableImageTypes=Primary&ImageTypeLimit=1&EnableUserData=true"
 enum { SJF_NONE, SJF_INFO, SJF_AUTH, SJF_LIST };
@@ -973,10 +953,10 @@ static bool sj_jf_probe(struct sj_srv *t, int *err)
     *err = SL_SUB_E_NOTSUB;
     return false;
 }
-/* signed in: with the password (typed, or a Subsonic server's being moved here) the server's key comes
- * back for it; with none, the saved key is tried. t->secret is the key after; the password is wiped.
- * keep: the key is saved after. A sign-in on a device ends that device's older keys on the server, the
- * saved one too, so one that is not kept (Test connection) goes as a device of its own and signs out */
+/* signed in: with the password (typed, or moved from a Subsonic server) the server's key comes
+ * back; with none, the saved key is tried. The password is wiped; keep saves the key. A sign-in
+ * ends that device's older keys, so an unkept one (Test connection) signs in as its own device and
+ * signs out. */
 static int sj_jf_signin(struct sj_srv *t, bool typed, bool keep)
 {
     int err;
@@ -1186,7 +1166,7 @@ static int sj_jf_played(const struct sj_srv *s, const char *id, uint32_t when)
     return sj_jf_call(s, "POST", p, "", true, &b, NULL, 0);
 }
 
-/* ---------------------------------------------------------------- downloads */
+/* downloads */
 static void sj_q_drop(int k)
 {
     sj_song_free(&sj.q[k].s);
@@ -1491,7 +1471,7 @@ static void sj_dl_step(void)
     sj.st.seq++;
 }
 
-/* ---------------------------------------------------------------- a request */
+/* a request */
 struct sj_mem_sink { struct sj_json j; struct sj_build b; };
 static bool sj_json_sink(void *ctx, const char *data, size_t n)
 {
@@ -1527,7 +1507,7 @@ static int sj_call(const struct sj_srv *s, const char *method, const char *param
     return err;
 }
 
-/* ---------------------------------------------------------------- the jobs */
+/* the jobs */
 static void sj_signin(struct sj_job *j)
 {
     struct sj_srv t;
@@ -2089,7 +2069,7 @@ static bool sj_job_add(const struct sj_job *in)
     return true;
 }
 
-/* ---------------------------------------------------------------- the interface's calls */
+/* the interface's calls */
 unsigned sl_sub_ask(int what, const char *arg, int offset)
 {
     struct sj_job j;

@@ -1,16 +1,7 @@
-/* The glide decoder as it was before the keyboards batch (23 Oct 2026),
- * renamed sto_: the accuracy test measures it beside the new one. GPLv2+.
- *
- * The way glide keyboards do it (Kristensson and Zhai's SHARK2, in its
- * simplest useful form): every word in the vocabulary has an ideal path,
- * the line through the centres of its letters' keys. The finger's path and
- * each candidate's ideal path are both resampled to the same number of
- * evenly spaced points, and the word whose path lies closest, point by
- * point, wins. Two cheap checks first throw out almost every word: it has
- * to start near where the finger went down and end near where it lifted.
- * A word heard more often in the library breaks near ties.
- *
- * Letters are Unicode code points, so Hebrew glides as English does. */
+/* The previous glide decoder, renamed sto_: the accuracy test measures it beside the new one.
+ * GPLv2+. Kristensson and Zhai's SHARK2 in its simplest form: the finger's path and each word's
+ * key-centre path resampled to the same points, closest wins; start and end checks prune first,
+ * library counts break ties. */
 #ifndef SLOPPY_SWIPE_TYPE_OLD_H
 #define SLOPPY_SWIPE_TYPE_OLD_H
 #include <math.h>

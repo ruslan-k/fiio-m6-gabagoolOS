@@ -28,6 +28,15 @@
 #define AUDIO_HAVE_RECORDING
 #endif
 
+#ifdef HAVE_SLOPPY_UI
+#include <stdbool.h>
+/* GabagoolOS (playback.c): a stop for a new list leaves the old song's fade
+   running, and the play that follows sees it out */
+void audio_stop_for_play(void);
+bool audio_stop_trails(void);
+void audio_trail_end(void);
+#endif
+
 enum
 {
     Q_NULL = 0,                 /* reserved */

@@ -58,7 +58,7 @@ const char *hiby_pcm_get_bt_mac(void);
 bool hiby_pcm_bt_output_lost(void);
 bool button_add_input_device(int i);
 bool button_input_device_open(int i);
-extern const int BT_REMOTE_INPUT_IDX;
+extern const int BT_REMOTE_INPUT_IDX, BT_REMOTE_INPUT_LAST;
 bool bt_is_enabled_fast(void);
 bool bt_can_autoconnect(void);
 #endif
@@ -220,11 +220,15 @@ static void check_audio_peripheral_state(void)
     static int remote_tries;
     if (!hiby_pcm_get_bt_mac())
         remote_tries = 0;
-    else if (remote_tries < 20 && !button_input_device_open(BT_REMOTE_INPUT_IDX) &&
-             TIME_AFTER(current_tick, next_remote_try))
+    else if (remote_tries < 20 && TIME_AFTER(current_tick, next_remote_try))
     {
+        /* every remote slot there is: BlueZ numbers a reconnected or second
+           remote past the last one (event5, event6...), and some headphones
+           bring two (their AVRCP keys and a media-key HID) */
         remote_tries++;
-        button_add_input_device(BT_REMOTE_INPUT_IDX);
+        for (int i = BT_REMOTE_INPUT_IDX; i <= BT_REMOTE_INPUT_LAST; i++)
+            if (!button_input_device_open(i))
+                button_add_input_device(i);
         next_remote_try = current_tick + HZ/2;
     }
 #endif
@@ -270,7 +274,7 @@ static bool filter_first_remote_keypress_enabled(int button, int data)
 
 #ifdef BUTTON_WAKE_SWALLOWS
 /* Off lets a key on a dark screen act at once, for players used in a
- * pocket (SloppyOS: Settings > Keys with the screen off). */
+ * pocket (GabagoolOS: Settings > Keys with the screen off). */
 static bool wake_swallows = true;
 void button_set_wake_swallows(bool on)
 {

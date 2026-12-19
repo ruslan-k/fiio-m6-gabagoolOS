@@ -1179,6 +1179,8 @@ void settings_apply(bool read_disk)
 #endif
 #if defined(HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT) && !defined(SIMULATOR)
     set_charge_limit_voltage(global_settings.hiby_charge_limit_voltage);
+    set_charge_current(global_settings.hiby_charge_current);   /* GabagoolOS: Gentle charging, or the player's own put back */
+    set_poweron_delay();                                        /* GabagoolOS: a charger starts a player that is off */
 #endif
 #if ((CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE))
     set_shutoff_percent(global_settings.low_battery_poweroff_percent);

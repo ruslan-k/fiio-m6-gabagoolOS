@@ -111,6 +111,43 @@ static const char *current_alsa_device;
 static void pcm_pump_locked(snd_pcm_t *handle);
 #if defined(HIBY_LINUX)
 #include "hiby/pcm-alsa-hiby-hooks.h"
+
+/* GabagoolOS: what last went wrong with the output, for the player's log
+ * (pcm_alsa_trouble). This file's own notes are logf, which the player is
+ * built without, so "no sound and the time stands still until a restart"
+ * (a user's R1, GitHub #13) left nothing to read. Written under the PCM
+ * lock, read without it: a line caught half written is only a log line. */
+static char pcm_trouble_text[112];
+static volatile unsigned pcm_trouble_count;
+static void pcm_trouble(const char *what, int err)
+{
+    snprintf(pcm_trouble_text, sizeof pcm_trouble_text, "%s%s%s (%lu Hz, %s)", what,
+             err < 0 ? ": " : "", err < 0 ? snd_strerror(err) : "", (unsigned long)pcm_sampr,
+             current_alsa_device ? current_alsa_device : "no device");
+    pcm_trouble_count++;
+    hiby_debug_log("pcm: %s", pcm_trouble_text);
+}
+/* how many troubles so far, and the last one's words */
+unsigned int pcm_alsa_trouble(char *buf, size_t size)
+{
+    snprintf(buf, size, "%s", pcm_trouble_text);
+    return pcm_trouble_count;
+}
+/* the output's ALSA state as a number (snd_pcm_state_t), -1 with none
+ * open, -2 when the PCM lock is held (the poll thread is in a call: asked
+ * from the interface, this never waits for it) */
+int pcm_alsa_state(void)
+{
+    int state = -2;
+    hiby_pcm_mutex_init_once();
+    if (!pthread_mutex_trylock(&pcm_mtx))
+    {
+        state = handle ? (int)snd_pcm_state(handle) : -1;
+        pthread_mutex_unlock(&pcm_mtx);
+    }
+    return state;
+}
+static void pcm_dma_apply_settings_nolock(void);
 #endif
 
 void pcm_alsa_set_playback_device(const char *device)
@@ -439,8 +476,47 @@ static void pcm_pump_locked(snd_pcm_t *handle)
     snd_pcm_state_t state = snd_pcm_state(handle);
 
 #if defined(HIBY_LINUX)
+    if (state == SND_PCM_STATE_OPEN && pcm_is_playing() && hiby_pcm_params_ready())
+    {
+        /* Open but not set up while playback is on: the set-up for a new
+         * sample rate failed (pcm_dma_apply_settings_nolock), and nothing
+         * asks again until the rate next changes, so every song at this
+         * rate was silent, its time standing still. Asked again once a
+         * second; set up, the branch below prepares it and the writes
+         * start it. */
+        static long setup_at;
+        if (TIME_BEFORE(current_tick, setup_at + HZ))
+            return;
+        setup_at = current_tick;
+        pcm_dma_apply_settings_nolock();
+        state = snd_pcm_state(handle);
+#if !defined(AUDIOHW_MUTE_ON_STOP) && defined(AUDIOHW_MUTE_ON_SRATE_CHANGE)
+        if (state != SND_PCM_STATE_OPEN)
+            audiohw_mute(false);         /* as pcm_play_dma_start does after a set-up */
+#endif
+    }
     if (state == SND_PCM_STATE_OPEN || !hiby_pcm_params_ready())
         return;
+    if (state == SND_PCM_STATE_SUSPENDED)
+    {
+        /* The system slept under an open stream: it takes nothing until it
+         * is resumed, or prepared afresh where the driver cannot resume.
+         * One try a pass (snd_pcm_recover waits, holding the lock every
+         * Rockbox thread needs). */
+        static long resumed_at;
+        if (TIME_BEFORE(current_tick, resumed_at + HZ / 4))
+            return;
+        resumed_at = current_tick;
+        err = snd_pcm_resume(handle);
+        if (err == -EAGAIN)
+            return;                      /* still waking */
+        if (err < 0)
+            err = snd_pcm_prepare(handle);
+        pcm_trouble("the output was suspended: resumed", err);
+        if (err < 0)
+            return;
+        state = snd_pcm_state(handle);
+    }
     if (state == SND_PCM_STATE_DISCONNECTED)
     {
         hiby_pcm_note_error(handle, 0);
@@ -466,7 +542,23 @@ static void pcm_pump_locked(snd_pcm_t *handle)
     }
     else if (state == SND_PCM_STATE_SETUP)
     {
+#if defined(HIBY_LINUX)
+        /* Set up and not started while playback is on: pcm_play_dma_start
+         * gave up after its passes, and the mixer never starts a running
+         * channel again, so the player sat "playing" at a frozen time with
+         * no sound until a restart (a user's R1, 1.5). Prepared again once
+         * a second: the writes below start it at the start threshold. */
+        static long tried_at;
+        if (!pcm_is_playing() || TIME_BEFORE(current_tick, tried_at + HZ))
+            goto abort;
+        tried_at = current_tick;
+        err = snd_pcm_prepare(handle);
+        pcm_trouble("set up but not started while playing: prepared again", err);
+        if (err < 0)
+            goto abort;
+#else
         goto abort;
+#endif
     }
 
 #ifdef HAVE_RECORDING
@@ -779,8 +871,26 @@ static void pcm_dma_apply_settings_nolock(void)
 #endif
         snd_pcm_drop(handle);
 
+#if defined(HIBY_LINUX)
+        /* A set-up that fails leaves the device open and taking nothing.
+         * With the rate remembered as set, nothing asked again until the
+         * next change of rate: after one failure between a 48 kHz song
+         * and a 44.1 kHz one, every song at that rate was silent with its
+         * time standing still (GitHub #13 reads like this: a library of
+         * Opus files, 48 kHz, among others). Forgotten, so the next start
+         * and the poll thread ask again, and said in the log. */
+        int err = set_hwparams(handle);
+        if (err >= 0)
+            err = set_swparams(handle);
+        if (err < 0)
+        {
+            last_sample_rate = 0;
+            pcm_trouble("the output could not be set up", err);
+        }
+#else
         set_hwparams(handle); // FIXME: check return code?
         set_swparams(handle); // FIXME: check return code?
+#endif
 
 #if defined(HAVE_NWZ_LINUX_CODEC)
         /* Sony NWZ linux driver uses a nonstandard mecanism to set the sampling rate */
@@ -818,6 +928,9 @@ void pcm_play_dma_stop(void)
 void pcm_play_dma_start(const void *addr, size_t size)
 {
     logf("PCM DMA start (%p %d)", addr, size);
+#if defined(HIBY_LINUX)
+    unsigned troubles = pcm_trouble_count;
+#endif
     pcm_dma_apply_settings_nolock();
 
     pcm_data = addr;
@@ -922,12 +1035,41 @@ void pcm_play_dma_start(const void *addr, size_t size)
             case SND_PCM_STATE_DRAINING:
                 /* run until drained */
                 continue;
+#if defined(HIBY_LINUX)
+            case SND_PCM_STATE_SUSPENDED:
+            {
+                /* slept under an open stream: see pcm_pump_locked */
+                int err = snd_pcm_resume(handle);
+                if (err < 0 && err != -EAGAIN)
+                    err = snd_pcm_prepare(handle);
+                if (err < 0)
+                    goto not_running;
+                continue;
+            }
+#endif
             default:
                 logf("Unhandled state: %s", snd_pcm_state_name(state));
+#if defined(HIBY_LINUX)
+                goto not_running;
+#else
                 return;
+#endif
         }
     }
 #if defined(HIBY_LINUX)
+not_running:
+    /* Rockbox takes playback as started whatever happened here. Said when
+     * the device is in no state the poll thread starts by itself, unless
+     * the set-up above has just said why. */
+    {
+        snd_pcm_state_t state = snd_pcm_state(handle);
+        if (state != SND_PCM_STATE_RUNNING && state != SND_PCM_STATE_PREPARED &&
+            state != SND_PCM_STATE_XRUN && troubles == pcm_trouble_count)
+            pcm_trouble(state == SND_PCM_STATE_OPEN ? "playback started on an output not set up" :
+                        state == SND_PCM_STATE_SETUP ? "playback started on an output not prepared" :
+                        state == SND_PCM_STATE_SUSPENDED ? "playback started on a suspended output" :
+                        "playback started on an output in no state to play", 0);
+    }
     hiby_pcm_poll_kick();               /* not running yet: the poll thread goes on */
 #endif
 }

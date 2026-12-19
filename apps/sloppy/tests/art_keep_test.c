@@ -1,18 +1,6 @@
-/* Build like art_miss_test.c (the sim include flags, this file in place of
- * ui_test.c, no other sources). Run: ./art-keep-test
- *
- * Covers survive a library update. Every database update (the one after
- * USB mode too) starts a new thumbnail generation, and each album's covers
- * move into it when their art source is unchanged. On the R1 none did:
- * the source was checked with the C library's stat(), which does not know
- * the card is under PIVOT_ROOT, so no cover had a stamp and all ~1700 were
- * made again after each update (17 minutes of work and battery).
- *
- * Here the library's paths are the card's ("/music/..."), found only
- * through the file layer (sim_open), as on the R1. Checked: a library of
- * covers, an update that changes nothing remakes none; new art in one
- * song remakes that album alone; a gone album's covers are pruned; a song
- * added to an album keeps its cover. */
+/* Build like art_miss_test.c (this file in place of ui_test.c). Run: ./art-keep-test
+ * Covers survive a library update when their art is unchanged. Paths are the card's,
+ * reached only through sim_open as on the R1: the C library's stat() misses PIVOT_ROOT. */
 #include "sloppy_art.c"
 #include "test_paths.h"
 const char *volatile sl_at_where;

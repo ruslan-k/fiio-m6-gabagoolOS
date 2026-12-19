@@ -84,7 +84,7 @@ void pcmbuf_sync_position_update(void);
 /* A filter between the buffer and the mixer: it is called for every chunk
    the playback channel wants and pulls chunks from the buffer itself with
    'pull'. A stop or seek discards buffered audio, and the filter is then
-   called once with start and size NULL. SloppyOS's turntable scratches
+   called once with start and size NULL. GabagoolOS's turntable scratches
    through this. */
 typedef void (*pcmbuf_filter_fn)(const void **start, size_t *size,
                                  pcm_play_callback_type pull);
@@ -92,6 +92,8 @@ void pcmbuf_set_filter(pcmbuf_filter_fn fn);
 
 /* Misc */
 bool pcmbuf_is_lowdata(void);
+bool pcmbuf_is_starved(void);              /* GabagoolOS: run dry and stopped, refilling */
+extern volatile unsigned int pcmbuf_dry_count;
 void pcmbuf_set_low_latency(bool state);
 void pcmbuf_update_frequency(void);
 unsigned int pcmbuf_get_frequency(void);

@@ -1,15 +1,8 @@
-/* GabagoolOS: music in over Wi-Fi. Two ways in, one session at a time:
- *  - the transfer page: a browser on the same Wi-Fi opens the player's
- *    address (port 4399) and drops songs or whole folders on it;
- *  - LocalSend (localsend.org, protocol v2 over plain HTTP): the player
- *    shows up in the LocalSend app on a phone or computer, asks before it
- *    takes anything, and receives on port 53317.
- * Everything lands under Music/Received on the card, never over a file
- * that is there (a second copy gets " (2)"), songs only unless other files
- * are allowed. Plain POSIX, like sloppy_net.c: the servers run on their own
- * threads with timeouts; nothing here blocks the interface, which reads
- * the state with sl_share_status() and answers a LocalSend ask with
- * sl_share_answer(). */
+/* Music in over Wi-Fi, one session at a time: the transfer page (a browser on port 4399, songs or
+ * whole folders) or LocalSend (localsend.org, protocol v2 over plain HTTP, port 53317, asking
+ * before it takes anything). Everything lands under Music/Received, never over a file (a second
+ * copy gets " (2)"), songs only unless other files are allowed. The servers run on their own
+ * threads with timeouts; the interface reads sl_share_status() and answers with sl_share_answer(). */
 #ifndef SLOPPY_SHARE_H
 #define SLOPPY_SHARE_H
 #include <stdbool.h>

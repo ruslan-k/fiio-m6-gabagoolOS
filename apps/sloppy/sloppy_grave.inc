@@ -1,13 +1,9 @@
 /* GabagoolOS Skip Graveyard. GPLv2+. Included by sloppy.c after the history.
- *
- * hist_poll notices skips and plays (sloppy_grave_state.h has the rules)
- * and passes them here. Songs with three skips get a tombstone on a
- * moonlit page, with the pet's ghost drifting over the fence. Tap a stone
- * to bring the song back (its skips are forgiven and it plays next) or to
- * haunt it: the ghost then skips it for you whenever it comes up. */
+ * hist_poll passes skips and plays here (rules in sloppy_grave_state.h); songs with three
+ * skips get a tombstone, to bring back (forgiven, plays next) or haunt (skipped for you). */
 #include "sloppy_grave_state.h"
 
-#define GRAVE_FILE ROCKBOX_DIR "/sloppy/graves.dat"
+#define GRAVE_FILE ROCKBOX_DIR "/gabagool/graves.dat"
 #define GRAVE_SW 150                 /* the scene, in LCD pixels */
 #define GRAVE_SH 60
 #define GRAVE_SCALE 3
@@ -36,7 +32,7 @@ static void graves_load(void)
 
 static void graves_save(void)
 {
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(GRAVE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, &graves, sizeof graves) == (ssize_t)sizeof graves && fsync(fd) == 0;
@@ -44,7 +40,7 @@ static void graves_save(void)
     if (!ok || rename(GRAVE_FILE ".tmp", GRAVE_FILE) < 0) remove(GRAVE_FILE ".tmp");
 }
 
-/* ---- from hist_poll ----------------------------------------------------- */
+/* from hist_poll */
 /* A skip is when the next song is loading: write the table a few seconds
  * later (or on the way out), not with an fsync right then. */
 static void grave_changed(void) { if (!grave_dirty) { grave_dirty = true; grave_dirty_at = sl_ms(); } }
@@ -83,7 +79,7 @@ static void grave_started(uint32_t hash)
     notify_ex(NS_MUSIC, NOTE_INFO, 0, NA_NONE, "ghost", "BOO! The ghost skipped a haunted song.");
 }
 
-/* ---- the moonlit scene ---------------------------------------------------- */
+/* the moonlit scene */
 static void grave_scene(unsigned t)
 {
     uint16_t *old_tgt = pet_tgt;
@@ -173,7 +169,7 @@ static void grave_tick(lv_timer_t *timer)
     grave_invalidate_changed();
 }
 
-/* ---- the stones ---------------------------------------------------------- */
+/* the stones */
 static void grave_fill(void);
 
 static lv_obj_t *grave_button(lv_obj_t *parent, const char *label, uint32_t bg, uint32_t ink,

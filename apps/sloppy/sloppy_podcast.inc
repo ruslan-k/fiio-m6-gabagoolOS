@@ -1,18 +1,19 @@
-/* Podcasts: the shows followed as a grid of their pictures, what is being
- * listened to, each show's episodes (full titles, heard or not, on the
- * card or not), finding shows in the directory or by a feed's address,
- * OPML in and out, and the downloads. The feeds, the directory and the
- * downloads are sloppy_podjob.inc's worker; this page only asks and
- * looks. An episode plays from the card where it was left, at its show's
- * speed, a little back after a pause (Playback > Rewind after a pause),
- * and the skip keys move 30 seconds as they do in a book. Included by
- * sloppy.c after the Settings components. */
+/* Podcasts: shows followed, their episodes, the directory, feeds by address, OPML
+ * and downloads. The feeds, directory and downloads are sloppy_podjob.inc's worker;
+ * this page only asks and looks. Included by sloppy.c after the Settings components. */
 #include "sloppy_podcast.h"
 #define POD_PER_PAGE 40                   /* episode rows a page: a show of 300 pages through them */
 static void fm_acts_red(void);            /* the sheet's last row in red (sloppy_files.inc) */
 #define POD_TINT 0x8e5cf0                 /* Podcasts' own colour: its icon, a show with no picture */
 
 static struct sl_pod_status pod_st;        /* as last seen by pod_poll */
+/* how far a download is, never past 99 while it runs: a feed often says an
+ * episode is smaller than it is, and "105%" read as stuck */
+static int pod_pct(long long got, long long total)
+{
+    long long p = total > 0 ? got * 100 / total : 0;
+    return p > 99 ? 99 : (int)p;
+}
 static lv_obj_t *pod_page_obj, *pod_show_obj, *pod_dl_obj, *pod_found_obj, *pod_prev_obj, *pod_url_ta, *pod_find_ta;
 static bool pod_want_found, pod_want_prev, pod_want_follow;   /* a page waits on the worker's answer */
 /* the worker's counts when each was asked for: the answer is the next one, however
@@ -181,6 +182,15 @@ static void pod_badge(lv_obj_t *art, int n)
     lv_obj_center(l);
     sl_align(d, LV_ALIGN_TOP_RIGHT, -8, 8);
 }
+/* held in the list: unfollow, without opening the show first (it was only at the bottom of its page) */
+static void pod_unfollow_cb(lv_event_t *e);
+static struct sl_pod_show pod_sh;
+static void pod_cell_long_cb(lv_event_t *e)
+{
+    uint32_t id = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    if (!sl_pod_show(id, &pod_sh)) return;
+    pod_unfollow_cb(NULL);                    /* its page on top: the tap that ends the hold opens nothing */
+}
 static void pod_grid(lv_obj_t *body, const struct sl_pod_show *shows, int n)
 {
     lv_obj_t *g = box(body);
@@ -224,6 +234,7 @@ static void pod_grid(lv_obj_t *body, const struct sl_pod_show *shows, int n)
         sl_label_deep(l);
         lv_obj_set_pos(l, 0, cw + 8 + th + 2);
         on_click(cell, pod_cell_cb, (void *)(uintptr_t)s->id);
+        lv_obj_add_event_cb(cell, pod_cell_long_cb, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)s->id);
     }
 }
 
@@ -299,6 +310,7 @@ static void pod_url_page(void);
 static void pod_opml_page(void);
 static void pod_downloads_page(void);
 static void pod_find_cb(lv_event_t *e) { (void)e; pod_find_page(); }
+static void pod_browse_cb(lv_event_t *e);   /* the directory by chart and category */
 static void pod_url_cb(lv_event_t *e) { (void)e; pod_url_page(); }
 static void pod_opml_cb(lv_event_t *e) { (void)e; pod_opml_page(); }
 static void pod_downloads_cb(lv_event_t *e) { (void)e; pod_downloads_page(); }
@@ -333,7 +345,7 @@ static void pod_dl_words(char *b, size_t n)
     if (pod_st.dl_show && pod_st.dl_total > 0)
     {
         char p[24];
-        snprintf(p, sizeof p, "%d%%", (int)(pod_st.dl_got * 100 / pod_st.dl_total));
+        snprintf(p, sizeof p, "%d%%", pod_pct(pod_st.dl_got, pod_st.dl_total));
         pod_join(b, n, p);
     }
     else if (!pod_st.online) pod_join(b, n, sl_tr("Waiting for Wi-Fi"));
@@ -361,6 +373,7 @@ static void pod_page_fill(lv_obj_t *body)
                                "Find a show in the directory, add one by its feed's address, or bring your list from another app.", 48);
         sl_empty_action(c, LV_SYMBOL_PLUS "  Find a podcast", pod_find_cb, NULL);
         lv_obj_t *g = set_group(body, "Other ways");
+        set_link_sub(g, LV_SYMBOL_LIST, 0x9b5de5, "Browse shows", "Top shows and categories", NULL, pod_browse_cb, NULL);
         set_link_sub(g, LV_SYMBOL_EDIT, 0x2d7ff0, "Add by address", "Any podcast feed: RSS or Atom", NULL, pod_url_cb, NULL);
         set_link_sub(g, LV_SYMBOL_DOWNLOAD, 0x3aa856, "Import a list", "An OPML file from another podcast app", NULL, pod_opml_cb, NULL);
         free(shows);
@@ -385,6 +398,7 @@ static void pod_page_fill(lv_obj_t *body)
     pod_dl_row = set_link_sub(g, LV_SYMBOL_DOWNLOAD, 0x0aa9c7, "Downloads", dl[0] ? dl : sl_tr("On the card, and coming"), dl[0] ? dl : NULL,
                               pod_downloads_cb, NULL);
     set_link_sub(g, LV_SYMBOL_PLUS, POD_TINT, "Find a podcast", "The directory of every show", NULL, pod_find_cb, NULL);
+    set_link_sub(g, LV_SYMBOL_LIST, 0x9b5de5, "Browse shows", "Top shows and categories", NULL, pod_browse_cb, NULL);
     set_link_sub(g, LV_SYMBOL_EDIT, 0x2d7ff0, "Add by address", "Any podcast feed: RSS or Atom", NULL, pod_url_cb, NULL);
     set_link_sub(g, LV_SYMBOL_COPY, 0x3aa856, "Import or export a list", "OPML, for other podcast apps", NULL, pod_opml_cb, NULL);
     lv_obj_t *r = set_action(g, LV_SYMBOL_REFRESH, 0xeb743b, "Look for new episodes", NULL, pod_refresh_all_cb, NULL);
@@ -444,7 +458,7 @@ static void pod_ep_line(const struct sl_pod_ep *p, char *b, size_t n)
     pod_join(b, n, d);
     if (p->dl == SL_POD_DL_ACTIVE)
     {
-        if (pod_st.dl_total > 0 && pod_st.dl_key == p->key) snprintf(d, sizeof d, "%s %d%%", sl_tr("Downloading"), (int)(pod_st.dl_got * 100 / pod_st.dl_total));
+        if (pod_st.dl_total > 0 && pod_st.dl_key == p->key) snprintf(d, sizeof d, "%s %d%%", sl_tr("Downloading"), pod_pct(pod_st.dl_got, pod_st.dl_total));
         else snprintf(d, sizeof d, "%s", sl_tr("Downloading"));
         pod_join(b, n, d);
     }
@@ -1017,6 +1031,62 @@ static void pod_found_cb(lv_event_t *e)
     pod_want_prev = true;
     pod_preview_page(k);
 }
+/* Browsing: the directory's top shows and its categories, each
+ * answered as a search, in the player's language's store where there is one */
+static const struct { const char *name; int genre; uint32_t tint; } pod_genres[] = {
+    { "Comedy", 1303, 0xf0a020 }, { "News", 1489, 0x3a7bd5 }, { "True Crime", 1488, 0x8a2be2 },
+    { "History", 1487, 0xb07a3a }, { "Society & Culture", 1324, 0x2f9e8f }, { "Science", 1533, 0x2d7ff0 },
+    { "Technology", 1318, 0x5a6acf }, { "Business", 1321, 0x3aa856 }, { "Health & Fitness", 1512, 0xe0455f },
+    { "Education", 1304, 0x0aa9c7 }, { "Arts", 1301, 0xd93fa0 }, { "Music", 1310, 0xeb743b },
+    { "TV & Film", 1309, 0x9b5de5 }, { "Sports", 1545, 0x1fb39a }, { "Kids & Family", 1305, 0xf06292 },
+    { "Fiction", 1483, 0x6c63ff },
+};
+static const char *pod_store(void)
+{
+    static const char *const by_lang[][2] = {
+        { "he", "il" }, { "de", "de" }, { "fr", "fr" }, { "es", "es" }, { "it", "it" }, { "nl", "nl" },
+        { "pt", "pt" }, { "pl", "pl" }, { "cs", "cz" }, { "ja", "jp" }, { "ar", "ae" },
+    };
+    const char *l = sl_lang_code(global_settings.sloppy_language);
+    for (unsigned i = 0; l && i < ARRAYLEN(by_lang); i++) if (!strcmp(l, by_lang[i][0])) return by_lang[i][1];
+    return "us";
+}
+static void pod_browse_go(const char *title, const char *what)
+{
+    if (!pod_need_wifi()) return;
+    strlcpy(pod_find_q, sl_tr(title), sizeof pod_find_q);
+    pod_found_from = pod_status_now().found_seq;
+    if (!sl_pod_browse(what)) { toast_warn("Could not search now"); return; }
+    pod_want_found = true;
+    toast("Searching Apple's podcast directory\xe2\x80\xa6");
+}
+static void pod_top_cb(lv_event_t *e)
+{
+    (void)e;
+    char what[16];
+    snprintf(what, sizeof what, "top:%s", pod_store());
+    pod_browse_go("Top shows", what);
+}
+static void pod_genre_cb(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (k < 0 || k >= (int)ARRAYLEN(pod_genres)) return;
+    char what[24];
+    snprintf(what, sizeof what, "genre:%d:%s", pod_genres[k].genre, pod_store());
+    pod_browse_go(pod_genres[k].name, what);
+}
+static void pod_browse_page(void)
+{
+    lv_obj_t *p, *body = page_new("Browse shows", &p);
+    lv_obj_t *g = set_group(body, NULL);
+    set_link_sub(g, LV_SYMBOL_UP, POD_TINT, "Top shows", NULL, NULL, pod_top_cb, NULL);
+    g = set_group(body, "Categories");
+    for (int k = 0; k < (int)ARRAYLEN(pod_genres); k++)
+        set_link_sub(g, LV_SYMBOL_AUDIO, pod_genres[k].tint, pod_genres[k].name, NULL, NULL, pod_genre_cb, (void *)(intptr_t)k);
+    opt_note(body, "Searches Apple's podcast directory over Wi-Fi. No account needed.");
+    page_push(p);
+}
+static void pod_browse_cb(lv_event_t *e) { (void)e; pod_browse_page(); }
 static void pod_found_deleted(lv_event_t *e) { (void)e; pod_found_obj = NULL; free(pod_found); pod_found = NULL; pod_nfound = 0; }
 static void pod_found_page(void)
 {
@@ -1301,6 +1371,8 @@ static void pod_downloads_fill(lv_obj_t *body)
         lv_obj_set_style_bg_color(bar, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
         lv_obj_set_style_base_dir(bar, sl_ui_rtl() ? LV_BASE_DIR_RTL : LV_BASE_DIR_LTR, 0);
         lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -SL_SP_S);
+        /* a feed that gives no size (length="0"): the megabytes so far, no bar that never moves */
+        if (pod_st.dl_total <= 0) lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
         pod_dl_now_bar = bar;
         if (!pod_st.online) opt_note(body, "Waiting for Wi-Fi. Downloads carry on where they stopped.");
     }

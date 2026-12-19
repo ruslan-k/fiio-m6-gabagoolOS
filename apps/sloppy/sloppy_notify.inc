@@ -1,44 +1,12 @@
-/*
- *  Notifications: everything GabagoolOS has to tell you, in one place.
- *
- *  A notification has a title and, when the message runs to a second
- *  sentence, a line of detail ("Could not save the playlist" / "Check card
- *  space."), where it came from (Music, Wi-Fi, your pet...), whether it is a
- *  failure, and sometimes somewhere to go (the Wi-Fi page, Now Playing).
- *  notify() keeps it in the history the Notification Center lists, newest
- *  first, at most NOTE_MAX, and shows it as a banner across the top: a
- *  pane of dark glass with its source's mark, that drops in, stays a moment
- *  and lifts away. A tap opens where it leads, if it leads anywhere, or
- *  sends it away; a flick up sends it away. Either way it stays in the
- *  history, unread, until it is seen there or cleared.
- *
- *  One banner at a time. A newer message takes it over at once (most often
- *  it answers what was just touched), except over a failure that has been
- *  up less than NOTE_WARN_MIN: then the newest waits in the one place behind
- *  it, and anything newer still replaces that. So a burst of routine words
- *  never makes an error wait, nor buries it, and nothing piles up.
- *
- *  Repeats: the same words again within a few seconds count up (x2) rather
- *  than add a line. Something ongoing (the library scan, the battery, the
- *  shuffle switch) passes a key, and its one entry is brought up to date
- *  and to the top instead. Distinct events are never merged.
- *
- *  Read: an entry is unread until its row has been in sight in the open
- *  Notification Center for a second (or its banner was tapped through to
- *  where it leads). Rows scrolled out of sight stay unread.
- *
- *  toast(), toast_warn() and toast_private() are the callers' names: the
- *  source is the file they are in. toast_private's words can name something
- *  of yours (a network, a song sent to the player) and stay off the card.
- *  The history is saved a little after it changes, and at power off, in
- *  the usual way (a temporary file, synced, renamed).
- */
+/*  Notifications. One banner at a time: a newer one takes over at once, except
+ *  over a failure up less than NOTE_WARN_MIN, where the newest waits behind it.
+ *  toast_private's words never reach the card. */
 
 #define NOTE_MAX      40
 #define NOTE_TITLE    80
 #define NOTE_BODY     100
 #define NOTE_KEY      16
-#define NOTE_FILE     ROCKBOX_DIR "/sloppy/notes.txt"
+#define NOTE_FILE     ROCKBOX_DIR "/gabagool/notes.txt"
 #define NOTE_SHOW_MS  2600               /* a banner */
 #define NOTE_WARN_MS  4500               /* a failure's */
 #define NOTE_WARN_MIN 2000               /* a failure stays at least this, whatever comes */
@@ -47,7 +15,7 @@
 
 enum { NOTE_INFO, NOTE_WARN };
 enum { NS_SYSTEM, NS_MUSIC, NS_LIBRARY, NS_PET, NS_RADIO, NS_WIFI, NS_BT, NS_GAMES, NS_SETTINGS, NS_COUNT };
-enum { NA_NONE, NA_NOW_PLAYING, NA_MUSIC, NA_PLAYLISTS, NA_PET, NA_RADIO, NA_WIFI, NA_BT, NA_UPDATE, NA_TROUBLE };
+enum { NA_NONE, NA_NOW_PLAYING, NA_MUSIC, NA_PLAYLISTS, NA_PET, NA_RADIO, NA_WIFI, NA_BT, NA_UPDATE, NA_TROUBLE, NA_LOWBAT };
 #define NOTE_PRIVATE 1
 
 struct note
@@ -159,20 +127,22 @@ static void note_clean(char *out, size_t n, const char *in)
 }
 /* "Could not save the playlist. Check card space." -> the first sentence
  * is the title (without its stop), the rest the detail. A single sentence
- * is all title. */
+ * is all title. Japanese and Chinese end a sentence with 。 and no space. */
 static void note_split(const char *msg, char *title, char *body)
 {
-    const char *stop = strstr(msg, ". ");
-    if (!stop || !stop[2]) { note_clean(title, NOTE_TITLE, msg); body[0] = '\0'; return; }
+    const char *stop = strstr(msg, ". "), *cjk = strstr(msg, "\xe3\x80\x82");
+    size_t skip = 2;
+    if (cjk && cjk[3] && (!stop || cjk < stop)) { stop = cjk; skip = 3; }
+    if (!stop || !stop[skip]) { note_clean(title, NOTE_TITLE, msg); body[0] = '\0'; return; }
     char first[NOTE_TITLE];
     size_t len = (size_t)(stop - msg) < sizeof first - 1 ? (size_t)(stop - msg) : sizeof first - 1;
     memcpy(first, msg, len);
     first[len] = '\0';
     note_clean(title, NOTE_TITLE, first);
-    note_clean(body, NOTE_BODY, stop + 2);
+    note_clean(body, NOTE_BODY, stop + skip);
 }
 
-/* ---------------------------------------------------------- the card */
+/* the card */
 /* NOT2, a line each, oldest first: kind src action read count at key TAB
  * title TAB body. NOT1 files (kind count at text) are read too. */
 static void notes_save(void)
@@ -189,7 +159,7 @@ static void notes_save(void)
                         (unsigned long)e->at, e->key[0] ? e->key : "-", e->title, e->body);
         if (len >= (int)sizeof b) return;
     }
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(NOTE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, len) == len && fsync(fd) == 0;
@@ -245,7 +215,7 @@ static void notes_load(void)
         if (strcmp(key, "-")) strlcpy(e->key, key, sizeof e->key);
         e->kind = kind == NOTE_WARN ? NOTE_WARN : NOTE_INFO;
         e->src = src < NS_COUNT ? (uint8_t)src : NS_SYSTEM;
-        e->action = action <= NA_UPDATE ? (uint8_t)action : NA_NONE;   /* NA_TROUBLE's note is private: this start's only */
+        e->action = action <= NA_UPDATE ? (uint8_t)action : NA_NONE;   /* NA_TROUBLE's and NA_LOWBAT's: this start's only */
         e->read = v2 ? read != 0 : true;   /* from before there was a read state: seen */
         e->count = (uint16_t)(count ? count : 1);
         e->at = (uint32_t)at;
@@ -293,7 +263,7 @@ static void note_clear(uint32_t id)
     qp_notes_refresh();
 }
 
-/* ------------------------------------------------------------ banner */
+/* banner */
 static void nbanner_set_y(void *o, int32_t v) { lv_obj_set_style_translate_y(o, v, 0); }
 static void nbanner_set_opa(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
 static void nbanner_move(int y0, int y1, int o0, int o1, int ms, lv_anim_completed_cb_t done)
@@ -467,6 +437,16 @@ static void nbanner_show(uint32_t id)
     lv_obj_set_style_border_opa(nb.obj, sl_zune() ? LV_OPA_COVER : 30, 0);
     lv_obj_set_style_border_side(nb.obj, sl_zune() ? LV_BORDER_SIDE_LEFT : LV_BORDER_SIDE_FULL, 0);
     lv_obj_set_style_border_width(nb.obj, sl_zune() ? 4 : 1, 0);
+    sl_elevate(nb.obj, SL_E3, 0);
+    if (!sl_comic()) lv_obj_set_style_outline_width(nb.obj, 0, 0);
+    else                      /* the comic ones: a card of theirs, ink line and hard shadow */
+    {
+        lv_obj_set_style_bg_color(nb.obj, lv_color_hex(C_CARD), 0);
+        lv_obj_set_style_border_side(nb.obj, LV_BORDER_SIDE_FULL, 0);
+    }
+    lv_obj_set_style_bg_color(nb.obj, lv_color_hex(sl_comic() ? C_CARD_P : 0x262a33), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(nb.title, lv_color_hex(sl_comic() ? C_TEXT : 0xf5f7fc), 0);
+    lv_obj_set_style_text_color(nb.body, lv_color_hex(sl_comic() ? C_SUB : 0xb4bac6), 0);
     bool fresh = lv_obj_has_flag(nb.obj, LV_OBJ_FLAG_HIDDEN) || !nb.id;
     if (nb.id != id) nb.shown_at = lv_tick_get();
     nb.id = id;
@@ -536,17 +516,8 @@ static void nbanner_resume(void)
     nbanner_offer(e);
 }
 
-/* ------------------------------------------------------------ toasts
- * With the Notification Center's history off (the default), a message is a
- * toast: a little pill that drops in at the top with a bounce, its source's
- * badge hopping as three sparks fly off it, wrapped in a soft glow of the
- * source's colour. A failure is amber and gives a shake. Nothing is kept.
- * The same rules as the banner: a newer toast takes the pill over at once
- * (the same words again count up, an ongoing event's key updates it in
- * place), except over a failure that has not had NOTE_WARN_MIN; then the
- * newest waits in the one place behind it. A tap goes where it leads, or
- * sends it away; a flick up sends it away. Only translation and opacity
- * move, so the R1 never draws a scaled layer for it. */
+/* toasts: with the history off, a message is a pill with the banner's rules.
+ * Only translation and opacity move, so the R1 never draws a scaled layer. */
 #define POP_SHOW_MS  2400
 #define POP_WARN_MS  4200
 #define POP_TEXT_MAX (W - 40 - 10 - 36 - 12 - 20)
@@ -693,8 +664,8 @@ static void pop_style(const struct pop_msg *m)
     uint32_t c = pop_color(m);
     bool zn = sl_zune();
     lv_obj_set_style_radius(pop.obj, zn ? 0 : LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(pop.obj, lv_color_hex(zn ? 0x000000 : 0x1b1d26), 0);
-    lv_obj_set_style_bg_grad_color(pop.obj, lv_color_hex(zn ? 0x000000 : 0x262935), 0);
+    lv_obj_set_style_bg_color(pop.obj, lv_color_hex(zn ? 0x000000 : sl_navy() ? 0x1b1d26 : 0x181818), 0);
+    lv_obj_set_style_bg_grad_color(pop.obj, lv_color_hex(zn ? 0x000000 : sl_navy() ? 0x262935 : 0x282828), 0);
     lv_obj_set_style_bg_grad_dir(pop.obj, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_border_side(pop.obj, zn ? (sl_ui_rtl() ? LV_BORDER_SIDE_RIGHT : LV_BORDER_SIDE_LEFT) : LV_BORDER_SIDE_FULL, 0);   /* the reading edge */
     lv_obj_set_style_border_width(pop.obj, zn ? 4 : 1, 0);
@@ -857,7 +828,7 @@ static void pop_resume(void)
     pop_offer(&m);
 }
 
-/* ------------------------------------------------------------ notify */
+/* notify */
 static void notify_ex(int src, int kind, unsigned flags, int action, const char *key, const char *msg)
 {
     if (!msg || !*msg) return;

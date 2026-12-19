@@ -312,7 +312,7 @@ void pcm_alsa_close_device(const char *device)
         close_hwdev();
 }
 
-/* Sleep when dark (test builds): the device closed while the system
+/* Sleep when dark: the device closed while the system
  * sleeps, so the DAC and its headphone amplifier may power down, and
  * opened again on waking. Only the player's own output, and only with
  * nothing queued. True when it closed (sleeping) or opened (waking). */

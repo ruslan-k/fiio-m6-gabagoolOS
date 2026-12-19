@@ -1,18 +1,8 @@
 /*
- *  Now Playing: swipe the cover for the next or the previous song, as on
- *  Spotify. The cover follows the finger with the neighbour's beside it,
- *  the next song on the right and the previous on the left; let go past a
- *  third of the way, or flick, and that song plays at once while its cover
- *  slides the rest of the way in. Short of that it springs back. The next
- *  and previous buttons play the same slide.
- *
- *  The neighbour is the song Rockbox will play (get_next_index): the
- *  playlist's own order, which shuffle has already mixed; a manual skip
- *  under repeat one goes on as repeat all; with repeat off the list has
- *  ends, and there the cover only gives a little. Its picture is the
- *  album's thumbnail, the one Now Playing shows until the full-size cover
- *  arrives; one buffer holds it (the next song's, made ready once a song
- *  has settled), handed to the cover when it lands rather than copied.
+ *  Now Playing: swipe the cover for the next or the previous song. The neighbour is
+ *  the song Rockbox will play (get_next_index); a manual skip under repeat one goes
+ *  on as repeat all. Its picture is the album's thumbnail in one buffer, handed to
+ *  the cover when it lands rather than copied.
  */
 
 #define NPS_LOCK 12                      /* px the finger moves before it is a swipe or a pull */

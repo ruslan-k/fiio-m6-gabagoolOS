@@ -1,9 +1,6 @@
-/* Album shuffle's control file (apps/playlist.c: playlist_reorder and
- * playlist_reorder_step), the real code on a real file: a 10,000-song list
- * in a folder of the Mac's, laid out in a new order. No one call may read
- * or write more than a part of the list: the UI thread draws between the
- * parts and playback can read the list. Times are the Mac's; the file
- * calls are what the R1's card would see. Run by run-playlist-reorder-test.sh. */
+/* Album shuffle's control file (playlist_reorder, playlist_reorder_step in apps/playlist.c)
+ * on a real 10,000-song file. No one call may touch more than a part of the list: the UI
+ * draws between parts and playback can read it. Run by run-playlist-reorder-test.sh. */
 #include <assert.h>
 #include <dirent.h>
 #include <stdarg.h>

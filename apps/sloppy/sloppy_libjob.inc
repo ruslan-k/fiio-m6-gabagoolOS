@@ -1,8 +1,6 @@
-/* Lyrics and covers for the whole library, the interface's side: the page
- * in Settings > Library, and the feeding. sloppy_libjob.c fetches on its
- * own thread; this hands it songs (or albums) a few at a time with the UI
- * tick, so the library is never copied whole, and never waits on it.
- * Included from sloppy.c after Scrobbling. */
+/* Lyrics and covers for the whole library, the interface's side. sloppy_libjob.c
+ * fetches on its own thread; this feeds it a few songs or albums each UI tick, so
+ * the library is never copied whole. Included from sloppy.c after Scrobbling. */
 #include "sloppy_libjob.h"
 
 static int lb_kind = -1;                 /* the job being fed; -1 none */
@@ -21,7 +19,7 @@ static void lb_start(int kind)
 {
     if (lb_kind >= 0 || sl_libjob_busy()) { toast(lb_kind == kind ? "Already running" : "One at a time: the other job is running"); return; }
     if (sl_net_wireless_unsupported()) { toast_warn("Wi-Fi isn't supported on this R1 yet"); return; }
-    if (lib_state != SL_LIB_READY) { toast("Your library is still loading"); return; }
+    if (lib_state != SL_LIB_READY) { lib_state_toast(); return; }
     int total = kind == SL_LIBJOB_LYRICS ? sl_lib.n_tracks : sl_lib.n_albums;
     if (!total) { toast("No music in the library yet"); return; }
     int pos = lb_pos_load(kind);
@@ -123,7 +121,7 @@ static void lb_poll(void)
     if (moved) lb_refresh();
 }
 
-/* ------------------------------------------------------------ the page */
+/* the page */
 static void lb_page_deleted(lv_event_t *e)
 {
     if (lv_event_get_current_target(e) != lb_page_obj) return;

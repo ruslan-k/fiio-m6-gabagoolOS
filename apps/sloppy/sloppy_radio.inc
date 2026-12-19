@@ -1,12 +1,11 @@
-/* Sloppy FM: a radio idle game on a hi-fi receiver. Tap the tuning knob
- * for listeners (quick taps build Signal Lock), build a network, answer
- * the Request Line, then Syndicate for Signal Rights. The economy lives
- * in sloppy_radio_state.h. GPLv2+. */
+/* Sloppy FM: a radio idle game on a hi-fi receiver: tap the knob for listeners (quick taps build
+ * Signal Lock), build a network, answer the Request Line, Syndicate for Signal Rights. The economy
+ * lives in sloppy_radio_state.h. GPLv2+. */
 #include "sloppy_radio_state.h"
 #include "sloppy_radio_news.h"
-#define RADIO_FILE ROCKBOX_DIR "/sloppy/fm.dat"
-#define RADIO_BAK  ROCKBOX_DIR "/sloppy/fm.bak"
-#define RADIO_TEMP ROCKBOX_DIR "/sloppy/fm.tmp"
+#define RADIO_FILE ROCKBOX_DIR "/gabagool/fm.dat"
+#define RADIO_BAK  ROCKBOX_DIR "/gabagool/fm.bak"
+#define RADIO_TEMP ROCKBOX_DIR "/gabagool/fm.tmp"
 #define RADIO_ROWS 40
 #define RADIO_FLOATS 6
 #define RADIO_SEGS 10
@@ -97,7 +96,7 @@ static uint32_t radio_clock(void)
 /* Temp file, fsync, keep the last good save as .bak, then swap in */
 static bool radio_save(void)
 {
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     sl_fm_seal(&radio_state);
     int fd = open(RADIO_TEMP, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return false;
@@ -160,7 +159,7 @@ static void radio_changed(bool now)
 }
 
 
-/* -------------------------------------------------------- primitives */
+/* primitives */
 static lv_obj_t *rx_box(lv_obj_t *parent, int w, int h, int radius, uint32_t bg)
 {
     lv_obj_t *o = box(parent);
@@ -360,7 +359,7 @@ static void radio_next_news(void)
     radio_ticker_len = (uint32_t)(w + RX_W) * 1000 / 55 + 1500;
 }
 
-/* ---------------------------------------------------------- actions */
+/* actions */
 static void radio_rebuild(void);
 static void radio_rebuild_async(void *unused) { (void)unused; if (radio_page_obj) radio_rebuild(); }
 static void radio_refresh(void);
@@ -649,7 +648,7 @@ static void radio_tile(lv_obj_t *t, int w, bool wide)
     sl_fm_fmt(now, a, sizeof a);
     char *space = strchr(a, ' ');
     if (space) { *space = 0; snprintf(unit, sizeof unit, sl_tr("%s listeners"), space + 1); }
-    else snprintf(unit, sizeof unit, "%s", sl_tr("listeners"));
+    else snprintf(unit, sizeof unit, "%s", sl_tr_count(now < 1e9 ? (int)now : 1000000000, "listener", "listeners"));
     lv_obj_t *n = mt_label(t, a, wide ? &ss_regular_60 : &ss_regular_34, LV_OPA_COVER);
     lv_obj_set_pos(n, 12, wide ? 6 : 12);
     lv_obj_t *u = mt_label(t, unit, &ss_semibold_21, LV_OPA_COVER);
@@ -688,7 +687,7 @@ static void radio_amount_cb(lv_event_t *e)
     radio_refresh();
 }
 
-/* ----------------------------------------------------------- screen */
+/* screen */
 static void radio_vu_set(int m, int lit)
 {
     if (lit < 0) lit = 0;

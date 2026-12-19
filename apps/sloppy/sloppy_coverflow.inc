@@ -1,24 +1,6 @@
-/*
- *  Cover Flow, as on the iPod classic: the player turns on its side and
- *  the albums stand in a row. The one in the middle faces you; the rest
- *  lean away on either side, each with a reflection on a black floor.
- *
- *  Drag or flick to move through them (it snaps to an album), tap the
- *  middle one and it flips over to show its songs, tap a song to play the
- *  album from there. Swipe the song list away and the cover flips back and
- *  the row keeps moving the way you swiped. Tap Done to go back upright.
- *
- *  The covers are drawn by a small perspective-correct renderer into one
- *  full-screen RGB565 buffer (the control centre's glass buffer, which is
- *  never in use at the same time). The display is rotated with LVGL's own
- *  rotation; flush_cb turns each strip back for the portrait panel.
- *
- *  Vertical (Customization > Cover Flow): the player stays upright and the
- *  albums run top to bottom. The renderer draws the same scene with its
- *  rows and columns swapped, both in the frame (cf_draw_cover's strides)
- *  and in each cover (left row-major, see cf_orient), so the art stays
- *  upright and the reflection falls to the right, a mirror beside the row.
- */
+/* Cover Flow, as on the iPod classic: a perspective-correct renderer into the control centre's
+ * glass buffer (never in use at the same time); LVGL rotates the display, flush_cb turns each
+ * strip back. Vertical mode swaps rows and columns in the frame and each cover (cf_orient). */
 
 #define CF_W      H                 /* landscape */
 #define CF_H      372               /* covers and reflections end above the labels */
@@ -103,7 +85,7 @@ static int cf_centre(void)
     return c;
 }
 
-/* ------------------------------------------------------------ artwork */
+/* artwork */
 static void cf_placeholder(struct cf_art *s, int album)
 {
     /* the same gradient and title the album grid uses when there is no art */
@@ -199,10 +181,9 @@ static bool cf_load_thumb(struct cf_art *s, const char *src)
 
 /* load: read the thumbnail now instead of leaving it to cf_tick. Only used
  * while opening, so the first frames show real covers. */
-/* How many covers may be held at once: all 40 with memory to spare, fewer
- * when the player is short (15 are on screen). Each is 94 KB; on a full
- * R1 the 3.8 MB of them crowded out the music being read, and playback
- * stopped (the device log, 2026-10-13). Set when Cover Flow opens. */
+/* How many covers may be held at once (94 KB each): all 40 with memory to spare,
+ * fewer when short, as a full 3.8 MB can crowd out the music and stop playback.
+ * Set when Cover Flow opens. */
 static int cf_cap = CF_SLOTS;
 static struct cf_art *cf_art_get(int album, bool load)
 {
@@ -229,9 +210,8 @@ static struct cf_art *cf_art_get(int album, bool load)
         s->album = album;
         s->tried = s->real = false;
     }
-    /* One card lookup per cover (each about 4 ms on the R1), found or
-     * not. A missing one used to be looked up again on every frame that
-     * drew it; sl_art_made clears tried when new covers are made. */
+    /* One card lookup per cover (about 4 ms each on the R1), found or not;
+     * sl_art_made clears tried when new covers are made. */
     if (load && !s->real && !s->tried)
     {
         s->tried = true;
@@ -286,11 +266,9 @@ static void cf_prefetch(int budget)
         }
 }
 
-/* ------------------------------------------------------------ drawing */
-/* RGB565 arithmetic on all three channels at once: two multiplies to
- * shade (6-bit light) and one to blend (5-bit alpha), instead of three
- * each. The renderer does this for every pixel of every cover, about a
- * quarter of a million times a frame on a 1 GHz in-order core. */
+/* drawing */
+/* RGB565 arithmetic on all three channels at once: two multiplies to shade (6-bit
+ * light), one to blend (5-bit alpha). Runs ~250k times a frame on a 1 GHz in-order core. */
 static inline uint16_t cf_shade(uint16_t c, int k)   /* k of 256 */
 {
     uint32_t k6 = (uint32_t)(k + 2) >> 2;               /* of 64 */
@@ -570,7 +548,7 @@ static void cf_tick(lv_timer_t *t)
     lv_obj_invalidate(cf.canvas);
 }
 
-/* ------------------------------------------------------------- motion */
+/* motion */
 static void cf_set_pos(void *o, int32_t v) { (void)o; cf.pos = v; cf.dirty = true; }
 static void cf_set_flip(void *o, int32_t v) { (void)o; cf.flip = v; cf.dirty = true; }
 static void cf_go(int32_t to, int ms)
@@ -588,7 +566,7 @@ static void cf_go(int32_t to, int ms)
     lv_anim_start(&a);
 }
 
-/* ------------------------------------------------------ the song list */
+/* the song list */
 static void cf_song_cb(lv_event_t *e)
 {
     /* the panel stays tappable while it shrinks away after cf_close_album */
@@ -607,10 +585,8 @@ static void cf_song_cb(lv_event_t *e)
         }
     }
 }
-/* Squashed to (nearly) nothing, the panel is hidden instead: LVGL 9.2
- * gives a transformed object of zero width a draw layer that is never
- * finished, so one flip left some twenty of them behind, holding the
- * panel's labels until they were freed (a use after free, and memory). */
+/* Squashed to (nearly) nothing, the panel is hidden instead: LVGL 9.2 gives a zero-width
+ * transformed object a draw layer that is never finished (a use after free, and a leak). */
 #define CF_PANEL_MIN_SCALE 8                 /* of 256: 12 px of a 400 px panel */
 static void cf_panel_scale(void *o, int32_t v)
 {
@@ -799,7 +775,7 @@ static void cf_open_album(void)
     lv_anim_start(&a);
 }
 
-/* -------------------------------------------------------------- touch */
+/* touch */
 static void cf_canvas_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -877,14 +853,12 @@ static void cf_scrub_cb(lv_event_t *e)
 }
 static void cf_done_cb(lv_event_t *e) { (void)e; cf_close(); }
 
-/* -------------------------------------------------------- open, close */
+/* open, close */
 static int cf_start = -1;                 /* albums_by_title index to open on, once */
-/* Cover Flow's least: its frame and the fewest covers (on screen and one
- * either side). Short of the music's floor it opens with those alone, as
- * long as they leave the R1 above where it swaps; only under that is the
- * user asked, never turned away with a toast (a test R1 over Bluetooth,
- * 4 Nov: "Not enough memory for Cover Flow" at 7-9 MB free). */
-#define CF_MIN_COVERS 18
+/* Cover Flow's least: its frame and the fewest covers. Short of the music's floor it
+ * opens with those alone if the R1 stays above where it swaps; only below that is the
+ * user asked, never turned away with a toast. */
+#define CF_MIN_COVERS (2 * CF_REACH + 1)   /* all it keeps ready: fewer, and the reach pushed out covers it still wanted */
 #define CF_NEED_KB (W * H * 2 / 1024 + CF_MIN_COVERS * (CF_ART * CF_ART * 2 / 1024))
 static bool cf_forced;                    /* asked and answered: open with what there is */
 static long cf_stop_kb;
@@ -964,7 +938,9 @@ static void cf_open(void)
     long kb = sl_mem_available_kb();
     cf_cap = kb < 0 ? CF_SLOTS : (int)((kb - sl_mem_floor_kb() - 2048) / (CF_ART * CF_ART * 2 / 1024));
     if (cf_cap > CF_SLOTS) cf_cap = CF_SLOTS;
-    if (cf_cap < 18) cf_cap = 18;        /* what is on screen and a little either side */
+    /* never fewer than it keeps ready (the middle and CF_REACH either side): fewer, and
+     * the reach pushes out covers it still wants, round and round. 3 more covers, 288 KiB. */
+    if (cf_cap < CF_MIN_COVERS) cf_cap = CF_MIN_COVERS;
     sl_log("cover flow: %ld KiB free, up to %d covers held", kb, cf_cap);
     cfm_begin();
     cfm.avail_open = sl_mem_available_kb();
@@ -994,7 +970,8 @@ static void cf_open(void)
     cf_start = -1;
 
     statusbar_show(false);
-    if (!cf.vert) sl_set_rotation(LV_DISPLAY_ROTATION_90);
+    /* on its side: turned to the right (its top to the right), or the other way */
+    if (!cf.vert) sl_set_rotation(global_settings.sloppy_cf_vertical == 2 ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90);
     cf.scr = lv_obj_create(NULL);
     lv_obj_remove_style_all(cf.scr);
     lv_obj_set_style_bg_color(cf.scr, lv_color_black(), 0);
@@ -1119,10 +1096,9 @@ static int cf_covers_held(void)
     for (int i = 0; i < CF_SLOTS; i++) n += cf.art[i].px != NULL;
     return n;
 }   /* Spectrum and the visualizer too: their own screens */
-/* The screen GabagoolOS builds on. Cover Flow has one of its own, deleted
- * when it closes: the home built again under it (a pull to refresh that
- * finished as the player turned), Now Playing, the mini player, Up Next
- * were freed with it and left dangling. They go on the home screen. */
+/* The screen GabagoolOS builds on. Cover Flow's own screen is deleted when it closes,
+ * so whatever is built meanwhile (home, Now Playing, mini player, Up Next) goes on the
+ * home screen, or it would be freed with it. */
 static lv_obj_t *ui_screen(void)
 {
     return cf.active ? cf.home : spa.active ? spa.home : vz.active ? vz.home : lv_screen_active();

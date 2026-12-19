@@ -253,6 +253,21 @@ bool search_albumart_files(const struct mp3entry *id3, const char *size_string,
         }
 #endif
 
+#ifdef USE_JPEG_COVER
+        /* GabagoolOS: the other names stores and taggers use, the ones Get
+         * covers counts as a cover already (sloppy_libjob.c), so an album
+         * with only a front.jpg is never left without one */
+        if (!found && !*size_string)
+        {
+            static const char *const more[] = { "front", "albumart", "album", "folder" };
+            for (unsigned i = 0; !found && i < sizeof more / sizeof more[0]; i++)
+            {
+                pathlen = snprintf(path, sizeof(path), "%s%s." EXT, dir, more[i]);
+                found = try_exts(path, pathlen);
+            }
+        }
+#endif
+
         artist = id3->albumartist != NULL ? id3->albumartist : id3->artist;
 
         if (rb_album_art_dir_exists && !found && artist && id3->album)
@@ -305,6 +320,12 @@ bool search_albumart_files(const struct mp3entry *id3, const char *size_string,
                     found = try_exts(path, pathlen);
                 }
 #endif
+                /* GabagoolOS: a folder.jpg above CD1 and CD2 */
+                if (!found && !*size_string)
+                {
+                    pathlen = snprintf(path, sizeof(path), "%sfolder." EXT, dir);
+                    found = try_exts(path, pathlen);
+                }
             }
         }
         if (found)

@@ -1,8 +1,6 @@
-/* SLOPPY_SHOWCASE=<covers dir> [SLOPPY_SHOWCASE_OUT=<dir>]: the shots on the
- * GitHub front page, with real songs, artists and sleeves in place of the
- * audit library's made-up ones. The covers are not in the repo: <dir> holds
- * 00.jpg.. (the albums below, in order: NN, two digits), pod.jpg (the podcast's) and
- * sub.jpg (the music server's album). Writes <out>/<name>.ppm and stops. */
+/* SLOPPY_SHOWCASE=<covers dir> [SLOPPY_SHOWCASE_OUT=<dir>]: the front page shots with real songs
+ * and sleeves. The covers are not in the repo: <dir> holds 00.jpg.. (the albums below, in order),
+ * pod.jpg (the podcast's) and sub.jpg (the music server's album). Writes <out>/<name>.ppm. */
 static const struct sc_album { const char *title, *artist, *genre; int year, n; const char *songs[8]; int secs[8], nums[8]; } sc_albums[] = {
     { "England Made Me", "Black Box Recorder", "Pop", 1998, 8,
       { "Girl Singing in the Wreckage", "England Made Me", "New Baby Boom", "It's Only the End of the World", "Ideal Home",
@@ -278,11 +276,9 @@ static int sc_pick(int not_album, int *next)
 }
 static void showcase_shots(const char *covers, const char *out)
 {
-    /* every song on one screen only, and each playing one from an album of
-     * its own (NULL: picked); the five taste cards one song each; the Songs
-     * list at the top, then four pages from row sc_row0, eight rows (82 apart)
-     * further each time: six whole rows a page, and the rows cut at a page's
-     * foot and head shown on that page alone */
+    /* every song on one screen only, each playing one from an album of its own (NULL: picked);
+     * the Songs list at the top, then four pages from row sc_row0, eight rows (82 apart) further
+     * each time, so rows cut at a page's foot and head show on that page alone */
     static const struct { const char *file, *screen; int look; const char *play, *card; int page; } shots[] = {
         { "all-rail-dark", "songs", 0 },
         { "all-rail-p1", "songs", 0, NULL, NULL, 1 }, { "all-rail-p2", "songs", 0, NULL, NULL, 2 },

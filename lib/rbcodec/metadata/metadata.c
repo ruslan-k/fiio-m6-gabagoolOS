@@ -425,6 +425,9 @@ unsigned int probe_file_format(const char *filename)
  * METADATA_EXCLUDE_ID3_PATH  won't copy filename path to the id3 path buffer 
  * METADATA_CLOSE_FD_ON_EXIT closes the open filedescriptor on exit
  */
+/* the file a tag reader is on, for the watchdog when it holds the player (apps/sloppy/sloppy.c) */
+const char *volatile sl_meta_on;
+
 bool get_metadata_ex(struct mp3entry* id3, int fd, const char* trackname, int flags)
 {
     bool success = true;
@@ -461,6 +464,7 @@ bool get_metadata_ex(struct mp3entry* id3, int fd, const char* trackname, int fl
     entry = &audio_formats[id3->codectype];
 
     /* Load codec specific track tag information and confirm the codec type. */
+    sl_meta_on = trackname;
     if (!entry->parse_func)
     {
         DEBUGF("nothing to parse for %s (format %s)\n", trackname, entry->label);
@@ -474,6 +478,7 @@ bool get_metadata_ex(struct mp3entry* id3, int fd, const char* trackname, int fl
         success = false;
         wipe_mp3entry(id3); /* ensure the mp3entry is clear */
     }
+    sl_meta_on = NULL;
 
     if ((flags & METADATA_CLOSE_FD_ON_EXIT))
         close(fd);

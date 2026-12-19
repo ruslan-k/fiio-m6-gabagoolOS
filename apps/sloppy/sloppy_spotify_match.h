@@ -1,16 +1,8 @@
 /* Matching a Spotify playlist's songs to songs on the card. No LVGL or
  * Rockbox: tests/spotify_test.c runs it on the desk. GPLv2+.
- *
- * Only metadata is compared (the card's library has no ISRCs): the title,
- * the artist and, to choose between copies, the album and the length. It
- * leans towards "not on this player" rather than the wrong song:
- *  - remaster, deluxe, "feat." and similar notes are ignored, but a version
- *    (live, acoustic, remix, demo, instrumental, edit...) has to be on both
- *    titles, so a live take never stands in for the studio one;
- *  - the artist must match one of Spotify's artists (a leading "The" and
- *    punctuation aside); a compilation's "Various Artists" can't, so there
- *    the album title has to match instead;
- *  - lengths more than 7 s apart are different recordings. */
+ * Metadata only (no ISRCs on the card), leaning to "not on this player" over a wrong song: version
+ * notes (live, remix...) must be on both titles, the artist must match one of Spotify's (or the
+ * album, for "Various Artists"), and lengths over 7 s apart are different recordings. */
 #ifndef SLOPPY_SPOTIFY_MATCH_H
 #define SLOPPY_SPOTIFY_MATCH_H
 #include <stdbool.h>

@@ -356,7 +356,15 @@ void lcd_init_device(void)
         panicf("Cannot map framebuffer");
     }
 
+#ifdef HIBY_R1
+    /* Keep what is on the screen, the power-on poster, until the first
+     * frame replaces it: the boot menu and then GabagoolOS each cleared it
+     * here, so the poster went black for a moment before the same poster
+     * came back (2.1: the poster once, held until home). Whatever is
+     * drawn first covers the whole screen. */
+#else
     memset(framebuffer, 0, finfo.smem_len);
+#endif
 
 #ifdef HAVE_LCD_PRESENT_STATS
     memset(&stats, 0, sizeof(stats));

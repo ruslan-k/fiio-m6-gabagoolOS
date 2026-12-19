@@ -41,6 +41,7 @@
  * Returns the handle id of the buffered albumart for the given slot id
  **/
 int playback_current_aa_hid(int slot);
+bool playback_cover_owed(void);   /* GabagoolOS: a cover put off until its song sounds is still to be made */
 
 /*
  * Hands out an albumart slot for buffering albumart using the size

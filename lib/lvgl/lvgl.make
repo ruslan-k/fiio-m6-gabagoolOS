@@ -1,4 +1,4 @@
-# LVGL graphics library for the SloppyOS interface (MIT licence, see LICENCE.txt)
+# LVGL graphics library for the GabagoolOS interface (MIT licence, see LICENCE.txt)
 LVGLLIB_DIR := $(ROOTDIR)/lib/lvgl
 LVGLLIB_SRC := $(shell find $(LVGLLIB_DIR)/src -name '*.c' -not -path '*/drivers/*' -not -path '*/libs/thorvg/*' | sort)
 LVGLLIB_OBJ := $(call c2obj, $(LVGLLIB_SRC))

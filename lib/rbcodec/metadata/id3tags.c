@@ -245,7 +245,7 @@ static int parsetracknum( struct mp3entry* entry, char* tag, int bufferpos )
 {
     if (strlen(tag)) {
         char *p = NULL;
-        int tracknum = strtol(tag, &p, 0);
+        int tracknum = strtol(tag, &p, 10);
         if (!(tracknum == 0 && (errno || *p)))
             entry->tracknum = tracknum;
     }
@@ -320,21 +320,21 @@ static int parsealbumart( struct mp3entry* entry, char* tag, int bufferpos )
 
     char *start = tag;
     /* skip text encoding */
+    int enc = *tag;
     tag += 1;
 
-    if (memcmp(tag, "image/", 6) == 0)
+    if (strncasecmp(tag, "image/", 6) == 0)   /* GabagoolOS: "image/JPEG" too */
     {
         /* ID3 v2.3+ */
         tag += 6;
         static const char *img_options[] = {"jpeg", "jpg", "png", "bmp", NULL};
         const enum                         {JPEG,   JPG,    PNG,  BMP}
-            tg_op = string_option(tag, img_options, false);
-        tag += 4;
+            tg_op = string_option(tag, img_options, true);
+        tag = strchr(tag, '\0') + 1;          /* past the whole type, whatever its length */
 
         if (tg_op == JPEG)
         {
             entry->albumart.type = AA_TYPE_JPG;
-            ++tag;
         }
         else if (tg_op == JPG)
         {
@@ -365,8 +365,17 @@ static int parsealbumart( struct mp3entry* entry, char* tag, int bufferpos )
     {
         /* skip picture type */
         tag += 1;
-        /* skip description */
-        tag = strchr(tag, '\0') + 1;
+        /* skip description: GabagoolOS, in UTF-16 (encodings 1 and 2) it
+         * ends at an aligned 00 00, not the first 00 */
+        if (enc == 1 || enc == 2)
+        {
+            char *end = tag;
+            while (end - start + 1 < entry->albumart.size && end - start + 1 < ID3V2_MAX_ITEM_SIZE && (end[0] || end[1]))
+                end += 2;
+            tag = end + 2;
+        }
+        else
+            tag = strchr(tag, '\0') + 1;
         /* fixup offset&size for image data */
         entry->albumart.pos  += tag - start;
         entry->albumart.size -= tag - start;
@@ -396,7 +405,7 @@ static int parseuser( struct mp3entry* entry, char* tag, int bufferpos )
          * parse it */
         value = tag + desc_len + 1;
 
-        if (!strcasecmp(tag, "ALBUM ARTIST")) {
+        if (!strcasecmp(tag, "ALBUM ARTIST") || !strcasecmp(tag, "ALBUMARTIST")) {   /* GabagoolOS: TXXX as foobar2000 and MusicBrainz write it */
             length = strlen(value) + 1;
             strlcpy(tag, value, length);
             entry->albumartist = tag;
@@ -568,7 +577,7 @@ static int unicode_len(char encoding, const void* string)
 }
 
 /* Checks if passed string can be treated as utf-8 string and process it accordingly */
-/* SloppyOS: true when s[0..len) is well-formed UTF-8. With the UTF-8
+/* GabagoolOS: true when s[0..len) is well-formed UTF-8. With the UTF-8
  * codepage, frames marked ISO-8859-1 are only kept as-is when they really
  * are UTF-8; legacy single-byte text goes through id3_text_decode. */
 static bool id3_utf8_valid(const unsigned char *s, int len)
@@ -612,7 +621,7 @@ static bool parse_as_utf8(char* string, int *len)
     }
 }
 
-/* SloppyOS: many Hebrew rips store Windows-1255 / ISO-8859-8 text in frames
+/* GabagoolOS: many Hebrew rips store Windows-1255 / ISO-8859-8 text in frames
  * marked ISO-8859-1, which shows as "\xf8\xe5\xe7..." mojibake. With the
  * Latin-1 or UTF-8 codepage, decode a string as Hebrew only when it clearly
  * is: at least three bytes in the Hebrew letter range, no Latin-1 capitals or
@@ -1079,8 +1088,13 @@ retry_with_limit:
         /* Limit the maximum length of an id3 data item to ID3V2_MAX_ITEM_SIZE
            bytes. This reduces the chance that the available buffer is filled
            by single metadata items like large comments. */
-        // if (limit_tag_size && ID3V2_MAX_ITEM_SIZE < framelen)
-        //     framelen = ID3V2_MAX_ITEM_SIZE;
+        if (limit_tag_size && ID3V2_MAX_ITEM_SIZE < framelen)
+            framelen = ID3V2_MAX_ITEM_SIZE;
+        /* GabagoolOS: a picture is only looked at for its kind and where its
+         * bytes are; it no longer fills the buffer the frames after it need */
+        if (ID3V2_MAX_ITEM_SIZE < framelen &&
+            (!memcmp(header, "APIC", 4) || (version == ID3_VER_2_2 && !memcmp(header, "PIC", 3))))
+            framelen = ID3V2_MAX_ITEM_SIZE;
 
         logf("id3v2 frame: %.4s", header);
 

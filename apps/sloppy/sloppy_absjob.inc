@@ -1,20 +1,6 @@
-/* GabagoolOS and an Audiobookshelf server: the worker, the files and the
- * answers' builder. See sloppy_abs.h. Included at the end of
- * sloppy_libjob.c, after sloppy_subjob.inc, whose JSON reader (sj_feed),
- * address check and file helpers it shares, and sloppy_podjob.inc's
- * (pj_real, pj_write, pj_slurp, pj_buf, pj_f, pj_next, pj_fnv, the
- * picture squares). GPLv2+.
- *
- * One lock guards everything here; the network is never waited on under
- * it. Requests go over sl_net_http_req (a Bearer token in a header, any
- * method); the files come down by sl_net_dl, resumable, the token in the
- * address as Audiobookshelf's own players send it. The token, the refresh
- * token and the password are kept 0600 and never logged.
- *
- * The place: ours is queued (on the card, the newest of each book) and
- * told with PATCH /api/me/progress; before telling, the server's is read,
- * and when it moved after ours (both on the server's clock: ours by the
- * skew its Date headers show) the server's wins and comes back as a pick. */
+/* Audiobookshelf's worker, included in sloppy_libjob.c after the subjob and podjob helpers.
+ * GPLv2+. One lock, never held over the network; tokens kept 0600, never logged.
+ * The newer place wins, both on the server's clock (Date header skew). */
 #include "sloppy_abs.h"
 #include <sys/statvfs.h>
 
@@ -120,7 +106,7 @@ static void aj_utf8_end(char *s)
     }
 }
 
-/* ---------------------------------------------------------------- the answers' builder */
+/* the answers' builder */
 enum { AB_LOGIN = 1, AB_STATUS, AB_LIBS, AB_ITEMS, AB_ITEM, AB_INPROG, AB_AUTHORS, AB_SERIES, AB_PROGRESS, AB_ME, AB_SESSIONS };
 #define AJ_AFILE 0x40                     /* an audio file of an item with no tracks list (kept until tracks are known not to come) */
 struct aj_b {
@@ -390,7 +376,7 @@ static void ajb_close_any(void *cb, struct sj_json *j)
     else ajb_close(cb, j);
 }
 
-/* ---------------------------------------------------------------- the server */
+/* the server */
 static void aj_srv_load(void)
 {
     if (aj.srv_read) return;
@@ -454,7 +440,7 @@ static bool aj_srv_save(void)
     return ok;
 }
 
-/* ---------------------------------------------------------------- the books on the card */
+/* the books on the card */
 /* a path from our own lists (rel or dir), read back: under the card's root,
  * never climbing out of a folder (a "..") nor into .rockbox */
 static bool aj_rel_ok(const char *r)
@@ -526,7 +512,7 @@ static struct sl_abs_book *aj_book_find(const char *item, const char *ep)
     return NULL;
 }
 
-/* ---------------------------------------------------------------- what the server said of each place */
+/* what the server said of each place */
 static struct aj_prog *aj_prog_find(const char *item, const char *ep)
 {
     uint32_t key = aj_key(item, ep);
@@ -575,7 +561,7 @@ static void aj_mark(struct sl_abs_list *l)
     pthread_mutex_unlock(&aj_lock);
 }
 
-/* ---------------------------------------------------------------- a request */
+/* a request */
 struct aj_sink { struct sj_json j; struct aj_b b; };
 static bool aj_json_sink(void *ctx, const char *data, size_t n)
 {
@@ -707,7 +693,7 @@ static int aj_call(struct aj_srv *s, const char *method, const char *path, const
     return err;
 }
 
-/* ---------------------------------------------------------------- signing in */
+/* signing in */
 static void aj_signin(struct aj_job *j)
 {
     struct aj_srv t;
@@ -791,7 +777,7 @@ static void aj_signin(struct aj_job *j)
     pthread_mutex_unlock(&aj_lock);
 }
 
-/* ---------------------------------------------------------------- the card's answers (offline) */
+/* the card's answers (offline) */
 static void aj_from_card(int what, const char *arg, struct sl_abs_list *l)
 {
     pthread_mutex_lock(&aj_lock);
@@ -859,7 +845,7 @@ static void aj_from_card(int what, const char *arg, struct sl_abs_list *l)
     pthread_mutex_unlock(&aj_lock);
 }
 
-/* ---------------------------------------------------------------- answers */
+/* answers */
 static void aj_answer(const struct sl_abs_list *l)
 {
     for (int i = 0; i < 8; i++) if (aj.forgot[i] == l->req) { struct sl_abs_list x = *l; sl_abs_list_free(&x); return; }
@@ -1011,7 +997,7 @@ static void aj_list(struct aj_job *j)
     pthread_mutex_unlock(&aj_lock);
 }
 
-/* ---------------------------------------------------------------- the place */
+/* the place */
 static void aj_pend_load(void)
 {
     if (aj.pend_read) return;
@@ -1207,7 +1193,7 @@ static void aj_pull(struct aj_job *j)
     memset(&s, 0, sizeof s);
 }
 
-/* ---------------------------------------------------------------- downloads */
+/* downloads */
 static void aj_whole(struct sl_abs_book *k);
 static void aj_q_load(void)
 {
@@ -1707,7 +1693,7 @@ static void aj_remove(struct aj_job *j)
     pthread_mutex_unlock(&aj_lock);
 }
 
-/* ---------------------------------------------------------------- covers */
+/* covers */
 void sl_abs_art_name(char *out, size_t n, const char *item, int px)
 {
     snprintf(out, n, SL_ABS_STATE "/art/%08x-%d.bin", (unsigned)pj_fnv(item ? item : ""), px);
@@ -1743,7 +1729,7 @@ static void aj_art(const char *item)
     if (rgb) sl_art_rgb_free(rgb);
 }
 
-/* ---------------------------------------------------------------- the worker */
+/* the worker */
 static void aj_run(struct aj_job *j)
 {
     switch (j->kind)
@@ -1844,7 +1830,7 @@ static bool aj_job_add(const struct aj_job *in)
     return aj_start();
 }
 
-/* ---------------------------------------------------------------- the interface's side */
+/* the interface's side */
 unsigned sl_abs_ask(int what, const char *arg, const char *filter, int page)
 {
     struct aj_job j;

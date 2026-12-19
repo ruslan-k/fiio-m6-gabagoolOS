@@ -1,8 +1,6 @@
-/* Mutation fuzz of Rockbox's tag readers (get_metadata), as the library scan and
- * a song's start read them; run-meta-fuzz.sh builds it with ASan and UBSan.
- * Each seed is mutated N times (the same mutants every run), written to the
- * card dir and read; a hang past 5 s is a failure. N < 0: each file as it is.
- * N = 0: each file as it is, its year and original release year printed. */
+/* Mutation fuzz of Rockbox's tag readers (get_metadata); run-meta-fuzz.sh builds
+ * it with ASan and UBSan. Each seed is mutated N times (same mutants every run);
+ * a hang past 5 s fails. N < 0: files as they are; N = 0: also print years. */
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,6 +71,18 @@ int main(int argc, char **argv)
             get_metadata(&id3, fd, path);
             alarm(0);
             close(fd);
+            /* a FLAC's picture lies inside the file: one past its end had the
+             * start of a song read megabytes of music as a picture, the
+             * player stuck (bug 0b, a picture with a long description) */
+            if (ext && !strcmp(ext, ".flac") && id3.has_embedded_albumart
+                && (id3.albumart.pos < 0 || id3.albumart.size <= 0 || (size_t)id3.albumart.pos + (size_t)id3.albumart.size > len))
+            {
+                fprintf(stderr, "PICTURE OUT OF THE FILE in %s (seed iteration %zu): at %ld, %ld bytes, file %zu\n",
+                        cur, cur_seed, (long)id3.albumart.pos, (long)id3.albumart.size, len);
+                return 4;
+            }
+            if (!iters && id3.has_embedded_albumart)
+                printf("%s: picture at %ld, %ld bytes\n", argv[a], (long)id3.albumart.pos, (long)id3.albumart.size);
             if (!iters) printf("%s: year %d original %d\n", argv[a], id3.year, id3.original_year);
         }
         printf("%s: %d mutants read\n", argv[a], iters);

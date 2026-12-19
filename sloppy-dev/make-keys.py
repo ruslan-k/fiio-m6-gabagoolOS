@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the card's keys file (.rockbox/sloppy/keys.bin) for a release.
+"""Write the card's keys file (.rockbox/gabagool/keys.bin) for a release.
 
 The Last.fm API key and secret stay out of the program and its source: a
 release carries them in this file, scrambled the way lfm_keys_load() in

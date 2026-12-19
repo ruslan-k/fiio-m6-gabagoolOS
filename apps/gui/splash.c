@@ -236,6 +236,14 @@ void splashf(int ticks, const char *fmt, ...)
         vsnprintf(said, sizeof said, fmt, ap);
         va_end(ap);
         sl_log("splash: %s", said);
+        /* "Loading..." says nothing the screen doesn't (a Play press that
+           finds the last playlist again): not drawn over it */
+        if (id == LANG_WAIT)
+        {
+            if (ticks) sleep(ticks);
+            return;
+        }
+        sl_splash_drawn(ticks);
     }
 #endif
     FOR_NB_SCREENS(i)
@@ -320,4 +328,7 @@ void splash_progress(int current, int total, const char *fmt, ...)
 
         screen->set_viewport(last_vp);
     }
+#ifdef HAVE_SLOPPY_UI
+    sl_splash_drawn(0);
+#endif
 }

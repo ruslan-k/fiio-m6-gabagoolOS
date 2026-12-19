@@ -1,15 +1,6 @@
-/* Build like usb_probe_test: the ui-test compile flags and this file only
- * (it includes thread-common.c and crashlog-linux.c itself).
- *
- * Plugging the R1 into a computer crashed it with a SIGFPE (2026-10-24):
- * the USB screen acknowledges USB mode on the main thread, usb_acknowledge()
- * asks thread_get_debug_info() for that thread's name for the USB trace,
- * and the main thread of a hosted build runs on the process stack, so its
- * stack_size is 0 and the stack percentage divided by it. arm64 divides by
- * zero quietly, so UBSan is made to stop on it here, the way MIPS traps.
- *
- * And the crash log: nothing goes onto a card USB mode gave the computer;
- * a spool off the card keeps it and the next start moves it on. */
+/* Build like usb_probe_test. A hosted build's main thread runs on the process
+ * stack (stack_size 0), so the USB trace's stack percentage divided by zero;
+ * arm64 does that quietly, so UBSan is made to stop on it, as MIPS traps. */
 #include "config.h"
 /* the R1's threads, not the sim's SDL ones: they have stacks to measure */
 #undef HAVE_SDL_THREADS

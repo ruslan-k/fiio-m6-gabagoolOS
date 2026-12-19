@@ -433,7 +433,10 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
 
             int picframe_pos;
             parse_flac_album_art(buf, outlen, &id3->albumart.type, &picframe_pos);
-            if(id3->albumart.type != AA_TYPE_UNKNOWN)
+            /* the picture inside the comment, or none (a description past
+             * its end gave a negative size) */
+            if(id3->albumart.type != AA_TYPE_UNKNOWN
+               && before_block_pos + base64_encoded_size(picframe_pos + 4) < after_block_pos)
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header

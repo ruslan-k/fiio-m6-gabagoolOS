@@ -1,18 +1,8 @@
-/* Sudoku. GPLv2+.
- *
- * Each puzzle is made here: a full grid filled at random, then numbers
- * taken out one by one while it still has only one answer, until as few are
- * left as the difficulty asks (Easy 38, Medium 32, Hard 27, Expert 24). The
- * board is one object drawing itself: the cell picked, its row, column and
- * box, the other cells with its number, notes in a little three by three,
- * and wrong answers in red. Under it, Undo, Erase, Notes and Hint, then the
- * nine numbers (one fades when all nine of it are placed).
- *
- * The clock runs only while the page is in sight and the player awake. The
- * game in progress and the best time for each difficulty are kept on the
- * card (sudoku.txt). */
+/* Sudoku. GPLv2+. A random full grid, then numbers taken out while the answer
+ * stays unique, down to Easy 38, Medium 32, Hard 27, Expert 24 givens.
+ * The game and best times are kept in sudoku.txt. */
 
-#define SDK_FILE  ROCKBOX_DIR "/sloppy/sudoku.txt"
+#define SDK_FILE  ROCKBOX_DIR "/gabagool/sudoku.txt"
 #define SDK_CELL  48
 #define SDK_PAD   6
 #define SDK_BOARD (9 * SDK_CELL + 2 * SDK_PAD)    /* 444 */
@@ -43,7 +33,7 @@ static lv_obj_t *sdk_page_obj, *sdk_board, *sdk_clock, *sdk_diff_l, *sdk_keys[9]
 static lv_obj_t *sdk_card, *sdk_card_title, *sdk_card_sub;
 static lv_timer_t *sdk_timer;
 
-/* ---- rules ---- */
+/* rules */
 static uint32_t sdk_rand(void) { sdk_rng = sdk_rng * 1664525u + 1013904223u; return sdk_rng >> 8; }
 static uint16_t sdk_cands(const uint8_t *g, int i)
 {
@@ -120,7 +110,7 @@ static bool sdk_peer(int a, int b)
     return a / 9 == b / 9 || a % 9 == b % 9 || (a / 27 == b / 27 && a % 9 / 3 == b % 9 / 3);
 }
 
-/* ---- the card ---- */
+/* the card */
 static void sdk_save(void)
 {
     char b[600];
@@ -132,7 +122,7 @@ static void sdk_save(void)
     b[n++] = '\n';
     for (int i = 0; i < 81; i++) n += snprintf(b + n, sizeof b - n, "%03x", sdk.notes[i]);
     b[n++] = '\n';
-    mkdir(ROCKBOX_DIR "/sloppy");
+    mkdir(ROCKBOX_DIR "/gabagool");
     int fd = open(SDK_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     bool ok = write(fd, b, n) == n;
@@ -172,7 +162,7 @@ static void sdk_load(void)
     sdk.live = true;
 }
 
-/* ---- the board, drawn ---- */
+/* the board, drawn */
 static uint32_t sdk_red(void) { return sl_theme() == 1 ? 0xc8282e : 0xff6b6e; }
 static void sdk_draw(lv_event_t *e)
 {
@@ -246,7 +236,7 @@ static void sdk_draw(lv_event_t *e)
     }
 }
 
-/* ---- play ---- */
+/* play */
 static void sdk_show(void)
 {
     if (!sdk_page_obj) return;
@@ -430,7 +420,7 @@ static void sdk_card_show(bool on)
 }
 static void sdk_again_cb(lv_event_t *e) { (void)e; sdk_new(sdk.diff); }
 
-/* ---- the page ---- */
+/* the page */
 static void sdk_deleted(lv_event_t *e)
 {
     if (lv_event_get_current_target(e) != sdk_page_obj) return;

@@ -1,53 +1,29 @@
-/* ---- the screen audit: every page, sheet and overlay, in every look, read
- * object by object for words that overlap, are cut off, sit under the
- * status bar, the mini player or a screen corner, are too small to tap, or
- * are too faint to read.
- *
- *   SLOPPY_AUDIT=<dir> ./ui-test    the whole matrix; <dir>/audit.tsv and a
- *                                   marked screenshot of each new finding
- *                                   in <dir>/shots, then stop
- *   (no env)                        the suite runs au_gate(): a smaller
- *                                   matrix that must find nothing
- *
- * One line per finding in audit.tsv:
+/* ---- the screen audit: every page, sheet and overlay in every look, read object
+ * by object. SLOPPY_AUDIT=<dir> runs the whole matrix into <dir>/audit.tsv and
+ * marked shots in <dir>/shots; with no env the suite runs au_gate(), a smaller
+ * matrix that must find nothing. audit.tsv, one line per finding:
  *   screen  look  rule  object-path  "text"  rect  other-rect  detail
  * rules: a overlap, b clipped, c chrome (status bar, mini player, corner),
  *        d tap target under 44 px, e contrast.
- *
- * What is allowed on purpose (each one counted in the summary):
- *  A1 an object over its own ancestor or descendant (words on their own
- *     card or button, a badge inside its icon, a title on its cover)
- *  A2 anything over a cover, image or canvas (art is not text or a control)
- *  A3 everything under a full-screen surface (a page, a sheet's scrim, the
- *     control centre's glass) is out of sight and not read
- *  A4 a marquee label (LONG_SCROLL*) may run past its box
- *  A5 a LONG_DOT label shows an ellipsis where it stops
- *  A6 Zule's pivot title (the 104 px face) runs off the right edge
- *  A7 content in a scrolling list may pass under something floating over
- *     it (the mini player, a bar, a toast) on the side it can still scroll
- *     towards; at the end of the list it must clear it (checked)
- *  A8 words fading in or out (opacity under 25 %) are not read
- *  A9 a control drawn as a full-screen catcher (the page, a scrim) has no
- *     size rule
- *  A10 game boards draw their own world: contrast and overlap inside a
- *     game's canvas or image are the game's art
+ * Allowed on purpose (each counted in the summary):
+ *  A1 over its own ancestor or descendant (words on their card, a badge in its icon)
+ *  A2 anything over a cover, image or canvas
+ *  A3 anything under a full-screen surface (a page, a scrim, the control centre's glass)
+ *  A4 a marquee label (LONG_SCROLL*) past its box    A5 a LONG_DOT label's ellipsis
+ *  A6 Zule's pivot title (the 104 px face) off the right edge
+ *  A7 list content under something floating, on the side it can still scroll to;
+ *     at the list's end it must clear it (checked)
+ *  A8 words under 25 % opacity    A9 a full-screen catcher has no size rule
+ *  A10 contrast and overlap inside a game's canvas or image
  *  A11 a small control inside a tappable row or card: the row takes the tap
- *  A12 lyric lines that are not being sung are dimmed on purpose; the line
- *      being sung is read
- *  A13 an icon on a button or row that also has its words is decoration
- *      (WCAG 1.4.11: 3:1 only for graphics needed to understand the control)
- *  A14 a toast, banner or screenshot card may pass over list content (it leaves in seconds
- *      and a flick sends it away); never over a fixed control
- *  A15 an inactive control (disabled state) may be faint (WCAG 1.4.3 exempts it)
- *  A16 the GabagoolOS logotype (brand_mark, Settings' card): its letters
- *      touch and its red drop layer sits under the cream face by design; the
- *      face itself is read like any words (WCAG 1.4.3 exempts logotypes)
- *  A17 a count badge on its own button's glyph (Now Playing's repeat-one
- *      "1"): a disc of 24 px or less with a mark of two letters at most,
- *      set on the corner of the icon beside it by design
- *
- * Deferred contrast findings, real and printed apart (not fixed in this pass):
- *  D1 words and icons on the control centre's glass: the backdrop moves
+ *  A12 lyric lines not being sung (the sung line is read)
+ *  A13 an icon beside its own words (WCAG 1.4.11)
+ *  A14 a toast, banner or screenshot card over list content; never over a fixed control
+ *  A15 a disabled control (WCAG 1.4.3)
+ *  A16 the GabagoolOS logotype's touching letters and drop layer; its face is read
+ *  A17 a count badge (24 px or less, two letters at most) on its button's glyph
+ * Deferred contrast, printed apart:
+ *  D1 the control centre's glass (the backdrop moves)
  *  D3 white words on Zule's pink and on the accent preview's swatch
  */
 #include "src/misc/lv_event_private.h"
@@ -846,11 +822,18 @@ static void au_check(const char *screen) {
     }
 }
 
-/* ------------------------------------------------------------ the walk */
+/* the walk */
 static const struct { const char *name; int theme, home; } au_looks[] = {
     { "cards-dark", 0, 0 }, { "cards-light", 1, 0 }, { "tiles-dark", 0, 1 }, { "tiles-light", 1, 1 },
     { "list-dark", 0, 2 }, { "list-light", 1, 2 }, { "zule", 3, 2 },
+    { "cards-truedark", 2, 0 }, { "tiles-truedark", 2, 1 },   /* True dark: after the seven, so the full matrix's loops keep theirs */
+    { "night-watch", 4, 0 }, { "bold-panels", 5, 0 }, { "highlighter", 6, 0 },   /* the comic ones: the rest of the OS over cards, */
+    { "night-watch-tiles", 4, 1 }, { "bold-panels-tiles", 5, 1 }, { "highlighter-tiles", 6, 1 },   /* their own tiles home alone */
 };
+static const char *au_theme_name(int th) {
+    static const char *const n[] = { "dark", "light", "truedark", "zule", "night-watch", "bold-panels", "highlighter" };
+    return th >= 0 && th <= 6 ? n[th] : "dark";
+}
 static const char *const au_lang_names[SL_LANG_LAST + 1] = { "en", "es", "fr", "de", "he", "ar", "zh", "it", "nl", "pt", "pl", "cs", "ru", "ja" };
 static const char *const au_step_names[] = { "std", "large", "larger", "largest" };
 
@@ -1029,10 +1012,9 @@ static void au_library(void) {
         "Night Drive", "An Exceptionally Long Song Title That Keeps Going Well Past Any Reasonable Width (Extended Club Mix)",
         "After the Rain", "\xd7\xa8\xd7\x92\xd7\xa2\xd7\x99\xd7\x9d", "Glass Avenue", "Track 2", "Track 10",
         "Ohne Titel \xe2\x80\x94 Unbenanntes St\xc3\xbc" "ck f\xc3\xbcr Streichquartett Nr. 14" };
-    /* Korean (two syllables outside KS X 1001, and one title written apart in
-     * jamo, as a Mac names files), Japanese (kana, ・, and ga as ka and its
-     * sound mark) and Thai (tones over vowels, over tall letters, before sara
-     * am, and yo ying over a lower vowel) */
+    /* Korean (syllables outside KS X 1001, a title in decomposed jamo as a Mac
+     * names files), Japanese (kana, ・, a combining sound mark) and Thai
+     * (stacked tones and vowels, sara am, yo ying over a lower vowel) */
     static const char *const xt[3] = { "\xeb\xb0\xa4\xed\x95\x98\xeb\x8a\x98\xec\x9d\x98 \xeb\xb3\x84", "\xe5\xa4\x9c\xe6\x98\x8e\xe3\x81\x91\xe3\x81\xae\xe3\x83\xa1\xe3\x83\xad\xe3\x83\x87\xe3\x82\xa3\xe3\x83\xbc",
         "\xe0\xb8\x97\xe0\xb9\x89\xe0\xb8\xad\xe0\xb8\x87\xe0\xb8\x9f\xe0\xb9\x89\xe0\xb8\xb2\xe0\xb8\xaa\xe0\xb8\xb5\xe0\xb8\x84\xe0\xb8\xa3\xe0\xb8\xb2\xe0\xb8\xa1" };
     static const char *const xa[3] = { "\xec\x9c\xa4\xed\x95\x98\xeb\x8a\x98", "\xe3\x83\x9f\xe3\x83\x8a\xe3\x83\x88\xe3\x83\xbb\xe3\x82\xbd\xe3\x83\xa9",
@@ -1153,6 +1135,26 @@ static void b9_points(void);
 static void b9_flappy(int which);
 static void b9_snake_mid(void);
 static void b9_snake_death(void);
+/* Themes with one of the user's own: the look being audited saved as a
+ * theme, so every look's preview (Cards, Tiles, List) is on the page */
+static void au_themes_page(void)
+{
+    th_load();
+    if (th_now() < 0 && th_n < TH_MAX)
+    {
+        struct th_theme *t = &th_list[th_n];
+        memset(t, 0, sizeof *t);
+        snprintf(t->name, sizeof t->name, "Theme %d", th_n);
+        for (int i = 0; i < TH_NF; i++) t->v[i] = th_get(i);
+        th_n++;
+        th_save();
+    }
+    themes_page();
+    int now = th_now();                  /* the look's own card in view */
+    if (now >= 0 && th_grid && now < (int)lv_obj_get_child_count(th_grid))
+        lv_obj_scroll_to_view_recursive(lv_obj_get_child(th_grid, now), LV_ANIM_OFF);
+}
+
 #define AU_SCREENS(X) \
     X("music", music_page()) \
     X("songs", songs_page()) \
@@ -1368,6 +1370,7 @@ static void b9_snake_death(void);
     X("banner-home", au_banner()) \
     X("banner-page", (songs_page(), frame(500), au_banner())) \
     X("volume-hud", au_hud()) \
+    X("radio-globe", (test_globe_files(), globe_page(), frame(300), frame(300))) \
     X("lock", sl_power_overlay_show(true)) \
     X("settings", system_page()) \
     X("settings-tiles", (global_settings.sloppy_settings_tiles = 1, system_page())) \
@@ -1421,6 +1424,8 @@ static void b9_snake_death(void);
     X("settings-shortcuts", shortcuts_page()) \
     X("settings-time-power", time_power_page()) \
     X("settings-time-zones", tz_page()) \
+    X("settings-about", about_page()) \
+    X("settings-themes", au_themes_page()) \
     X("settings-lyrics-colour", lyrics_color_page()) \
     X("settings-language", language_page()) \
     X("settings-text-size", text_size_page()) \
@@ -1501,6 +1506,9 @@ static void b9_snake_death(void);
     X("update-no-crypto", ot_au(13)) \
     X("update-from-remote", ot_au(14)) \
     X("update-previous-confirm", ot_au(15)) \
+    X("update-boot-menu", ot_au(16)) \
+    X("update-boot-menu-ask", ot_au(17)) \
+    X("update-boot-menu-failed", ot_au(18)) \
     X("wifi-aic", (sl_net_soc_fake = 0x4a00, sl_wifi_page())) \
     X("bluetooth-aic", (sl_net_soc_fake = 0x4900, sl_bt_page())) \
     X("playroom", sl_games_page()) \
@@ -1900,7 +1908,7 @@ static void au_run(const char *dir, const int (*combos)[3], int ncombos) {
             au_visit(au_home_names[h], h, true); visits++;
         }
         if (!others) continue;
-        snprintf(au_look, sizeof au_look, "%s-%s-%s", au_looks[look].theme == 3 ? "zule" : au_looks[look].theme ? "light" : "dark",
+        snprintf(au_look, sizeof au_look, "%s-%s-%s", au_theme_name(au_looks[look].theme),
                  au_step_names[step], au_lang_names[lang]);
         for (int k = 0; k < AU_N_SCREENS; k++) {
             if (getenv("SLOPPY_AUDIT_ONLY") && !strstr(au_names[k], getenv("SLOPPY_AUDIT_ONLY"))) continue;
@@ -1944,6 +1952,9 @@ static void au_gate(void) {
         { 0, 0, 0 }, { 1, 3, 4 }, { 6, 2, 3 }, { 1, 0, 5 }, { 0, 3, 1 },
         { 2, 0, 0 }, { 3, 3, 5 }, { 4, 3, 3 }, { 5, 0, 4 }, { 1, 3, 6 }, { 6, 0, 6 },
         { 0, 3, SL_LANG_RU }, { 6, 3, SL_LANG_PL }, { 2, 3, SL_LANG_JA },   /* the longest Cyrillic and Latin, CJK at the biggest */
+        { 7, 2, 0 }, { 8, 0, 4 },   /* True dark: cards at Larger, tiles in Hebrew */
+        { 9, 0, 0 }, { 10, 3, 4 }, { 11, 2, 3 },   /* the comic ones: standard, largest in Hebrew, German */
+        { 12, 3, 3 }, { 13, 0, 0 }, { 14, 3, 4 },   /* and their tiles homes */
     };
     au_run(getenv("SLOPPY_AUDIT_GATE_DIR"), combos, (int)(sizeof combos / sizeof combos[0]));
 }
@@ -1987,14 +1998,14 @@ static void au_snap(const char *dir, const char *tag) {
     }
     au_library_done();
 }
-/* SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: every audit
- * screen, as the audit opens it, unmarked, in the looks the centring pass
- * reads: dark, light, Zule, Largest, Hebrew, Arabic, Chinese (SLOPPY_CENTER_LOOKS
+/* SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: every audit screen, unmarked,
+ * in dark, light, Zule, Largest, Hebrew, Arabic, Chinese (SLOPPY_CENTER_LOOKS
  * "look,size,lang;..." to pick others; SLOPPY_AUDIT_ONLY to pick screens) */
 static void center_shots(const char *dir, const char *tag) {
     static const struct { const char *name; int look, step, lang; } looks[] = {
         { "dark", 0, 0, 0 }, { "light", 1, 0, 0 }, { "zule", 6, 0, 0 }, { "dark-largest", 0, 3, 0 },
         { "light-he", 1, 0, 4 }, { "dark-ar-largest", 0, 3, 5 }, { "dark-zh", 0, 0, 6 },
+        { "truedark", 7, 0, 0 }, { "truedark-larger", 7, 2, 0 }, { "truedark-tiles", 8, 0, 0 },
     };
     const char *want = getenv("SLOPPY_CENTER_LOOKS");
     char p[600]; snprintf(p, sizeof p, "mkdir -p '%s'", dir); system(p);
@@ -2113,10 +2124,8 @@ static void a1_shots(const char *dir, const char *tag) {
     };
     au_mshots(dir, tag, shots, sizeof shots / sizeof shots[0]);
 }
-/* SLOPPY_D_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: gate 1 batch D's
- * screens in dark and light: Settings > Sound (its Volume card and its
- * Soundfield card), the control centre and Display & lock (brightness),
- * the lock screen, the screenshot and picture viewers, the wallpaper page.
+/* SLOPPY_D_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: batch D's screens in dark and
+ * light (Sound, control centre, Display & lock, lock screen, viewers, wallpaper).
  * scroll 1 here: the Soundfield card in view. */
 /* SLOPPY_CF_SHOTS=<dir>: Settings > Sound with Custom crossfeed on, its sliders in view,
  * dark and light, the largest text, and the long and the right-to-left languages */
@@ -2219,11 +2228,8 @@ static void au_mshots(const char *dir, const char *tag, const struct au_mshot *s
     }
     au_library_done();
 }
-/* SLOPPY_B2_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: batch 2's screens:
- * Wi-Fi (on, joined), joining by hand, the transfer page, Bluetooth, the
- * control centre folded and grown, its shortcut list, the screenshot toast
- * and viewer, and the pages a newer wireless chip gets. A screen this build
- * lacks is skipped. */
+/* SLOPPY_B2_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: batch 2's wireless, control
+ * centre and screenshot screens. A screen this build lacks is skipped. */
 static void b2_wifi(bool on) {
     while (wf_busy) frame(100);
     global_settings.sloppy_wifi = on; wf_arg_on = on; wf_begin(WF_JOB_POWER);
@@ -2305,10 +2311,8 @@ static void b2_shots(const char *dir, const char *tag) {
     au_library_done();
 }
 
-/* SLOPPY_B3_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: batch 3's screens:
- * Now Playing (shuffle on, repeat one), the same with a book playing, and
- * the control centre with the sleep timer running. The Settings pages it
- * touches are shot whole by SLOPPY_SC_SHOTS. */
+/* SLOPPY_B3_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: batch 3's Now Playing and
+ * sleep-timer screens; its Settings pages are shot whole by SLOPPY_SC_SHOTS. */
 static void b3_shots(const char *dir, const char *tag) {
     static const struct { const char *screen, *variant; int look, step, lang; } shots[] = {
         { "now-playing", "dark", 0, 0, 0 }, { "now-playing", "light", 1, 0, 0 }, { "now-playing", "zule", 6, 0, 0 },
@@ -2344,12 +2348,9 @@ static void b3_shots(const char *dir, const char *tag) {
     au_library_done();
 }
 
-/* SLOPPY_SC_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: every page Settings
- * reaches, each as long as it is: the body scrolled a screen at a time,
- * each frame written with its scroll (sc-stitch.py joins them). No mini
- * player, so the page's own bottom shows. SLOPPY_SC_VARIANTS picks the
- * looks ("dark,light,true-dark,zule,largest-dark,he-dark,tiles-dark",
- * the first two by default). */
+/* SLOPPY_SC_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: every page Settings reaches, a
+ * screen at a time (sc-stitch.py joins them), no mini player. SLOPPY_SC_VARIANTS picks
+ * the looks ("dark,light,true-dark,zule,largest-dark,he-dark,tiles-dark"; first two by default). */
 static const char *const sc_pages[] = {
     "settings", "settings-search", "bluetooth", "bluetooth-aic", "settings-bt-forget", "settings-receive",
     "wifi", "wifi-aic", "wifi-password", "wifi-other", "wifi-transfer", "settings-scrobble", "settings-scrobble-token",
@@ -2526,12 +2527,9 @@ static void tm_shots(const char *dir, const char *tag) {
     au_library_done();
 }
 
-/* SLOPPY_B4_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: batch 4's screens:
- * Albums, an album, Songs and Artists as they open; the album sheet, the
- * play menu and picking where this build has them; Sound and Buttons in
- * Hebrew and Arabic; and the Album Artist evidence (b4_library): Artists,
- * one artist's albums and a compilation kept whole. A screen this build
- * lacks is skipped. */
+/* SLOPPY_B4_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: batch 4's library screens and
+ * sheets, Sound and Buttons in Hebrew and Arabic, and the Album Artist library
+ * (b4_library). A screen this build lacks is skipped. */
 static struct sl_track b4_tr[24];
 static struct sl_album b4_al[5];
 static int b4_atr[5][6], b4_by_title[5], b4_by_artist[5], b4_songs[24];
@@ -2776,11 +2774,9 @@ static void b4_tests(void) {
     printf("PASS: albums and artists: sheets, play menu, picking, Recently added, badges, the Album Artist library.\n");
 }
 
-/* Batch C: artists and genres one by one. Every way of naming several
- * artists splits, band names stay whole, the settings turn each off; the
- * Artists list from the songs (a guest on a compilation is there, Various
- * Artists isn't); an artist's page with their albums and the ones they're
- * on; Play plays only their songs; genres split; decades; favourites. */
+/* Batch C: artists and genres one by one. Every way of naming several artists
+ * splits, band names stay whole, the settings turn each off; a guest on a
+ * compilation is listed, Various Artists isn't; Play plays only their songs. */
 static int c_split(const char *s, bool genre, const char *want) {
     struct tg_piece pc[TG_PIECES]; char got[256] = ""; int at = 0;
     int n = tg_split(s, genre, pc, TG_PIECES, NULL);
@@ -2945,11 +2941,9 @@ static void c_tags_tests(void) {
     printf("PASS: artists and genres one by one: 36 tags split or kept whole, the Artists list from the songs, an artist's own albums and the ones they're on, Play plays theirs; genres split; decades; favourite albums.\n");
 }
 
-/* Batch C at scale: 10,000 albums, 70,000 songs, one in five with a guest
- * ("feat."), every tenth album two genres. The artists and genres are
- * found in one pass (timed); the Artists list, an artist's page and a
- * genre of 3,334 albums scroll end to end with a bounded number of
- * objects; a scrolled frame is timed as the song list's swipe is. */
+/* Batch C at scale: 10,000 albums, 70,000 songs, one in five with a guest, every tenth
+ * album two genres. One timed pass finds artists and genres; the long lists scroll end
+ * to end with a bounded number of objects, and a scrolled frame is timed. */
 static double c_ms(struct timespec a, struct timespec b) { return (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; }
 static double c_scroll_us(lv_obj_t *body, int frames) {
     struct timespec a, b; double total = 0;
@@ -3084,7 +3078,7 @@ static void xf_shots(const char *dir, const char *tag) {
     au_library_done();
 }
 
-/* ---- script packs ---- */
+/* script packs */
 /* the code a drawn glyph was read under: a letter, or a Thai mark's key for where it stands */
 static uint16_t xf_code(const lv_font_glyph_dsc_t *g) {
     const struct xf_pack *p = &xf_packs[g->gid.index >> 16]; uint16_t v;
@@ -3104,7 +3098,7 @@ static void xf_script_tests(void) {
     for (int i = 0; i < XF_PACKS; i++) { free(xf_packs[i].mem); xf_packs[i].mem = NULL; xf_packs[i].tried = false; }
     {   /* a damaged pack (a letter's bitmap past the end) is refused, not drawn from beyond it */
         struct xf_pack *e = &xf_packs[XF_PACKS - 1];
-        char path[MAX_PATH]; snprintf(path, sizeof path, ROCKBOX_DIR "/sloppy/fonts/%s.slf", e->name);
+        char path[MAX_PATH]; snprintf(path, sizeof path, ROCKBOX_DIR "/gabagool/fonts/%s.slf", e->name);
         int fd = open(path, O_RDONLY); assert(fd >= 0);
         static uint8_t pk[1 << 21]; ssize_t n = read(fd, pk, sizeof pk); close(fd); assert(n > 20 && n < (ssize_t)sizeof pk);
         uint32_t cnt; memcpy(&cnt, pk + 12, 4);
@@ -3180,14 +3174,11 @@ static void xf_script_tests(void) {
            "In memory once shown: Korean %lu KB at one size, %lu KB at all three (+%lu KB, %lu KB for a syllable outside KS X 1001), Thai %lu KB at all seven.\n",
            k0 / 1024, kor / 1024, korx1 / 1024, korx / 1024, th / 1024);
 }
-/* ---- end script packs ---- */
+/* end script packs */
 
-/* R5: names that break naive code, on the sandboxed card and in the
- * library: emoji, accents, Hebrew, Arabic, Chinese, Japanese, Korean,
- * quotes, #, %, &, ;, brackets, a leading space, a trailing dot, and one
- * as long as a name gets. Each lists, plays from the folder (the queue
- * holds the very song), survives a playlist written and read back, and
- * plays from a cue sheet that names it. */
+/* R5: names that break naive code (emoji, scripts, quotes, #, %, &, ;, brackets, a
+ * leading space, a trailing dot, the longest name). Each lists, plays from the
+ * folder, survives a playlist round trip and plays from a cue sheet. */
 static void c_unicode_tests(void) {
     static const char *const names[] = {
         "Sunrise \xf0\x9f\x8c\x85", "Caf\xc3\xa9 \xc3\xa0 la cr\xc3\xa8me", "Beyonc\xc3\xa9 & \xc3\x91" "and\xc3\xba", "\xc3\x98resund \xc3\x85ngstr\xc3\xb6m",
@@ -3292,10 +3283,9 @@ static void c_unicode_tests(void) {
     while (npages > 1) { page_pop(); frame(300); }
 }
 
-/* F2: an album in one file with its cue sheet, as the library reads it:
- * three songs sharing the file. The album plays the file once, from the
- * track picked; Now Playing names the track playing and times it alone;
- * next and previous step through the sheet's tracks inside the file. */
+/* F2: an album in one file with its cue sheet: three songs sharing the file. It plays
+ * once from the track picked, Now Playing times each track alone, and next and
+ * previous step through the sheet's tracks. */
 static void c_cue_tests(void) {
     static struct sl_track tr[4]; static struct sl_album al[2]; static int atr0[3] = { 0, 1, 2 }, atr1[1] = { 3 }, by[2] = { 0, 1 }, songs[4] = { 0, 1, 2, 3 };
     struct sl_lib keep = sl_lib;
@@ -3360,12 +3350,9 @@ static void c_big_cover_tests(void) {
     printf("PASS: Big cover: the album's cover across its page, made sharp by the cover thread, the words under it.\n");
 }
 
-/* SLOPPY_B5_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: batch 5's screens,
- * on real-looking covers (test_real_art): Now Playing, its lyrics and the
- * album page, each look on a different kind of cover (a sunset, stripes,
- * a dark sleeve, a pale one, a busy one, soft blobs), so the frost and the
- * lyrics are judged on light and dark, busy and plain art. Screens this
- * build lacks are skipped. */
+/* SLOPPY_B5_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: Now Playing, lyrics and the album
+ * page on real-looking covers (test_real_art), each look on a different kind of
+ * cover so frost and lyrics meet light, dark, busy and plain art. */
 static void b5_play(int a) {
     int t = a * 8 + 1;
     test_track.title = au_tr[t].title; test_track.artist = au_al[a].artist; test_track.album = au_al[a].title;
@@ -3551,11 +3538,9 @@ static void kb_shots(const char *dir, const char *tag) {
     au_library_done();
 }
 
-/* ---- glide accuracy: a fixed list of words a language, synthetic finger
- * paths through their keys (jittered, corners cut, as a fingertip glides),
- * read by the decoder as it was before the keyboards batch (st_old.h: the
- * old search grid, the words of the library and the settings' names) and
- * as it is now (the keyboard's own layout and dictionary). */
+/* ---- glide accuracy: fixed words per language, synthetic jittered finger paths
+ * through their keys, decoded on the old search grid (st_old.h) and on the
+ * keyboard's own layout and dictionary. */
 #include "st_old.h"
 static const struct { int lay, lang; const char *words; } ga_lists[] = {
     { KB_EN, 0, "night love dance heart music summer dream river light world forever never always together beautiful remember tonight morning shadow fire ocean sweet happy little people think should their about would" },
@@ -3799,8 +3784,7 @@ static void kb_perf(void)
 
 /* SLOPPY_CC_PROOF=<dir> SLOPPY_AUDIT_TAG=<tag> [SLOPPY_CC_TILES=<setting>]: the control centre
  * folded, half grown, grown, folded back and mid pull, in seven looks, for byte compares
- * against another build (the same routine, nothing else: the before-batch-2
- * build ran it with no SLOPPY_CC_TILES, its sixteen kinds) */
+ * against another build */
 static void cc_proof(const char *dir, const char *tag) {
     static const struct { const char *variant; int look, step, lang; } looks[] = {
         { "dark", 0, 0, 0 }, { "light", 1, 0, 0 }, { "zule", 6, 0, 0 }, { "largest-dark", 0, 3, 0 },
@@ -3834,11 +3818,9 @@ static void cc_proof(const char *dir, const char *tag) {
     au_library_done();
 }
 
-/* SLOPPY_B16_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: the control
- * centre grown (every kind: two pages; sixteen chosen: one), Settings'
- * shortcuts, Library options, Files' hold sheet and picking sheet, and
- * the delete pages, in five looks. Built with B16_BEFORE for the build
- * before the change: the screens it lacks are left out. */
+/* SLOPPY_B16_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after: the grown control centre, its
+ * shortcuts, Library options, Files' sheets and delete pages, in five looks.
+ * With B16_BEFORE the screens that build lacks are left out. */
 static void b16_shots(const char *dir, const char *tag) {
     static const struct { const char *variant; int look, step, lang; } looks[] = {
         { "dark", 0, 0, 0 }, { "light", 1, 0, 0 }, { "zule", 6, 0, 0 }, { "largest-dark", 0, 3, 0 }, { "he-dark", 0, 0, 4 },

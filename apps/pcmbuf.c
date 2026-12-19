@@ -79,7 +79,7 @@ void pcm_alsa_output_flush(void);
 
 /* Number of bytes played per second */
 #define BYTERATE            (pcmbuf_sampr * PCMBUF_SAMPLE_SIZE)
-/* SloppyOS: the least music left to fade over. A manual skip fades out
+/* GabagoolOS: the least music left to fade over. A manual skip fades out
    whatever is left, down to a tenth of a second: skipped again before the
    buffer had refilled, with less than half a second left, the song cut off
    instead of fading (a tester, 20 Nov). */
@@ -523,7 +523,7 @@ void * pcmbuf_request_buffer(int *count)
 
         /* If pre-buffered to the watermark, start playback */
 #ifdef HAVE_SLOPPY_UI
-        /* SloppyOS: a start or a skip sounds once half a second is in, not
+        /* GabagoolOS: a start or a skip sounds once half a second is in, not
            a whole one; the interface keeps making room for the decoder
            until the buffer is past a second (sloppy.c, the loop's wait) */
         if (pcmbuf_unplayed_bytes() >= DATA_LEVEL(2))
@@ -752,7 +752,7 @@ void pcmbuf_start_track_change(enum pcm_track_change_type type)
     /* Determine whether this track change needs to crossfaded and how */
     else if (crossfade_setting != CROSSFADE_ENABLE_OFF)
     {
-        /* SloppyOS: a manual skip cuts cleanly when nothing is playing (a
+        /* GabagoolOS: a manual skip cuts cleanly when nothing is playing (a
            skip while paused would otherwise fade the old song back in over
            the new one on resume). */
         bool manual_cut = !auto_skip &&
@@ -782,7 +782,7 @@ void pcmbuf_start_track_change(enum pcm_track_change_type type)
             case CROSSFADE_ENABLE_SHUFFLE:
                 crossfade = global_settings.playlist_shuffle;
 #ifdef HAVE_SLOPPY_UI
-                /* SloppyOS's album shuffle plays each album gapless */
+                /* GabagoolOS's album shuffle plays each album gapless */
                 if (global_settings.sloppy_shuffle_albums)
                     crossfade = false;
 #endif
@@ -801,7 +801,7 @@ void pcmbuf_start_track_change(enum pcm_track_change_type type)
         }
     }
 #ifdef HAVE_SLOPPY_UI
-    /* SloppyOS: Untouched plays each song as it is, so no fade joins them;
+    /* GabagoolOS: Untouched plays each song as it is, so no fade joins them;
        the setting stays, and nothing about the buffer changes. */
     if (global_settings.sloppy_untouched)
         crossfade = false;
@@ -853,6 +853,11 @@ void pcmbuf_start_track_change(enum pcm_track_change_type type)
 
 /** Playback */
 
+/* GabagoolOS: times the output asked for sound and there was none while a
+   song played (a dropout: the mixer then stops the channel). Counted here,
+   on the PCM side; said in the log by the interface. */
+volatile unsigned int pcmbuf_dry_count;
+
 /* PCM driver callback */
 static void pcmbuf_pcm_callback(const void **start, size_t *size)
 {
@@ -897,6 +902,8 @@ static void pcmbuf_pcm_callback(const void **start, size_t *size)
                                            desc->pos_key);
         }
     }
+    else if (desc && !fade_out_complete)
+        pcmbuf_dry_count++;              /* it played on and found nothing after */
 }
 
 static pcmbuf_filter_fn pcmbuf_filter;
@@ -1633,6 +1640,16 @@ void pcmbuf_sync_position_update(void)
 
 
 /** Misc */
+
+/* GabagoolOS: run dry, the channel stopped and refilling: nothing sounds, so
+   pcmbuf_is_lowdata() (playing channels only) said "not low" all the while
+   and the interface drew at full speed over the decoder that had to refill
+   it (u/The_Widow_Son: songs cutting out on an older R1, with lag) */
+bool pcmbuf_is_starved(void)
+{
+    return mixer_channel_status(PCM_MIXER_CHAN_PLAYBACK) == CHANNEL_STOPPED &&
+           pcmbuf_unplayed_bytes() < pcmbuf_watermark;
+}
 
 bool pcmbuf_is_lowdata(void)
 {

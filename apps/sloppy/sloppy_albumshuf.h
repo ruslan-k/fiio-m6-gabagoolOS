@@ -1,15 +1,7 @@
-/* Album shuffle: whole albums in a random order, each album's songs in
- * their own order (disc, then track). GPLv2+.
- *
- * Each song gets a key: its album (a library album, or for a song the
- * library doesn't know, its folder), its place in the album, and the
- * album's rank, a mix of the album and the seed. Sorting by the key lays
- * the list out. The key never depends on the order the list is in, so a
- * seed gives the same albums in the same order again: a resume lays the
- * list out as it was. Integers only (floats are slow on the R1).
- *
- * Nothing here reads the library or the playlist, so
- * tests/album_shuffle_test.c runs it on its own. */
+/* Album shuffle: whole albums in a random order, each album's songs in disc and track order.
+ * GPLv2+. A song's key is its album (or folder, unknown to the library), its place in it and the
+ * album's rank, mixed from the seed: never from the list's order, so a resume lays the list out as
+ * it was. Integers only (floats are slow on the R1); tests/album_shuffle_test.c runs it on its own. */
 
 struct sl_as {
     uint32_t rank;      /* the album's place: sl_as_rank */

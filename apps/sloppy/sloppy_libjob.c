@@ -1,16 +1,9 @@
-/* GabagoolOS library jobs over Wi-Fi: lyrics for every song, covers for
- * albums without. See sloppy_libjob.h. Plain POSIX: the card is the C
- * library's, under sl_net_card_root(). GPLv2+.
- *
- * Lyrics: LRCLIB's /api/get by artist, title, album and length, at most a
- * request a second; the synced words when it has them, else the plain
- * ones, saved as "<song>.lrc" beside the song (as Now Playing's own
- * search does). Covers: MusicBrainz's search for the album's release
- * group (a request a second, with the User-Agent it asks for), then the
- * Cover Art Archive's front image of it, saved as cover.jpg in the
- * album's folder, where the cover thread finds it. Songs or albums the web
- * had nothing for are kept in lyrics.miss and covers.miss and not asked
- * about again. */
+/* GabagoolOS library jobs over Wi-Fi (see sloppy_libjob.h). Plain POSIX: the card
+ * is the C library's, under sl_net_card_root(). GPLv2+.
+ * Lyrics: LRCLIB's /api/get, a request a second at most, saved as "<song>.lrc".
+ * Covers: MusicBrainz's release group search (a request a second, with the
+ * User-Agent it asks for), then the Cover Art Archive's front image as cover.jpg.
+ * Misses are kept in lyrics.miss and covers.miss and not asked about again. */
 #define _GNU_SOURCE 1
 #include <ctype.h>
 #include <dirent.h>
@@ -71,7 +64,7 @@ static bool lj_real(char *out, size_t n, const char *rb)
     return root && snprintf(out, n, "%s%s", root, rb) < (int)n;
 }
 
-/* ------------------------------------------------------------ helpers */
+/* helpers */
 bool sl_libjob_lrc_path(const char *song, char *out, size_t n, const char *ext)
 {
     const char *slash = strrchr(song, '/'), *dot = strrchr(song, '.');
@@ -136,7 +129,7 @@ static void lj_enc(char *out, size_t cap, const char *s)
     out[n] = '\0';
 }
 
-/* ------------------------------------------------------------ the misses */
+/* the misses */
 static const char *lj_miss_file(int kind) { return kind == SL_LIBJOB_LYRICS ? SL_CAST_DIR "/lyrics.miss" : SL_CAST_DIR "/covers.miss"; }
 static int lj_cmp(const void *a, const void *b)
 {
@@ -182,7 +175,7 @@ static void lj_miss_add(int kind, uint32_t h)
     lj_miss[i] = h;
 }
 
-/* ------------------------------------------------------------ the requests */
+/* the requests */
 /* waits until a request may go (the service's pace); false when stopped */
 static bool lj_pace(uint32_t gap)
 {
@@ -332,7 +325,7 @@ static int lj_cover(const struct sl_libjob_item *it)
     return LJ_FOUND;
 }
 
-/* ------------------------------------------------------------ the thread */
+/* the thread */
 static void lj_set(int state, const char *why)
 {
     pthread_mutex_lock(&lj_lock);
@@ -535,17 +528,14 @@ bool sl_libjob_busy(void)
 /* Audiobookshelf: its worker, the books it brings, the place told both ways (its answers through the reader above) */
 #include "sloppy_absjob.inc"
 
-/* ---------------------------------------------------------------- audiobook covers */
-/* A book's own picture (a file in its folder, or the one in its audio:
- * ID3 unsynchronised or a Vorbis comment's base64 picture block undone)
- * made into the Audiobooks pages' squares on a thread of its own, one
- * book at a time, under the covers' rule for memory. What could not be
- * read leaves a marker, so it is not read again every visit. Written as
- * the podcasts' pictures are (pj_art_square), nothing in USB mode. */
+/* audiobook covers */
+/* A book's own picture (a file in its folder, or in its audio, ID3 unsynchronised
+ * or a Vorbis base64 picture block undone) made into squares on a thread, one book
+ * at a time, under the covers' memory rule; an unreadable one leaves a marker. */
 #define BA_MAX (8 * 1024 * 1024)            /* bigger is not a cover */
 static struct {
     int state;                              /* 0 idle, 1 working, 2 done */
-    bool ok, short_of_memory;
+    bool ok, short_of_memory, unreadable;   /* unreadable: no picture there, for good */
     uint32_t key, off, size;
     int flags;
     char src[400];
@@ -616,9 +606,9 @@ static bool ba_make(void)
     struct stat st;
     if (!lj_real(real, sizeof real, ba.src) || stat(real, &st) || st.st_size <= 0) return false;
     uint32_t off = ba.size ? ba.off : 0, size = ba.size ? ba.size : st.st_size > BA_MAX ? BA_MAX + 1 : (uint32_t)st.st_size;
-    if (size > BA_MAX || (long long)off + size > (long long)st.st_size) return false;
+    if (size > BA_MAX || (long long)off + size > (long long)st.st_size) { ba.unreadable = true; return false; }
     /* read whole before its picture is found: not when that leaves the R1
-     * short (it froze out of memory, 2 Nov); tried again on a later visit */
+     * short (it froze out of memory); tried again on a later visit */
     long avail = ba_mem_available_kb();
     if (avail >= 0 && (long)(size / 1024) + 6144 > avail) { ba.short_of_memory = true; return false; }
     unsigned char *in = malloc(size);
@@ -632,11 +622,12 @@ static bool ba_make(void)
             got += (size_t)r;
         }
     if (fd >= 0) close(fd);
-    unsigned char *pic = got == size ? ba_unwrap(in, &got) : NULL;
+    bool whole = got == size;                  /* a short read is the card's, tried again later */
+    unsigned char *pic = whole ? ba_unwrap(in, &got) : NULL;
     int w = 0, h = 0;
     unsigned char *rgb = pic && got ? sl_art_rgb_load(pic, (int)got, &w, &h) : NULL;
     free(in);
-    if (!rgb) return false;
+    if (!rgb) { ba.unreadable = whole; return false; }
     char name[96];
     pthread_mutex_lock(&pj_lock);
     bool ok = !pj.hold;
@@ -655,7 +646,9 @@ static void *ba_worker(void *arg)
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);   /* after audio and the screen */
 #endif
     ba.ok = ba_make();
-    if (!ba.ok && !ba.short_of_memory)
+    /* only a picture that can't be read is "no cover" for good; a square
+     * that failed to save (the card busy, USB mode) is tried again later */
+    if (!ba.ok && ba.unreadable)
     {   /* not a picture we can read: said once, on the card */
         char name[96];
         sl_book_art_name(name, sizeof name, ba.key, 0);
@@ -669,7 +662,7 @@ static void *ba_worker(void *arg)
 bool sl_book_art_start(uint32_t key, const char *src, uint32_t off, uint32_t size, int flags)
 {
     if (__atomic_load_n(&ba.state, __ATOMIC_ACQUIRE) || !src || !src[0]) return false;
-    ba.key = key; ba.off = off; ba.size = size; ba.flags = flags; ba.ok = ba.short_of_memory = false;
+    ba.key = key; ba.off = off; ba.size = size; ba.flags = flags; ba.ok = ba.short_of_memory = ba.unreadable = false;
     snprintf(ba.src, sizeof ba.src, "%s", src);
     __atomic_store_n(&ba.state, 1, __ATOMIC_RELEASE);
     if (pthread_create(&ba.thread, NULL, ba_worker, NULL)) { ba.state = 0; return false; }

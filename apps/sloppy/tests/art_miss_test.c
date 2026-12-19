@@ -154,9 +154,8 @@ int main(void)
     sl_art_step();
     slow_us = 0; thumb_prune_pending = false;
     assert(attempted_count == N && attempted[77]);
-    /* A finished prune is remembered. Every boot used to check every album
-     * and read the whole thumbnail folder again (402 ms on one album, each
-     * boot, in the R1's log). */
+    /* A finished prune is remembered, so a boot doesn't check every album and read the whole
+     * thumbnail folder again (402 ms on one album). */
     sl_art_invalidate_cache();              /* new covers: check and prune once */
     assert(thumb_prune_pending);
     sl_art_reset();
@@ -169,7 +168,7 @@ int main(void)
     {   /* A flat generation from an older build: its covers move into the new
          * generation's folders, not made again; everything else flat goes */
         sl_lib.albums = &al; sl_lib.n_albums = 1; sl_lib.albums_by_title = by_title;
-        snprintf(b, sizeof b, "rm -rf %s/.rockbox/sloppy/thumbs && mkdir -p %s/.rockbox/sloppy/thumbs", root, root); system(b);
+        snprintf(b, sizeof b, "rm -rf %s/.rockbox/gabagool/thumbs && mkdir -p %s/.rockbox/gabagool/thumbs", root, root); system(b);
         uint32_t g = 7; int fd = sim_open(THUMB_GENERATION, O_WRONLY | O_CREAT | O_TRUNC); assert(write(fd, &g, 4) == 4); close(fd);
         char p[72];
         for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++)
@@ -193,7 +192,7 @@ int main(void)
         thumb_path(p, sizeof p, 0, SL_ART_GRID); assert(sim_file_exists(p));
         sl_art_init(); assert(!thumb_prune_pending && thumb_generation == 9);   /* a boot after: nothing to do */
         /* nothing but legacy files and no generation: start in folders */
-        snprintf(b, sizeof b, "rm -rf %s/.rockbox/sloppy/thumbs && mkdir -p %s/.rockbox/sloppy/thumbs", root, root); system(b);
+        snprintf(b, sizeof b, "rm -rf %s/.rockbox/gabagool/thumbs && mkdir -p %s/.rockbox/gabagool/thumbs", root, root); system(b);
         thumb_generation = 0; thumb_path_at(p, sizeof p, 0, false, 0, SL_ART_GRID); close(sim_open(p, O_WRONLY | O_CREAT));
         sl_art_init(); assert(thumb_generation == 1 && sim_dir_exists(THUMB_DIR "/g00000001"));
         sl_art_reset(); for (int i = 0; i < 200 && thumb_prune_pending; i++) sl_art_step();

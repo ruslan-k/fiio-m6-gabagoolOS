@@ -1,9 +1,6 @@
-/* P19: Now Playing's waveform seek bar. Included from ui_test.c after
- * batch_h.inc.
- *   wave_tests()          in the suite
- *   SLOPPY_WAVE_TESTS=1   the tests alone
- *   audit screens now-playing-waveform*, shot with
- *   SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=now-playing-waveform ./ui-test */
+/* Now Playing's waveform seek bar. Included from ui_test.c after batch_h.inc.
+ * wave_tests() in the suite, SLOPPY_WAVE_TESTS=1 alone; shots with
+ * SLOPPY_CENTER_SHOTS=<dir> SLOPPY_AUDIT_ONLY=now-playing-waveform ./ui-test */
 
 /* a song's shape, for the screens: a quiet intro, verses, a loud chorus, a
  * break, the last chorus, a fade */
@@ -130,7 +127,7 @@ static void wave_tests(void)
         assert(wv_hash(test_track.path, 0, 2166136261u) != wv_hash(test_track.path, 1, 2166136261u));
         printf("PASS: the second play shows the whole waveform at once, read back from the card.\n");
     }
-    {   /* a tap on it seeks nothing (only a drag does, 25 Nov), as on the thin bar */
+    {   /* a tap on it seeks nothing (only a drag does), as on the thin bar */
         frame(300);
         lv_area_t sb; lv_obj_get_coords(np_seek, &sb);
         int w = lv_area_get_width(&sb), x = sb.x1 + w / 4, y = (sb.y1 + sb.y2) / 2;

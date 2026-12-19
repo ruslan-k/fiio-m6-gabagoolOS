@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "config.h"
 #include "backlight-target.h"
 #include "sysfs.h"
@@ -58,8 +59,26 @@ static const char * const sysfs_bl_power =
     "/sys/class/backlight/pwm-backlight.0/bl_power";
 #endif
 
+#if defined(BACKLIGHT_HIBY) && defined(HAVE_TOUCHSCREEN)
+/* A start nobody is to see (SLOPPY_QUIET_START: the player moving itself
+ * into its flash copy while the screen is dark, apps/sloppy/sloppy.c): the
+ * light stays off until the interface lets it on. */
+#define BL_QUIET
+static bool bl_quiet;
+void backlight_quiet_end(void) { bl_quiet = false; }
+#endif
+
 bool backlight_hw_init(void)
 {
+#ifdef BL_QUIET
+    bl_quiet = getenv("SLOPPY_QUIET_START") != NULL;
+    if (bl_quiet)
+    {
+        backlight_hw_off();
+        backlight_hw_brightness(DEFAULT_BRIGHTNESS_SETTING);   /* kept for the first unblank */
+        return true;
+    }
+#endif
     backlight_hw_on();
     backlight_hw_brightness(DEFAULT_BRIGHTNESS_SETTING);
 #ifdef HAVE_BUTTON_LIGHT
@@ -88,6 +107,10 @@ static int bl_raw = -1;                  /* the level last asked for, raw */
 
 void backlight_hw_on(void)
 {
+#ifdef BL_QUIET
+    if (bl_quiet)
+        return;
+#endif
     if (last_bl != BACKLIGHT_POWER_ON) {
 #ifdef HAVE_LCD_ENABLE
         lcd_enable(true);

@@ -1,15 +1,6 @@
-/* Screenshots, on the interface's side. Three ways in: Power held and
- * Volume up pressed (or Volume up held and Power pressed, Sonix's order),
- * the control centre's Screenshot tile, and the phone remote's button.
- *
- * The screen is copied as it is (768 KB, about a millisecond) before
- * anything of this file is drawn; a white flash then fades over
- * SL_T_PAGE, the shutter sounds, and sloppy_png.c makes the PNG and writes
- * it to /Screenshots on its own low-priority thread, so the interface
- * never waits. When it is on the card a card rises where every toast
- * rises (sl_overlay_place): a thumbnail of the shot, "Screenshot saved",
- * and a tap opens it. Included by sloppy.c after the panel and the
- * notifications it uses. */
+/* Screenshots: the screen is copied (768 KB, about a millisecond) before anything here
+ * is drawn; sloppy_png.c writes the PNG on its own low-priority thread. Included by
+ * sloppy.c after the panel and the notifications it uses. */
 #include "sloppy_png.h"
 
 #define SHOT_TH_H   48                   /* the card's thumbnail: the screen's shape */
@@ -57,7 +48,7 @@ static void shot_thumb_make(const uint16_t *px)
     shot_thumb_dsc.data_size = sizeof shot_thumb_px;
 }
 
-/* ------------------------------------------------------------ the flash */
+/* the flash */
 static void shot_flash_gone(lv_anim_t *a) { lv_obj_delete((lv_obj_t *)a->var); }
 static void shot_flash_opa(void *o, int32_t v) { lv_obj_set_style_bg_opa(o, (lv_opa_t)v, 0); }
 static void shot_flash(void)
@@ -78,7 +69,7 @@ static void shot_flash(void)
     lv_anim_start(&a);
 }
 
-/* ------------------------------------------------------------- the card */
+/* the card */
 static void shot_view_page(const char *path);
 static void shot_card_hide(void);
 static void shot_card_gone(lv_anim_t *a)
@@ -149,8 +140,8 @@ static void shot_card_style(void)
 {
     bool zn = sl_zune();
     lv_obj_set_style_radius(sc.obj, zn ? 0 : SL_R_SM, 0);
-    lv_obj_set_style_bg_color(sc.obj, lv_color_hex(zn ? 0x000000 : 0x1b1d26), 0);
-    lv_obj_set_style_bg_grad_color(sc.obj, lv_color_hex(zn ? 0x000000 : 0x262935), 0);
+    lv_obj_set_style_bg_color(sc.obj, lv_color_hex(zn ? 0x000000 : sl_navy() ? 0x1b1d26 : 0x181818), 0);
+    lv_obj_set_style_bg_grad_color(sc.obj, lv_color_hex(zn ? 0x000000 : sl_navy() ? 0x262935 : 0x282828), 0);
     lv_obj_set_style_border_side(sc.obj, zn ? LV_BORDER_SIDE_LEFT : LV_BORDER_SIDE_FULL, 0);
     lv_obj_set_style_border_width(sc.obj, zn ? 4 : 1, 0);
     lv_obj_set_style_border_color(sc.obj, lv_color_hex(zn ? ZN_PINK : C_ACCENT), 0);
@@ -198,7 +189,7 @@ static void shot_card_hide(void)
     pop_anim(sc.obj, pop_set_opa, lv_obj_get_style_opa(sc.obj, 0), LV_OPA_TRANSP, 260, 0, lv_anim_path_ease_in, shot_card_gone);
 }
 
-/* ------------------------------------------------------------- taking one */
+/* taking one */
 static void shot_poll_cb(lv_timer_t *t)
 {
     char path[256];
@@ -271,7 +262,7 @@ static void shot_after_panel(void)
     sl_screenshot();
 }
 
-/* ------------------------------------------------------------ the viewer */
+/* the viewer */
 /* Each viewer keeps its own picture: two can be open at once (the card
  * tapped twice, or a shot taken over a viewer), and closing the top one
  * must not take the pixels the one under it draws */
