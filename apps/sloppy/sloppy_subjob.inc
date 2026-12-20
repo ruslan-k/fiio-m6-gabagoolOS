@@ -27,6 +27,15 @@ unsigned sl_sub_idle_ms = 30000;
 #define SJ_PINS SL_SUB_STATE "/pins.tsv"
 #define SJ_QUEUE SL_SUB_STATE "/queue.tsv"
 #define SJ_SCROBS SL_SUB_STATE "/scrobbles.tsv"
+#define SJ_SYNC_CFG SL_SUB_STATE "/sync.cfg"
+#define SJ_SYNC_MANIFEST SL_SUB_STATE "/sync-manifest.tsv"
+#define SJ_SYNC_INDEX SL_SUB_STATE "/sync-index.tsv"
+#define SJ_SYNC_SEEN SL_SUB_STATE "/sync-seen.tsv"
+
+static void sj_sync_on_online(bool up, bool was);
+static void sj_sync_on_hold(bool hold);
+static void sj_sync_tick(void);
+static bool sj_sync_is_busy(void);
 
 /* a song on the card, or coming: its words in one block */
 enum { SF_ID, SF_ALBUM_ID, SF_COVER, SF_TITLE, SF_ARTIST, SF_ALBUM, SF_SUFFIX, SF_REL, SF_N };
@@ -527,7 +536,7 @@ static void sj_prefs_load(void)
     sj.prefs.limit_gb = 2;
     char *b = pj_slurp(SJ_PREFS, 256, NULL);
     int q, g;
-    if (b && sscanf(b, "SUBP %d %d", &q, &g) == 2 && q >= 0 && q <= 2 && g >= 1 && g <= 64) { sj.prefs.quality = q; sj.prefs.limit_gb = g; }
+    if (b && sscanf(b, "SUBP %d %d", &q, &g) == 2 && q >= 0 && q <= 2 && g >= 0 && g <= 1024) { sj.prefs.quality = q; sj.prefs.limit_gb = g; }
     free(b);
 }
 
@@ -654,18 +663,28 @@ static long long sj_limit_kb(void)
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
     if (sl_sub_test_limit_kb) return sl_sub_test_limit_kb;
 #endif
+    if (sj.prefs.limit_gb <= 0) return 0; /* 0 = no limit (bounded only by free card space) */
     return (long long)sj.prefs.limit_gb * 1024 * 1024;
 }
 /* room for need_kb more: the least recently played go, never one kept offline or the play's own */
 static bool sj_make_room(uint32_t need_kb)
 {
+    long long lim = sj_limit_kb();
+    if (lim <= 0)
+    {
+        const char *root = sl_net_card_root();
+        struct statvfs sv;
+        if (!root || statvfs(root, &sv) != 0) return true;
+        uint64_t avail_kb = ((uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize) / 1024u;
+        return avail_kb >= (uint64_t)need_kb + (256u * 1024u);
+    }
     /* what could go, first: when even all of it is not room enough, nothing goes */
     uint64_t could = 0;
     for (int i = 0; i < sj.n_cache; i++)
         if (!sj.cache[i].pinned && !(sj.session && sj.cache[i].sess == sj.session)) could += sj.cache[i].size_kb;
-    if ((uint64_t)sj.used_kb + need_kb > (uint64_t)sj_limit_kb() + could) return false;
+    if ((uint64_t)sj.used_kb + need_kb > (uint64_t)lim + could) return false;
     bool gone = false;
-    while (sj.used_kb + need_kb > sj_limit_kb())
+    while (sj.used_kb + need_kb > lim)
     {
         int best = -1;
         for (int i = 0; i < sj.n_cache; i++)
@@ -679,7 +698,7 @@ static bool sj_make_room(uint32_t need_kb)
         gone = true;
     }
     if (gone) { sj_cache_save(); sj.st.cache_seq++; sj.st.seq++; }
-    return sj.used_kb + need_kb <= sj_limit_kb();
+    return sj.used_kb + need_kb <= lim;
 }
 
 /* kept offline */
@@ -2176,9 +2195,11 @@ void sl_sub_online(bool up)
     if (!up && sj.dl_on) sj_dl_end(true);
     pthread_cond_broadcast(&sj_cond);
     pthread_mutex_unlock(&sj_lock);
+    sj_sync_on_online(up, was);
 }
 void sl_sub_hold(bool hold)
 {
+    if (hold) sj_sync_on_hold(true);
     pthread_mutex_lock(&sj_lock);
     if (hold)
     {
@@ -2192,6 +2213,7 @@ void sl_sub_hold(bool hold)
     if (!hold && (sj.n_q || sj.cache_dirty) && sj.online) { sj.dl_retry_at = 0; sj_start(); }
     pthread_cond_broadcast(&sj_cond);
     pthread_mutex_unlock(&sj_lock);
+    if (!hold) sj_sync_on_hold(false);
 }
 void sl_sub_status(struct sl_sub_status *s)
 {
@@ -2204,7 +2226,7 @@ bool sl_sub_busy(void)
     pthread_mutex_lock(&sj_lock);
     bool up = sj.up;
     pthread_mutex_unlock(&sj_lock);
-    return up;
+    return up || sj_sync_is_busy();
 }
 void sl_sub_poll(void)
 {
@@ -2212,6 +2234,7 @@ void sl_sub_poll(void)
     if (!sj.up && !sj.hold && sj.online && (sj.n_q || sj.n_art || (sj.n_scrob && (!sj.scrob_retry_at || (int32_t)(sj_ms() - sj.scrob_retry_at) >= 0))))
         sj_start();
     pthread_mutex_unlock(&sj_lock);
+    sj_sync_tick();
 }
 int sl_sub_servers(struct sl_sub_server *out, int max)
 {
@@ -2675,9 +2698,812 @@ bool sl_sub_star(int kind, const char *id, bool on)
     pthread_mutex_unlock(&sj_lock);
     return ok;
 }
+/* ---- full library sync (KorraOS OpenSubsonic -> local SD folder, no 16 GB cache cap) ---- */
+static pthread_mutex_t sj_sync_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile bool sj_sync_stop_flag;
+static struct {
+    struct sl_sub_sync_cfg cfg;
+    struct sl_sub_sync_status st;
+    bool cfg_read, running, has_thread, auto_run;
+    pthread_t thread;
+    uint32_t auto_due_ms, last_done_ms;
+    int battery_pct;
+    bool charging, power_known;
+} sj_sync = { .battery_pct = -1 };
+
+static void sj_sync_norm_dest(const char *in, char *out, size_t cap)
+{
+    char tmp[128];
+    const char *s = in ? in : "";
+    while (*s == ' ' || *s == '\t') s++;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '/')) len--;
+    size_t w = 0;
+    tmp[w++] = '/';
+    bool bad = false;
+    for (size_t i = 0; i < len && w + 1 < sizeof tmp; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|') { bad = true; break; }
+        if (c == '/' && tmp[w - 1] == '/') continue;
+        tmp[w++] = (char)c;
+    }
+    while (w > 1 && tmp[w - 1] == '/') w--;
+    tmp[w] = '\0';
+    for (const char *p = tmp; *p; p++)
+        if (p[0] == '.' && p[1] == '.' && (p == tmp || p[-1] == '/') && (p[2] == '\0' || p[2] == '/'))
+            bad = true;
+    if (bad || w <= 1) snprintf(out, cap, "/Music");
+    else snprintf(out, cap, "%s", tmp);
+}
+static void sj_sync_norm_remote(const char *in, char *out, size_t cap)
+{
+    const char *s = in ? in : "";
+    while (*s == ' ' || *s == '\t' || *s == '/') s++;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '/')) len--;
+    size_t w = 0;
+    bool bad = false;
+    for (size_t i = 0; i < len && w + 1 < cap; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f || c == '\\') { bad = true; break; }
+        if (c == '/' && w > 0 && out[w - 1] == '/') continue;
+        out[w++] = (char)c;
+    }
+    out[w] = '\0';
+    for (const char *p = out; *p; p++)
+        if (p[0] == '.' && p[1] == '.' && (p == out || p[-1] == '/') && (p[2] == '\0' || p[2] == '/'))
+            bad = true;
+    if (bad) out[0] = '\0';
+}
+static bool sj_sync_sanitize_rel(const char *in, char *out, size_t cap)
+{
+    if (!in || !in[0] || cap < 4) return false;
+    size_t w = 0;
+    const char *p = in;
+    while (*p)
+    {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *sl = strchr(p, '/');
+        size_t slen = sl ? (size_t)(sl - p) : strlen(p);
+        if ((slen == 1 && p[0] == '.') || (slen == 2 && p[0] == '.' && p[1] == '.')) return false;
+        char seg[256];
+        if (slen >= sizeof seg) slen = sizeof seg - 1;
+        for (size_t i = 0; i < slen; i++)
+        {
+            unsigned char c = (unsigned char)p[i];
+            if (c < 0x20 || c == 0x7f || c == '\\' || c == ':' || c == '*' ||
+                c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+                seg[i] = '_';
+            else seg[i] = (char)c;
+        }
+        /* FAT32 forbids trailing dots or spaces on path components */
+        while (slen > 0 && (seg[slen - 1] == ' ' || seg[slen - 1] == '.')) slen--;
+        if (slen == 0) { seg[0] = '_'; slen = 1; }
+        seg[slen] = '\0';
+        if (w > 0)
+        {
+            if (w + 1 >= cap) return false;
+            out[w++] = '/';
+        }
+        if (w + slen >= cap) return false;
+        memcpy(out + w, seg, slen);
+        w += slen;
+        if (!sl) break;
+        p = sl + 1;
+    }
+    out[w] = '\0';
+    return w > 0;
+}
+static void sj_sync_cfg_load_locked(void)
+{
+    if (sj_sync.cfg_read) return;
+    sj_sync.cfg_read = true;
+#if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
+    sj_sync.cfg.mode = SL_SUB_SYNC_OFF;
+#else
+    sj_sync.cfg.mode = SL_SUB_SYNC_WIFI;
+#endif
+    sj_sync.cfg.delete_missing = false;
+    snprintf(sj_sync.cfg.dest, sizeof sj_sync.cfg.dest, "/Music");
+    snprintf(sj_sync.cfg.remote, sizeof sj_sync.cfg.remote, "Music");
+    char *b = pj_slurp(SJ_SYNC_CFG, 4096, NULL);
+    if (!b) return;
+    char *s = b, *line;
+    while ((line = strsep(&s, "\n")))
+    {
+        size_t l = strlen(line);
+        while (l > 0 && (line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = '\0';
+        if (!strncmp(line, "mode=", 5))
+        {
+            int m = atoi(line + 5);
+            if (m >= SL_SUB_SYNC_OFF && m <= SL_SUB_SYNC_CHARGE) sj_sync.cfg.mode = m;
+        }
+        else if (!strncmp(line, "delete=", 7)) sj_sync.cfg.delete_missing = atoi(line + 7) != 0;
+        else if (!strncmp(line, "dest=", 5)) sj_sync_norm_dest(line + 5, sj_sync.cfg.dest, sizeof sj_sync.cfg.dest);
+        else if (!strncmp(line, "remote=", 7)) sj_sync_norm_remote(line + 7, sj_sync.cfg.remote, sizeof sj_sync.cfg.remote);
+    }
+    free(b);
+}
+static bool sj_sync_mkdirs_real(const char *dir)
+{
+    char tmp[768];
+    if (snprintf(tmp, sizeof tmp, "%s", dir) >= (int)sizeof tmp) return false;
+    for (char *p = tmp + 1; *p; p++)
+    {
+        if (*p == '/')
+        {
+            *p = '\0';
+            (void)mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    return mkdir(tmp, 0755) == 0 || errno == EEXIST;
+}
+static bool sj_sync_have_space(uint64_t need_bytes)
+{
+    const char *root = sl_net_card_root();
+    struct statvfs sv;
+    if (!root || statvfs(root, &sv) != 0) return true;
+    uint64_t avail = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+    return avail >= need_bytes + (256ULL << 20);
+}
+static bool sj_sync_power_ok_locked(bool is_auto)
+{
+    if (!sj_sync.power_known || sj_sync.charging) return true;
+    if (is_auto && sj_sync.cfg.mode == SL_SUB_SYNC_CHARGE) return false;
+    if (sj_sync.battery_pct >= 0 && sj_sync.battery_pct < (is_auto ? 15 : 5)) return false;
+    return true;
+}
+struct sj_sync_sink_ctx {
+    struct sl_net_req *req;
+    const char *part_path;
+    int fd;
+    bool opened, io_err, append_ok;
+    long long have, written, base_done, last_report;
+};
+static bool sj_sync_file_sink(void *ctx, const char *data, size_t n)
+{
+    struct sj_sync_sink_ctx *c = (struct sj_sync_sink_ctx *)ctx;
+    if (sj_sync_stop_flag) return false;
+    if (!c->opened)
+    {
+        c->opened = true;
+        int st = c->req->status;
+        if (st != 200 && st != 206) return false;
+        if (st == 206 && c->have > 0)
+        {
+            c->fd = open(c->part_path, O_WRONLY | O_APPEND);
+            c->append_ok = true;
+            c->written = c->have;
+        }
+        else
+        {
+            c->fd = open(c->part_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            c->append_ok = false;
+            c->written = 0;
+        }
+        if (c->fd < 0) { c->io_err = true; return false; }
+    }
+    size_t off = 0;
+    while (off < n)
+    {
+        ssize_t w = write(c->fd, data + off, n - off);
+        if (w < 0) { if (errno == EINTR) continue; c->io_err = true; return false; }
+        off += (size_t)w;
+    }
+    c->written += (long long)n;
+    if (c->written - c->last_report >= 65536)
+    {
+        c->last_report = c->written;
+        pthread_mutex_lock(&sj_sync_lock);
+        sj_sync.st.done_bytes = c->base_done + c->written;
+        sj_sync.st.seq++;
+        pthread_mutex_unlock(&sj_sync_lock);
+    }
+    return true;
+}
+static void sj_sync_cover_once(const struct sj_srv *srv, const char *real_dir,
+                               const char *cover_id, const char *cover_ext)
+{
+    if (!cover_id || !cover_id[0] || sj_sync_stop_flag) return;
+    const char *ext = (cover_ext && !strcasecmp(cover_ext, "png")) ? "png" : "jpg";
+    char dest[768], part[780];
+    if (snprintf(dest, sizeof dest, "%s/cover.%s", real_dir, ext) >= (int)sizeof dest) return;
+    struct stat st;
+    if (stat(dest, &st) == 0 && st.st_size > 100) return;
+    if (snprintf(part, sizeof part, "%s.part", dest) >= (int)sizeof part) return;
+
+    char url[1024];
+    if (!sj_art_url(url, sizeof url, srv, cover_id, 600)) return;
+    struct sl_net_req r;
+    memset(&r, 0, sizeof r);
+    struct sj_sync_sink_ctx sc;
+    memset(&sc, 0, sizeof sc);
+    sc.req = &r; sc.part_path = part; sc.fd = -1;
+    r.method = "GET"; r.url = url; r.ua = SL_SUB_UA; r.timeout_ms = 15000;
+    r.stop = &sj_sync_stop_flag; r.sink = sj_sync_file_sink; r.ctx = &sc;
+    int code = sl_net_http_req(&r);
+    memset(url, 0, sizeof url);
+    if (sc.fd >= 0) close(sc.fd);
+    if (code == 200 && !sc.io_err && stat(part, &st) == 0 && st.st_size > 100)
+    {
+        unsigned char sig[4] = { 0 };
+        int fd = open(part, O_RDONLY);
+        ssize_t rn = fd >= 0 ? read(fd, sig, sizeof sig) : -1;
+        if (fd >= 0) close(fd);
+        bool pic = rn == 4 && ((sig[0] == 0xFF && sig[1] == 0xD8) || !memcmp(sig, "\x89PNG", 4));
+        if (pic && rename(part, dest) == 0) return;
+    }
+    unlink(part);
+}
+static uint64_t sj_sync_fnv64(const char *s)
+{
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        h = (h ^ (uint64_t)*p) * 1099511628211ULL;
+    return h;
+}
+static int sj_sync_u64_cmp(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+static int sj_sync_mirror_delete(const char *dest_real, const char *old_idx_path, const char *seen_path)
+{
+    FILE *fs = fopen(seen_path, "r");
+    if (!fs) return 0;
+    size_t n = 0, cap = 256;
+    uint64_t *hashes = malloc(cap * sizeof *hashes);
+    if (!hashes) { fclose(fs); return 0; }
+    char line[600];
+    while (fgets(line, sizeof line, fs))
+    {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0]) continue;
+        if (n == cap)
+        {
+            size_t nc = cap * 2;
+            uint64_t *nh = realloc(hashes, nc * sizeof *hashes);
+            if (!nh) { free(hashes); fclose(fs); return 0; }
+            hashes = nh; cap = nc;
+        }
+        hashes[n++] = sj_sync_fnv64(line);
+    }
+    fclose(fs);
+    if (n > 1) qsort(hashes, n, sizeof *hashes, sj_sync_u64_cmp);
+
+    FILE *fo = fopen(old_idx_path, "r");
+    if (!fo) { free(hashes); return 0; }
+    int deleted = 0;
+    size_t dlen = strlen(dest_real);
+    while (fgets(line, sizeof line, fo))
+    {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0] || strstr(line, "..")) continue;
+        uint64_t h = sj_sync_fnv64(line);
+        if (n && bsearch(&h, hashes, n, sizeof *hashes, sj_sync_u64_cmp)) continue;
+        char full[768];
+        if (snprintf(full, sizeof full, "%s/%s", dest_real, line) >= (int)sizeof full) continue;
+        if (unlink(full) == 0)
+        {
+            deleted++;
+            /* Prune empty parent folders strictly inside dest_real */
+            for (;;)
+            {
+                char *sl = strrchr(full, '/');
+                if (!sl || (size_t)(sl - full) <= dlen) break;
+                *sl = '\0';
+                if (rmdir(full) != 0) break;
+            }
+        }
+    }
+    fclose(fo);
+    free(hashes);
+    return deleted;
+}
+static void *sj_sync_worker(void *unused)
+{
+    (void)unused;
+    struct sj_srv srv;
+    bool have_srv = false, online = false, hold = false;
+    pthread_mutex_lock(&sj_lock);
+    online = sj.online;
+    hold = sj.hold;
+    struct sj_srv *sv = sj_srv_find(0);
+    if (sv) { srv = *sv; have_srv = true; }
+    pthread_mutex_unlock(&sj_lock);
+
+    struct sl_sub_sync_cfg cfg;
+    bool is_auto = false;
+    pthread_mutex_lock(&sj_sync_lock);
+    sj_sync_cfg_load_locked();
+    cfg = sj_sync.cfg;
+    is_auto = sj_sync.auto_run;
+    sj_sync.st.total_files = sj_sync.st.done_files = sj_sync.st.downloaded = 0;
+    sj_sync.st.skipped = sj_sync.st.deleted = sj_sync.st.errors = 0;
+    sj_sync.st.total_bytes = sj_sync.st.done_bytes = 0;
+    sj_sync.st.cur[0] = '\0';
+    snprintf(sj_sync.st.msg, sizeof sj_sync.st.msg, "Checking server...");
+    sj_sync.st.seq++;
+    pthread_mutex_unlock(&sj_sync_lock);
+
+    char final_msg[96] = "";
+    bool ok_pass = false;
+
+    if (!have_srv) snprintf(final_msg, sizeof final_msg, "Add a server first");
+    else if (srv.pub.family != SL_SUB_SUBSONIC) snprintf(final_msg, sizeof final_msg, "Requires KorraOS Subsonic server");
+    else if (hold) snprintf(final_msg, sizeof final_msg, "Paused (USB mode)");
+    else if (!online) snprintf(final_msg, sizeof final_msg, "Waiting for Wi-Fi");
+    else
+    {
+        char man_real[600], man_part[612], idx_real[600], seen_real[600], dest_real[600];
+        pj_mkdirs(SL_SUB_STATE);
+        pj_mkdirs(cfg.dest);
+        if (!pj_real(man_real, sizeof man_real, SJ_SYNC_MANIFEST) ||
+            !pj_real(idx_real, sizeof idx_real, SJ_SYNC_INDEX) ||
+            !pj_real(seen_real, sizeof seen_real, SJ_SYNC_SEEN) ||
+            !pj_real(dest_real, sizeof dest_real, cfg.dest) ||
+            snprintf(man_part, sizeof man_part, "%s.part", man_real) >= (int)sizeof man_part)
+        {
+            snprintf(final_msg, sizeof final_msg, "SD card unavailable");
+        }
+        else
+        {
+            /* 1. Fetch KorraOS sync manifest in a single HTTPS request */
+            char rparam[240] = "", renc[200] = "", url[1024];
+            if (cfg.remote[0])
+            {
+                lj_enc(renc, sizeof renc, cfg.remote);
+                snprintf(rparam, sizeof rparam, "path=%s", renc);
+            }
+            if (!sj_url(url, sizeof url, &srv, "korraSyncManifest.view", rparam, false))
+            {
+                snprintf(final_msg, sizeof final_msg, "Server address too long");
+            }
+            else
+            {
+                struct sl_net_req mr;
+                memset(&mr, 0, sizeof mr);
+                struct sj_sync_sink_ctx msc;
+                memset(&msc, 0, sizeof msc);
+                msc.req = &mr; msc.part_path = man_part; msc.fd = -1;
+                mr.method = "GET"; mr.url = url; mr.ua = SL_SUB_UA; mr.timeout_ms = 30000;
+                mr.stop = &sj_sync_stop_flag; mr.sink = sj_sync_file_sink; mr.ctx = &msc;
+                int mcode = sl_net_http_req(&mr);
+                memset(url, 0, sizeof url);
+                if (msc.fd >= 0) close(msc.fd);
+                if (mcode != 200 || msc.io_err || rename(man_part, man_real) != 0)
+                {
+                    unlink(man_part);
+                    if (sj_sync_stop_flag) snprintf(final_msg, sizeof final_msg, "Stopped");
+                    else if (mr.cert_bad) snprintf(final_msg, sizeof final_msg, "TLS certificate mismatch");
+                    else if (mcode == 404) snprintf(final_msg, sizeof final_msg, "Requires KorraOS server");
+                    else snprintf(final_msg, sizeof final_msg, "Server unreachable");
+                }
+                else
+                {
+                    FILE *mf = fopen(man_real, "r");
+                    char line[1024];
+                    int total_f = 0;
+                    long long total_b = 0;
+                    bool hdr_ok = mf && fgets(line, sizeof line, mf) && !strncmp(line, "KSM1\t", 5);
+                    if (hdr_ok)
+                    {
+                        unsigned long long tf = 0, tb = 0;
+                        if (sscanf(line + 5, "%llu\t%llu", &tf, &tb) == 2)
+                        {
+                            total_f = (int)tf;
+                            total_b = (long long)tb;
+                        }
+                        else hdr_ok = false;
+                    }
+                    if (!hdr_ok)
+                    {
+                        if (mf) fclose(mf);
+                        snprintf(final_msg, sizeof final_msg, "Requires KorraOS server");
+                    }
+                    else
+                    {
+                        pthread_mutex_lock(&sj_sync_lock);
+                        sj_sync.st.total_files = total_f;
+                        sj_sync.st.total_bytes = total_b;
+                        snprintf(sj_sync.st.msg, sizeof sj_sync.st.msg, "Syncing %d tracks...", total_f);
+                        sj_sync.st.seq++;
+                        pthread_mutex_unlock(&sj_sync_lock);
+                        sl_log("subsync: manifest %d files (%lld MB) -> %s",
+                               total_f, total_b / (1024 * 1024), cfg.dest);
+
+                        FILE *sf = fopen(seen_real, "w");
+                        char last_dir[768] = "";
+                        int done_f = 0, downloaded = 0, skipped = 0, errors = 0, lib_batch = 0;
+                        long long done_b = 0;
+                        bool low_batt = false, disk_full = false;
+
+                        while (!sj_sync_stop_flag && fgets(line, sizeof line, mf))
+                        {
+                            pthread_mutex_lock(&sj_sync_lock);
+                            bool p_ok = sj_sync_power_ok_locked(is_auto);
+                            pthread_mutex_unlock(&sj_sync_lock);
+                            if (!p_ok) { low_batt = true; break; }
+
+                            line[strcspn(line, "\r\n")] = '\0';
+                            if (!line[0]) continue;
+                            char *p = line;
+                            char *f_id = strsep(&p, "\t");
+                            char *f_sz = strsep(&p, "\t");
+                            char *f_mt = strsep(&p, "\t");
+                            char *f_cid = strsep(&p, "\t");
+                            char *f_cext = strsep(&p, "\t");
+                            char *f_rel = p;
+                            if (!f_id || !f_sz || !f_mt || !f_cid || !f_cext || !f_rel || !f_rel[0]) continue;
+
+                            uint64_t want_sz = strtoull(f_sz, NULL, 10);
+                            int64_t want_mt = strtoll(f_mt, NULL, 10);
+                            char srel[540];
+                            if (!sj_sync_sanitize_rel(f_rel, srel, sizeof srel)) { errors++; continue; }
+
+                            char full[768], dir[768], part[780];
+                            if (snprintf(full, sizeof full, "%s/%s", dest_real, srel) >= (int)sizeof full ||
+                                snprintf(part, sizeof part, "%s.part", full) >= (int)sizeof part)
+                            { errors++; continue; }
+                            snprintf(dir, sizeof dir, "%s", full);
+                            char *sl = strrchr(dir, '/');
+                            if (sl) *sl = '\0';
+
+                            if (sf) fprintf(sf, "%s\n", srel);
+
+                            struct stat st;
+                            if (stat(full, &st) == 0 && S_ISREG(st.st_mode) &&
+                                (uint64_t)st.st_size == want_sz &&
+                                (want_mt <= 0 || (int64_t)st.st_mtime + 2 >= want_mt))
+                            {
+                                skipped++;
+                                done_f++;
+                                done_b += (long long)want_sz;
+                                if (f_cid[0] && strcmp(dir, last_dir) != 0)
+                                {
+                                    snprintf(last_dir, sizeof last_dir, "%s", dir);
+                                    sj_sync_cover_once(&srv, dir, f_cid, f_cext);
+                                }
+                                if ((done_f & 63) == 0)
+                                {
+                                    pthread_mutex_lock(&sj_sync_lock);
+                                    sj_sync.st.done_files = done_f;
+                                    sj_sync.st.skipped = skipped;
+                                    sj_sync.st.done_bytes = done_b;
+                                    sj_sync.st.seq++;
+                                    pthread_mutex_unlock(&sj_sync_lock);
+                                }
+                                continue;
+                            }
+
+                            /* Download needed */
+                            if (!sj_sync_have_space(want_sz)) { disk_full = true; break; }
+                            if (!sj_sync_mkdirs_real(dir)) { errors++; continue; }
+
+                            const char *base = strrchr(srel, '/');
+                            base = base ? base + 1 : srel;
+                            pthread_mutex_lock(&sj_sync_lock);
+                            sj_sync.st.done_files = done_f;
+                            sj_sync.st.done_bytes = done_b;
+                            snprintf(sj_sync.st.cur, sizeof sj_sync.st.cur, "%s", base);
+                            sj_sync.st.seq++;
+                            pthread_mutex_unlock(&sj_sync_lock);
+
+                            long long have = 0;
+                            if (stat(part, &st) == 0 && S_ISREG(st.st_mode))
+                            {
+                                if (want_sz > 0 && (uint64_t)st.st_size == want_sz && !sj_is_answer(part))
+                                    have = (long long)want_sz; /* already finished prior to rename */
+                                else if ((uint64_t)st.st_size < want_sz)
+                                    have = (long long)st.st_size;
+                                else
+                                    unlink(part);
+                            }
+
+                            bool file_ok = false;
+                            if (have > 0 && (uint64_t)have == want_sz)
+                            {
+                                file_ok = true;
+                            }
+                            else
+                            {
+                                char id_enc[96], dparams[128], durl[1024], rhdr[64] = "";
+                                lj_enc(id_enc, sizeof id_enc, f_id);
+                                snprintf(dparams, sizeof dparams, "id=%s", id_enc);
+                                if (have > 0) snprintf(rhdr, sizeof rhdr, "Range: bytes=%lld-\r\n", have);
+                                if (sj_url(durl, sizeof durl, &srv, "download.view", dparams, false))
+                                {
+                                    struct sl_net_req dr;
+                                    memset(&dr, 0, sizeof dr);
+                                    struct sj_sync_sink_ctx dsc;
+                                    memset(&dsc, 0, sizeof dsc);
+                                    dsc.req = &dr; dsc.part_path = part; dsc.fd = -1;
+                                    dsc.have = have; dsc.base_done = done_b; dsc.last_report = have;
+                                    dr.method = "GET"; dr.url = durl; dr.ua = SL_SUB_UA;
+                                    dr.headers = rhdr[0] ? rhdr : NULL;
+                                    dr.timeout_ms = 30000;
+                                    dr.stop = &sj_sync_stop_flag;
+                                    dr.sink = sj_sync_file_sink; dr.ctx = &dsc;
+                                    int dcode = sl_net_http_req(&dr);
+                                    memset(durl, 0, sizeof durl);
+                                    if (dsc.fd >= 0) close(dsc.fd);
+                                    if ((dcode == 200 || dcode == 206) && !dsc.io_err &&
+                                        stat(part, &st) == 0 && (uint64_t)st.st_size == want_sz &&
+                                        !sj_is_answer(part))
+                                    {
+                                        file_ok = true;
+                                    }
+                                    else if (dcode == 404 || dcode == 410 || dcode == 403 || dcode == 401)
+                                    {
+                                        unlink(part);
+                                    }
+                                }
+                            }
+
+                            if (file_ok && rename(part, full) == 0)
+                            {
+                                if (want_mt > 0)
+                                {
+                                    struct utimbuf ut = { (time_t)want_mt, (time_t)want_mt };
+                                    (void)utime(full, &ut);
+                                }
+                                downloaded++;
+                                lib_batch++;
+                                done_f++;
+                                done_b += (long long)want_sz;
+                                if (f_cid[0] && strcmp(dir, last_dir) != 0)
+                                {
+                                    snprintf(last_dir, sizeof last_dir, "%s", dir);
+                                    sj_sync_cover_once(&srv, dir, f_cid, f_cext);
+                                }
+                                pthread_mutex_lock(&sj_sync_lock);
+                                sj_sync.st.done_files = done_f;
+                                sj_sync.st.downloaded = downloaded;
+                                sj_sync.st.done_bytes = done_b;
+                                if (lib_batch >= 50) { sj_sync.st.lib_seq++; lib_batch = 0; }
+                                sj_sync.st.seq++;
+                                pthread_mutex_unlock(&sj_sync_lock);
+                            }
+                            else
+                            {
+                                errors++;
+                                pthread_mutex_lock(&sj_sync_lock);
+                                sj_sync.st.errors = errors;
+                                sj_sync.st.seq++;
+                                pthread_mutex_unlock(&sj_sync_lock);
+                                if (errors >= 8) break; /* network probably dropped */
+                            }
+                        }
+                        if (mf) fclose(mf);
+                        if (sf) fclose(sf);
+
+                        int deleted = 0;
+                        if (!sj_sync_stop_flag && !low_batt && !disk_full && errors == 0)
+                        {
+                            ok_pass = true;
+                            if (cfg.delete_missing)
+                                deleted = sj_sync_mirror_delete(dest_real, idx_real, seen_real);
+                            (void)rename(seen_real, idx_real);
+                            if (downloaded > 0 || deleted > 0)
+                                snprintf(final_msg, sizeof final_msg, "Synced %d new%s",
+                                         downloaded, deleted ? " (cleaned old)" : "");
+                            else
+                                snprintf(final_msg, sizeof final_msg, "Up to date (%d tracks)", skipped);
+                        }
+                        else
+                        {
+                            unlink(seen_real);
+                            if (disk_full) snprintf(final_msg, sizeof final_msg, "SD card almost full");
+                            else if (low_batt) snprintf(final_msg, sizeof final_msg,
+                                                        cfg.mode == SL_SUB_SYNC_CHARGE ? "Paused (unplugged)" : "Paused (low battery)");
+                            else if (sj_sync_stop_flag) snprintf(final_msg, sizeof final_msg, "Stopped");
+                            else snprintf(final_msg, sizeof final_msg, "Paused (%d errors)", errors);
+                        }
+                        pthread_mutex_lock(&sj_sync_lock);
+                        sj_sync.st.done_files = done_f;
+                        sj_sync.st.downloaded = downloaded;
+                        sj_sync.st.skipped = skipped;
+                        sj_sync.st.deleted = deleted;
+                        sj_sync.st.errors = errors;
+                        sj_sync.st.done_bytes = done_b;
+                        if (downloaded > 0 || deleted > 0) sj_sync.st.lib_seq++;
+                        pthread_mutex_unlock(&sj_sync_lock);
+                        sl_log("subsync: done ok=%d dl=%d skip=%d del=%d err=%d (%s)",
+                               ok_pass, downloaded, skipped, deleted, errors, final_msg);
+                    }
+                }
+            }
+        }
+    }
+    memset(&srv, 0, sizeof srv);
+
+    pthread_mutex_lock(&sj_sync_lock);
+    sj_sync.running = false;
+    sj_sync.st.running = false;
+    sj_sync.st.stopping = false;
+    sj_sync.st.cur[0] = '\0';
+    snprintf(sj_sync.st.msg, sizeof sj_sync.st.msg, "%s", final_msg);
+    if (ok_pass) sj_sync.st.last_ok_ts = (long long)time(NULL);
+    sj_sync.last_done_ms = sj_ms();
+    sj_sync.auto_due_ms = ok_pass ? 0 : (sj_ms() + 600000u); /* retry failed auto pass in 10 min */
+    sj_sync.st.seq++;
+    pthread_mutex_unlock(&sj_sync_lock);
+    return NULL;
+}
+static bool sj_sync_start_internal(bool is_auto)
+{
+    pthread_mutex_lock(&sj_sync_lock);
+    sj_sync_cfg_load_locked();
+    if (sj_sync.running) { pthread_mutex_unlock(&sj_sync_lock); return true; }
+    if (is_auto && (sj_sync.cfg.mode == SL_SUB_SYNC_OFF || !sj_sync_power_ok_locked(true)))
+    { pthread_mutex_unlock(&sj_sync_lock); return false; }
+    if (sj_sync.has_thread)
+    {
+        pthread_t old = sj_sync.thread;
+        sj_sync.has_thread = false;
+        pthread_mutex_unlock(&sj_sync_lock);
+        pthread_join(old, NULL);
+        pthread_mutex_lock(&sj_sync_lock);
+        if (sj_sync.running) { pthread_mutex_unlock(&sj_sync_lock); return true; }
+    }
+    sj_sync_stop_flag = false;
+    sj_sync.auto_run = is_auto;
+    sj_sync.running = true;
+    sj_sync.st.running = true;
+    sj_sync.st.stopping = false;
+    sj_sync.auto_due_ms = 0;
+    sj_sync.st.seq++;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 128 * 1024);
+    bool ok = pthread_create(&sj_sync.thread, &a, sj_sync_worker, NULL) == 0;
+    pthread_attr_destroy(&a);
+    if (ok) sj_sync.has_thread = true;
+    else { sj_sync.running = false; sj_sync.st.running = false; }
+    pthread_mutex_unlock(&sj_sync_lock);
+    return ok;
+}
+static void sj_sync_on_online(bool up, bool was)
+{
+    if (!up) { sl_sub_sync_stop(); return; }
+    if (up && !was)
+    {
+        pthread_mutex_lock(&sj_sync_lock);
+        sj_sync_cfg_load_locked();
+        if (sj_sync.cfg.mode != SL_SUB_SYNC_OFF && !sj_sync.running)
+            sj_sync.auto_due_ms = sj_ms() + 5000u;
+        pthread_mutex_unlock(&sj_sync_lock);
+    }
+}
+static void sj_sync_on_hold(bool hold)
+{
+    if (hold)
+    {
+        sl_sub_sync_stop();
+        pthread_mutex_lock(&sj_sync_lock);
+        bool has = sj_sync.has_thread;
+        pthread_t th = sj_sync.thread;
+        if (has) sj_sync.has_thread = false;
+        pthread_mutex_unlock(&sj_sync_lock);
+        if (has) pthread_join(th, NULL);
+    }
+}
+static void sj_sync_tick(void)
+{
+    bool online = false, hold = false, have_srv = false;
+    pthread_mutex_lock(&sj_lock);
+    online = sj.online; hold = sj.hold;
+    if (online && !hold) have_srv = sj_srv_find(0) != NULL;
+    pthread_mutex_unlock(&sj_lock);
+    if (!online || hold || !have_srv) return;
+
+    bool should_start = false;
+    uint32_t now = sj_ms();
+    pthread_mutex_lock(&sj_sync_lock);
+    sj_sync_cfg_load_locked();
+    if (!sj_sync.running && sj_sync.cfg.mode != SL_SUB_SYNC_OFF && sj_sync_power_ok_locked(true))
+    {
+        if (sj_sync.auto_due_ms && (int32_t)(now - sj_sync.auto_due_ms) >= 0)
+            should_start = true;
+        else if (sj_sync.last_done_ms && (uint32_t)(now - sj_sync.last_done_ms) >= 1800000u)
+            should_start = true;
+    }
+    pthread_mutex_unlock(&sj_sync_lock);
+    if (should_start) sj_sync_start_internal(true);
+}
+static bool sj_sync_is_busy(void)
+{
+    pthread_mutex_lock(&sj_sync_lock);
+    bool r = sj_sync.running;
+    pthread_mutex_unlock(&sj_sync_lock);
+    return r;
+}
+void sl_sub_sync_cfg_get(struct sl_sub_sync_cfg *out)
+{
+    pthread_mutex_lock(&sj_sync_lock);
+    sj_sync_cfg_load_locked();
+    if (out) *out = sj_sync.cfg;
+    pthread_mutex_unlock(&sj_sync_lock);
+}
+bool sl_sub_sync_cfg_set(const struct sl_sub_sync_cfg *cfg)
+{
+    if (!cfg) return false;
+    struct sl_sub_sync_cfg clean;
+    memset(&clean, 0, sizeof clean);
+    clean.mode = (cfg->mode >= SL_SUB_SYNC_OFF && cfg->mode <= SL_SUB_SYNC_CHARGE) ? cfg->mode : SL_SUB_SYNC_OFF;
+    clean.delete_missing = cfg->delete_missing;
+    sj_sync_norm_dest(cfg->dest, clean.dest, sizeof clean.dest);
+    sj_sync_norm_remote(cfg->remote, clean.remote, sizeof clean.remote);
+
+    char buf[512];
+    int n = snprintf(buf, sizeof buf, "mode=%d\ndelete=%d\ndest=%s\nremote=%s\n",
+                     clean.mode, clean.delete_missing ? 1 : 0, clean.dest, clean.remote);
+    if (n <= 0 || n >= (int)sizeof buf) return false;
+
+    pthread_mutex_lock(&sj_lock);
+    bool hold = sj.hold;
+    pthread_mutex_unlock(&sj_lock);
+    if (hold) return false;
+
+    pj_mkdirs(SL_SUB_STATE);
+    if (!pj_write(SJ_SYNC_CFG, buf, (size_t)n)) return false;
+
+    pthread_mutex_lock(&sj_sync_lock);
+    sj_sync.cfg = clean;
+    sj_sync.cfg_read = true;
+    if (clean.mode != SL_SUB_SYNC_OFF && !sj_sync.running)
+        sj_sync.auto_due_ms = sj_ms() + 3000u;
+    sj_sync.st.seq++;
+    pthread_mutex_unlock(&sj_sync_lock);
+    return true;
+}
+void sl_sub_sync_status(struct sl_sub_sync_status *out)
+{
+    pthread_mutex_lock(&sj_sync_lock);
+    if (out) *out = sj_sync.st;
+    pthread_mutex_unlock(&sj_sync_lock);
+}
+bool sl_sub_sync_start(void) { return sj_sync_start_internal(false); }
+void sl_sub_sync_stop(void)
+{
+    sj_sync_stop_flag = true;
+    pthread_mutex_lock(&sj_sync_lock);
+    if (sj_sync.running && !sj_sync.st.stopping)
+    {
+        sj_sync.st.stopping = true;
+        sj_sync.st.seq++;
+    }
+    pthread_mutex_unlock(&sj_sync_lock);
+}
+void sl_sub_sync_power(int battery_pct, bool charging)
+{
+    pthread_mutex_lock(&sj_sync_lock);
+    bool was_chg = sj_sync.charging;
+    sj_sync.battery_pct = battery_pct;
+    sj_sync.charging = charging;
+    sj_sync.power_known = true;
+    if (charging && !was_chg && sj_sync.cfg_read &&
+        sj_sync.cfg.mode != SL_SUB_SYNC_OFF && !sj_sync.running)
+    {
+        sj_sync.auto_due_ms = sj_ms() + 3000u;
+    }
+    pthread_mutex_unlock(&sj_sync_lock);
+}
+
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
 void sl_sub_test_forget(void)
 {
+    sj_sync_on_hold(true);
+    pthread_mutex_lock(&sj_sync_lock);
+    sj_sync.cfg_read = false;
+    sj_sync.auto_due_ms = sj_sync.last_done_ms = 0;
+    memset(&sj_sync.st, 0, sizeof sj_sync.st);
+    pthread_mutex_unlock(&sj_sync_lock);
     pthread_mutex_lock(&sj_lock);
     for (int tries = 0; sj.up && tries < 400; tries++)
     {

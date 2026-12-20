@@ -15,8 +15,10 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
+#include <utime.h>
 #ifdef __linux__
 #include <sys/resource.h>
 #include <sys/syscall.h>

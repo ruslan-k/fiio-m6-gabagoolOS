@@ -162,6 +162,31 @@ bool sl_sub_art_have(const char *cover);
 bool sl_sub_scrobble(const char *path, uint32_t when, bool submission);
 bool sl_sub_star(int kind, const char *id, bool on);
 
+/* full library sync (server -> local SD folder, no 16 GB cache cap) */
+enum { SL_SUB_SYNC_OFF = 0, SL_SUB_SYNC_WIFI = 1, SL_SUB_SYNC_CHARGE = 2 };
+struct sl_sub_sync_cfg {
+    int  mode;           /* SL_SUB_SYNC_OFF, _WIFI, _CHARGE */
+    bool delete_missing; /* mirror deletions of previously-synced tracks */
+    char dest[128];      /* local folder on SD card, e.g. "/Music" */
+    char remote[160];    /* remote path on server, e.g. "Music" or "Albums" */
+};
+struct sl_sub_sync_status {
+    unsigned seq;
+    unsigned lib_seq;    /* bumps when new/deleted tracks warrant a library scan */
+    bool running, stopping;
+    int  total_files, done_files, downloaded, skipped, deleted, errors;
+    long long total_bytes, done_bytes;
+    long long last_ok_ts;
+    char cur[96];        /* current file being downloaded */
+    char msg[96];        /* status / error summary */
+};
+void sl_sub_sync_cfg_get(struct sl_sub_sync_cfg *out);
+bool sl_sub_sync_cfg_set(const struct sl_sub_sync_cfg *cfg);
+void sl_sub_sync_status(struct sl_sub_sync_status *out);
+bool sl_sub_sync_start(void);
+void sl_sub_sync_stop(void);
+void sl_sub_sync_power(int battery_pct, bool charging);
+
 /* pure helpers, for the tests */
 void sl_sub_token(const char *secret, const char *salt, char out[33]);
 void sl_sub_file_name(char *out, size_t n, int disc, int track, const char *title, const char *ext);

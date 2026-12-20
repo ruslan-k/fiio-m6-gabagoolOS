@@ -324,6 +324,7 @@ static void db_update_begin(bool show)
     if (db_update_state != DBU_IDLE)
     {
         if (show) { dbu_build(); dbu_refresh(); }   /* back to the update screen */
+        else if (db_check_quiet) { db_check_again = true; }
         else notify_ex(NS_LIBRARY, NOTE_INFO, 0, NA_NONE, "library", "Already updating your library");
         return;
     }

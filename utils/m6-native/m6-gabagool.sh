@@ -119,9 +119,10 @@ mkdir -p /run/m6-sd
 if ! grep -q ' /run/m6-sd vfat ' /proc/mounts; then
     mount -t vfat -o rw,nosuid,nodev,noexec,utf8,uid=1023,gid=1023,fmask=0007,dmask=0007 /dev/m6-sd-partition /run/m6-sd
 fi
-[ -r /run/m6-sd/Music/Floor1.mp3 ] && [ -d /run/m6-sd/.gabagoolos-m6 ] || {
+[ -d /run/m6-sd/.gabagoolos-m6 ] || {
     echo GABA_NATIVE_MEDIA_MISSING; exit 1;
 }
+mkdir -p /run/m6-sd/Music 2>/dev/null || true
 echo GABA_NATIVE_SD_READY
 /usr/sbin/m6-gaba-launch --self-test || { echo GABA_NATIVE_SANDBOX_FAIL; exit 1; }
 echo GABA_NATIVE_SANDBOX_OK

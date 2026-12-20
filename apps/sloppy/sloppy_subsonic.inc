@@ -660,8 +660,12 @@ static void sub_card_words(char *b, size_t n)
     sl_count(c, sizeof c, songs, "%s song", "%s songs");
     sub_join(b, n, c);
     sub_size(u, sizeof u, used);
-    sub_size(l, sizeof l, limit);
-    snprintf(c, sizeof c, "%s / %s", u, l);
+    if (limit > 0)
+    {
+        sub_size(l, sizeof l, limit);
+        snprintf(c, sizeof c, "%s / %s", u, l);
+    }
+    else snprintf(c, sizeof c, "%s / %s", u, sl_tr("No limit"));
     sub_join(b, n, c);
 }
 static void sub_home_fill(struct sub_view *v)
@@ -799,8 +803,12 @@ static void sub_offline_fill(struct sub_view *v)
     lv_obj_t *card = opt_card(body, NULL, NULL);
     char b[120], u[24], l[24];
     sub_size(u, sizeof u, used);
-    sub_size(l, sizeof l, limit);
-    snprintf(b, sizeof b, sl_tr("%s of %s"), u, l);
+    if (limit > 0)
+    {
+        sub_size(l, sizeof l, limit);
+        snprintf(b, sizeof b, sl_tr("%s of %s"), u, l);
+    }
+    else snprintf(b, sizeof b, "%s  \xc2\xb7  %s", u, sl_tr("No limit"));
     lv_obj_t *t = text(card, b, &ss_semibold_23, C_TEXT);
     set_align(t);
     lv_obj_set_width(t, lv_pct(100));
@@ -1330,18 +1338,20 @@ static void sub_counted(const struct sl_play *p, uint32_t len_ms)
     if (sl_scrob_counts(p->ms, len_ms)) sl_sub_scrobble(sub_heard.path, p->when, true);
 }
 
-/* ---- Settings > Music servers: the servers, the quality, the room on the card */
+/* ---- Settings > Music servers: the servers, library sync, the quality, the room on the card */
 static lv_obj_t *sub_srv_obj, *sub_edit_obj, *sub_url_ta, *sub_user_ta, *sub_pass_ta, *sub_test_line;
 static uint32_t sub_edit_id;
 static bool sub_want_test, sub_test_save;
 static unsigned sub_test_from;
 static void sub_edit_page(uint32_t id);
+static void sub_sync_page(void);
 static void sub_srv_fill(lv_obj_t *body);
 static lv_obj_t *sub_srv_body;
 static void sub_refill_srv(void *unused);
 static void sub_srv_cb(lv_event_t *e) { sub_edit_page((uint32_t)(uintptr_t)lv_event_get_user_data(e)); }
+static void sub_sync_open_cb(lv_event_t *e) { (void)e; sub_sync_page(); }
 static void sub_quality_pick(int k) { struct sl_sub_prefs p; sl_sub_prefs(&p); p.quality = k; sl_sub_prefs_set(&p); }
-static const int sub_gbs[] = { 1, 2, 4, 8, 16 };
+static const int sub_gbs[] = { 4, 16, 64, 256, 0 };
 static void sub_room_pick(int k)
 {
     struct sl_sub_prefs p;
@@ -1351,6 +1361,29 @@ static void sub_room_pick(int k)
     if (sub_srv_body) lv_async_call((lv_async_cb_t)sub_refill_srv, NULL);
 }
 static void sub_srv_clear_cb(lv_event_t *e) { (void)e; sl_sub_clear(); toast("Removed from the card"); }
+static void sub_sync_summary(char *out, size_t cap)
+{
+    struct sl_sub_sync_cfg cfg;
+    struct sl_sub_sync_status st;
+    sl_sub_sync_cfg_get(&cfg);
+    sl_sub_sync_status(&st);
+    const char *m = cfg.mode == SL_SUB_SYNC_WIFI ? "Auto (Wi-Fi)" :
+                    cfg.mode == SL_SUB_SYNC_CHARGE ? "Auto (Charge)" : "Manual";
+    if (st.running)
+    {
+        char du[24], tu[24];
+        sub_size(du, sizeof du, st.done_bytes);
+        sub_size(tu, sizeof tu, st.total_bytes);
+        if (st.total_files > 0)
+            snprintf(out, cap, "%d/%d  \xc2\xb7  %s / %s", st.done_files, st.total_files, du, tu);
+        else
+            snprintf(out, cap, "%s", st.msg[0] ? st.msg : "Checking server...");
+    }
+    else if (st.msg[0])
+        snprintf(out, cap, "%s  \xc2\xb7  %s  \xc2\xb7  %s", m, cfg.dest, st.msg);
+    else
+        snprintf(out, cap, "%s  \xc2\xb7  %s \xe2\x86\x90 %s", m, cfg.dest, cfg.remote[0] ? cfg.remote : "Music");
+}
 static void sub_srv_fill(lv_obj_t *body)
 {
     struct sl_sub_server s[SL_SUB_SERVERS];
@@ -1365,6 +1398,14 @@ static void sub_srv_fill(lv_obj_t *body)
                      s[i].id == act ? sl_tr("In use") : NULL, sub_srv_cb, (void *)(uintptr_t)s[i].id);
     }
     if (n < SL_SUB_SERVERS) set_link_sub(g, LV_SYMBOL_PLUS, SUB_TINT, "Add a server", "Navidrome, Jellyfin, Emby, Subsonic and more", NULL, sub_srv_cb, (void *)0);
+    if (n > 0)
+    {
+        char sline[180];
+        sub_sync_summary(sline, sizeof sline);
+        g = set_group(body, "Library sync");
+        set_link_sub(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Sync Music to SD", sline, NULL, sub_sync_open_cb, NULL);
+        opt_note(body, "Copies tracks from your KorraOS server directly into your SD card's Music folder with no 16 GB limit.");
+    }
     struct sl_sub_prefs p;
     sl_sub_prefs(&p);
     g = set_group(body, "Quality");
@@ -1372,7 +1413,7 @@ static void sub_srv_fill(lv_obj_t *body)
     opt_chips(g, q, 3, p.quality, sub_quality_pick);
     opt_note(body, "Original is the file as it is on the server. MP3 and Opus are made smaller by the server as the song comes; Opus needs a server that can make it.");
     g = set_group(body, "Room on the card");
-    static const char *const gb[] = { "1 GB", "2 GB", "4 GB", "8 GB", "16 GB" };
+    static const char *const gb[] = { "4 GB", "16 GB", "64 GB", "256 GB", "No limit" };
     int sel = 1;
     for (int i = 0; i < (int)ARRAYLEN(sub_gbs); i++) if (sub_gbs[i] == p.limit_gb) sel = i;
     opt_chips(g, gb, ARRAYLEN(sub_gbs), sel, sub_room_pick);
@@ -1380,7 +1421,7 @@ static void sub_srv_fill(lv_obj_t *body)
     sub_card_words(card, sizeof card);
     set_info(g, LV_SYMBOL_DOWNLOAD, 0x08869f, "Downloaded", card, true);   /* a darker teal: no tap, so its icon needs 3:1 */
     set_danger(g, LV_SYMBOL_TRASH, "Remove songs not kept offline", sub_srv_clear_cb, NULL);
-    opt_note(body, "Songs come down to the Subsonic folder on the card and play from there. They stay out of the music library, so nothing shows twice.");
+    opt_note(body, "Songs played directly in Subsonic go to the Subsonic cache folder. Use Library sync above to mirror your full library into Music.");
     abs_srv_group(body);                  /* Audiobookshelf's, beside them (sloppy_abs.inc) */
 }
 static void sub_refill_srv(void *unused)
@@ -1530,6 +1571,194 @@ static void sub_edit_page(uint32_t id)
     }
     page_push(p);
 }
+static lv_obj_t *sub_sync_obj, *sub_sync_dest_ta, *sub_sync_remote_ta;
+static lv_obj_t *sub_sync_st_lbl, *sub_sync_cur_lbl, *sub_sync_bar, *sub_sync_btn_lbl;
+static struct sl_sub_sync_status sub_sync_st;
+
+static void sub_sync_focus(lv_obj_t *ta)
+{
+    lv_obj_t *all[2] = { sub_sync_dest_ta, sub_sync_remote_ta };
+    for (int i = 0; i < 2; i++) if (all[i] && all[i] != ta) lv_obj_remove_state(all[i], LV_STATE_FOCUSED);
+    if (ta) lv_obj_add_state(ta, LV_STATE_FOCUSED);
+    if (sub_sync_obj && ta) kb_retarget(kb_of_page(sub_sync_obj), ta);
+}
+static void sub_sync_field_cb(lv_event_t *e) { sub_sync_focus(lv_event_get_current_target(e)); }
+static void sub_sync_deleted(lv_event_t *e)
+{
+    if (lv_event_get_current_target(e) != sub_sync_obj) return;
+    sub_sync_obj = sub_sync_dest_ta = sub_sync_remote_ta = NULL;
+    sub_sync_st_lbl = sub_sync_cur_lbl = sub_sync_bar = sub_sync_btn_lbl = NULL;
+}
+static void sub_sync_refresh_live(void)
+{
+    if (!sub_sync_obj) return;
+    struct sl_sub_sync_status st;
+    struct sl_sub_sync_cfg cfg;
+    sl_sub_sync_status(&st);
+    sl_sub_sync_cfg_get(&cfg);
+    char b[160];
+    if (st.running)
+    {
+        char du[24], tu[24];
+        sub_size(du, sizeof du, st.done_bytes);
+        sub_size(tu, sizeof tu, st.total_bytes);
+        if (st.total_files > 0)
+            snprintf(b, sizeof b, "%d / %d tracks  \xc2\xb7  %s / %s", st.done_files, st.total_files, du, tu);
+        else
+            snprintf(b, sizeof b, "%s", st.msg[0] ? st.msg : "Checking server...");
+    }
+    else if (st.msg[0])
+        snprintf(b, sizeof b, "%s", st.msg);
+    else
+        snprintf(b, sizeof b, "%s \xe2\x86\x90 %s", cfg.dest, cfg.remote[0] ? cfg.remote : "Music");
+    if (sub_sync_st_lbl) lv_label_set_text(sub_sync_st_lbl, b);
+    if (sub_sync_cur_lbl)
+    {
+        if (st.running && st.cur[0])
+        {
+            char c[128];
+            snprintf(c, sizeof c, "Downloading: %s", st.cur);
+            lv_label_set_text(sub_sync_cur_lbl, c);
+        }
+        else if (st.total_files > 0)
+        {
+            char c[128];
+            snprintf(c, sizeof c, "New: %d  \xc2\xb7  Skipped: %d%s", st.downloaded, st.skipped, st.errors ? "  \xc2\xb7  Errors" : "");
+            lv_label_set_text(sub_sync_cur_lbl, c);
+        }
+        else lv_label_set_text(sub_sync_cur_lbl, "Ready to sync over Wi-Fi");
+    }
+    if (sub_sync_bar)
+    {
+        int32_t v = 0;
+        if (st.total_bytes > 0) v = (int32_t)LV_MIN(1000, st.done_bytes * 1000 / st.total_bytes);
+        else if (st.total_files > 0) v = (int32_t)LV_MIN(1000, (long long)st.done_files * 1000 / st.total_files);
+        lv_bar_set_value(sub_sync_bar, v, LV_ANIM_OFF);
+    }
+    if (sub_sync_btn_lbl)
+        lv_label_set_text(sub_sync_btn_lbl, st.running ? (st.stopping ? "Stopping..." : "Stop sync") : "Sync now");
+}
+static void sub_sync_save_paths(bool quiet)
+{
+    if (!sub_sync_dest_ta || !sub_sync_remote_ta) return;
+    struct sl_sub_sync_cfg cfg;
+    sl_sub_sync_cfg_get(&cfg);
+    snprintf(cfg.dest, sizeof cfg.dest, "%s", sl_ta_text(sub_sync_dest_ta));
+    snprintf(cfg.remote, sizeof cfg.remote, "%s", sl_ta_text(sub_sync_remote_ta));
+    if (sl_sub_sync_cfg_set(&cfg))
+    {
+        sl_sub_sync_cfg_get(&cfg);
+        lv_textarea_set_text(sub_sync_dest_ta, cfg.dest);
+        lv_textarea_set_text(sub_sync_remote_ta, cfg.remote);
+        if (!quiet) toast("Sync paths saved");
+        sub_sync_refresh_live();
+        if (sub_srv_body) lv_async_call((lv_async_cb_t)sub_refill_srv, NULL);
+    }
+    else if (!quiet) toast_warn("Couldn't save sync paths");
+}
+static void sub_sync_save_cb(lv_event_t *e) { (void)e; sub_sync_save_paths(false); }
+static void sub_sync_mode_pick(int k)
+{
+    struct sl_sub_sync_cfg cfg;
+    sl_sub_sync_cfg_get(&cfg);
+    cfg.mode = k;
+    sl_sub_sync_cfg_set(&cfg);
+    if (sub_srv_body) lv_async_call((lv_async_cb_t)sub_refill_srv, NULL);
+}
+static void sub_sync_del_pick(int on)
+{
+    struct sl_sub_sync_cfg cfg;
+    sl_sub_sync_cfg_get(&cfg);
+    cfg.delete_missing = on != 0;
+    sl_sub_sync_cfg_set(&cfg);
+}
+static void sub_sync_go_cb(lv_event_t *e)
+{
+    (void)e;
+    struct sl_sub_sync_status st;
+    sl_sub_sync_status(&st);
+    if (st.running)
+    {
+        sl_sub_sync_stop();
+        sub_sync_refresh_live();
+        return;
+    }
+    sub_sync_save_paths(true);
+    if (!sub_wifi_up()) { toast("Join a Wi-Fi network first"); return; }
+    if (!sl_sub_server(0, NULL)) { toast("Add a server first"); return; }
+    if (!sl_sub_sync_start()) { toast_warn("Couldn't start sync"); return; }
+    sub_sync_refresh_live();
+}
+static void sub_sync_page(void)
+{
+    if (page_bring_back(sub_sync_obj)) return;
+    struct sl_sub_sync_cfg cfg;
+    sl_sub_sync_cfg_get(&cfg);
+    lv_obj_t *p, *body = page_new("Library sync", &p);
+    sub_sync_obj = p;
+    lv_obj_add_event_cb(p, sub_sync_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_set_style_pad_bottom(body, WF_KB_H + SL_GUTTER, 0);
+
+    lv_obj_t *card = opt_card(body, NULL, NULL);
+    sub_sync_st_lbl = text(card, "", &ss_semibold_18, C_TEXT);
+    lv_obj_set_width(sub_sync_st_lbl, lv_pct(100));
+    lv_label_set_long_mode(sub_sync_st_lbl, LV_LABEL_LONG_WRAP);
+    sub_sync_bar = lv_bar_create(card);
+    lv_obj_set_size(sub_sync_bar, lv_pct(100), 10);
+    lv_bar_set_range(sub_sync_bar, 0, 1000);
+    lv_obj_set_style_radius(sub_sync_bar, SL_R_FULL, 0);
+    lv_obj_set_style_radius(sub_sync_bar, SL_R_FULL, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(sub_sync_bar, lv_color_hex(C_CARD_P), 0);
+    lv_obj_set_style_bg_opa(sub_sync_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(sub_sync_bar, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_margin_ver(sub_sync_bar, SL_SP_S, 0);
+    sub_sync_cur_lbl = text(card, "", &ss_regular_16, C_SUB);
+    lv_obj_set_width(sub_sync_cur_lbl, lv_pct(100));
+    lv_label_set_long_mode(sub_sync_cur_lbl, LV_LABEL_LONG_DOT);
+
+    lv_obj_t *g = set_group(body, NULL);
+    lv_obj_t *btn = set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Sync now", NULL, sub_sync_go_cb, NULL);
+    /* Remember label child for live toggle between Sync now / Stop sync */
+    for (uint32_t i = 0; i < lv_obj_get_child_count(btn); i++)
+    {
+        lv_obj_t *ch = lv_obj_get_child(btn, i);
+        if (lv_obj_check_type(ch, &lv_label_class) && !strcmp(lv_label_get_text(ch), "Sync now"))
+        { sub_sync_btn_lbl = ch; break; }
+    }
+
+    g = set_group(body, "Auto-sync");
+    static const char *const modes[] = { "Off", "On Wi-Fi", "Wi-Fi + Charge" };
+    opt_chips(g, modes, 3, cfg.mode, sub_sync_mode_pick);
+    set_switch(g, "Mirror deletions", "Remove locally synced tracks deleted on server", cfg.delete_missing, sub_sync_del_pick);
+
+    g = set_group(body, "SD CARD FOLDER");
+    sub_sync_dest_ta = set_field(g);
+    lv_obj_remove_state(sub_sync_dest_ta, LV_STATE_FOCUSED);
+    sl_ta_hint(sub_sync_dest_ta, "/Music");
+    lv_textarea_set_max_length(sub_sync_dest_ta, 120);
+    lv_textarea_set_text(sub_sync_dest_ta, cfg.dest);
+    lv_obj_add_flag(sub_sync_dest_ta, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(sub_sync_dest_ta, sub_sync_field_cb, LV_EVENT_PRESSED, NULL);
+
+    g = set_group(body, "SERVER PATH");
+    sub_sync_remote_ta = set_field(g);
+    lv_obj_remove_state(sub_sync_remote_ta, LV_STATE_FOCUSED);
+    sl_ta_hint(sub_sync_remote_ta, "Music or Albums (blank = all Music)");
+    lv_textarea_set_max_length(sub_sync_remote_ta, 150);
+    lv_textarea_set_text(sub_sync_remote_ta, cfg.remote);
+    lv_obj_add_flag(sub_sync_remote_ta, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(sub_sync_remote_ta, sub_sync_field_cb, LV_EVENT_PRESSED, NULL);
+
+    g = set_group(body, NULL);
+    set_action(g, LV_SYMBOL_OK, 0x3aa856, "Save paths", NULL, sub_sync_save_cb, NULL);
+    opt_note(body, "Syncs incrementally with resume (no 16 GB limit) directly into your chosen SD folder and updates the local Music library automatically.");
+
+    wf_kb_build(p, sub_sync_dest_ta, KB_PASSWORD, sub_sync_save_cb, "Save");
+    sub_sync_focus(sub_sync_dest_ta);
+    sub_sync_refresh_live();
+    page_push(p);
+}
+
 static bool sub_need_server(void)
 {
     if (sl_sub_server(0, NULL)) return true;
@@ -1540,7 +1769,28 @@ static bool sub_need_server(void)
 /* ---- the worker's news */
 static void sub_poll(void)
 {
+    static uint32_t sync_pwr_ms;
+    uint32_t now_ms = sl_ms();
+    if (!sync_pwr_ms || (uint32_t)(now_ms - sync_pwr_ms) >= 5000u)
+    {
+        sync_pwr_ms = now_ms ? now_ms : 1;
+        sl_sub_sync_power(battery_level(), charger_inserted());
+    }
     sl_sub_poll();
+    struct sl_sub_sync_status sy;
+    sl_sub_sync_status(&sy);
+    if (sy.seq != sub_sync_st.seq)
+    {
+        unsigned old_lib = sub_sync_st.lib_seq;
+        sub_sync_st = sy;
+        if (sub_sync_obj) sub_sync_refresh_live();
+        if (sub_srv_body) lv_async_call((lv_async_cb_t)sub_refill_srv, NULL);
+        if (sy.lib_seq != old_lib)
+        {
+            if (lib_state == SL_LIB_NO_DB) tagcache_rebuild();
+            else { db_check_quiet = true; db_update_begin(false); }
+        }
+    }
     struct sl_sub_status s;
     sl_sub_status(&s);
     /* the song playing now, if it is the server's */
