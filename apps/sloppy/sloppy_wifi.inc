@@ -455,12 +455,6 @@ static bool sleep_streams_on(void);
 /* true: the tick has nothing else to do */
 static bool wf_rest_tick(void)
 {
-#ifdef FIIO_M6_LINUX
-    /* On M6 the Wi-Fi radio is managed by the host OS/supplicant and serves
-     * SSH/diagnostics; do not tear down the association automatically when the
-     * screen goes dark. Explicit user Wi-Fi Off still calls sl_net_wifi_power(0). */
-    return false;
-#endif
     static bool was_dark;
     uint32_t now = sl_ms();
     if (!global_settings.sloppy_wifi) { wf_resting = was_dark = false; return false; }
@@ -472,6 +466,12 @@ static bool wf_rest_tick(void)
                     /* internet radio stopped three minutes into a dark screen, and a
                      * podcast, server or book download was cut the same way */
                     !sleep_streams_on() && !sl_pod_busy() && !sl_sub_busy() && !sl_abs_busy() && !sl_ota_busy();
+#ifdef FIIO_M6_LINUX
+        /* On M6 keep Wi-Fi up while an SSH session is connected; otherwise let
+         * the radio rest after 3 min dark (30 s in Low Battery Mode) and
+         * reconnect automatically when the screen wakes. */
+        if (idle && sl_net_ssh_active()) idle = false;
+#endif
         uint32_t after = sl_lowbat() ? WF_REST_LOWBAT_MS : WF_REST_AFTER_MS;
         if (idle && !wf_resting && now - wf_dark_since >= after)
         {
@@ -490,6 +490,7 @@ static bool wf_rest_tick(void)
         wf_resting = false;
         wf_power_failures = 0;
         wf_arg_on = true;
+        wf_next_status = now + 3000;
         wf_begin(WF_JOB_POWER);
         sl_log("wifi: back on with the screen");
         return true;
@@ -565,7 +566,7 @@ static void wf_tick_update(void)
         return;
     }
     if (!wf_tick_timer) wf_tick_timer = lv_timer_create(wf_tick, 1000, NULL);
-    lv_timer_set_period(wf_tick_timer, audio ? 250 : (wallpaper_screen_dark && !wf_busy) ? 5000 : 1000);
+    lv_timer_set_period(wf_tick_timer, audio ? 250 : 1000);
     lv_timer_resume(wf_tick_timer);
 }
 static void wf_tick_start(void) { wf_tick_update(); }

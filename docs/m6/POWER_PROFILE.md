@@ -1,38 +1,38 @@
 # Power profiling on the FiiO M6
 
-Status: **unplugged playback + Wi-Fi power optimizations verified on hardware (`08ef1b24`, 2026-12-20), alongside earlier mid-SOC discharge matrix and 51-minute soak (`8263f254`, 2026-12-11/12); fine (<10 mA) comparative feature ranking remains NOT VALIDATED without an inline ammeter (`M6-B1b`).**
+Status: **unplugged playback + Wi-Fi power optimizations, SSH-aware Wi-Fi auto-rest, and tap-to-wake default OFF verified on hardware (`b5ae76ad`, 2026-12-20), alongside earlier mid-SOC discharge matrix and 51-minute soak (`8263f254`, 2026-12-11/12); fine (<10 mA) comparative feature ranking remains NOT VALIDATED without an inline ammeter (`M6-B1b`).**
 
-## 2026-12-20 — Unplugged Playback + Wi-Fi Battery Benchmark & Optimizations (`08ef1b24`)
+## 2026-12-20 — Unplugged Playback + Wi-Fi Battery Benchmark & Optimizations (`08ef1b24` → `b5ae76ad`)
 
-Measured unplugged on battery (`Discharging`, `ac/online=0`, `usb/online=0`, 3.5 mm jack, `/Music/zz-soak45.mp3` 44.1 kHz MP3, screen dark `bl_power=4`, `14800000.dsim=0.00/s`, Wi-Fi associated `operstate=up`, 802.11 `power_save=on (1)` confirmed via `nl80211`, zero SSH traffic during autonomous windows):
+Measured unplugged on battery (`Discharging`, `ac/online=0`, `usb/online=0`, 3.5 mm jack, `/Music/zz-soak45.mp3` 44.1 kHz MP3, screen dark `bl_power=4`, `14800000.dsim=0.00/s`, Wi-Fi 802.11 `power_save=on (1)` confirmed via `nl80211`, autonomous windows):
 
-| Metric | Baseline `v1.6.3-m6` (`c4ea1b7`, 11.97 min) | Optimized (`08ef1b24`, 6.03 min) | Delta |
+| Metric | Baseline `v1.6.3-m6` (`c4ea1b7`, Wi-Fi ON) | Optimized (`08ef1b24`, Wi-Fi ON) | Optimized + Auto-Rest (`b5ae76ad`, Wi-Fi resting, 1 Hz loop) |
 |---|---|---|---|
-| Battery current mean / median (`sec-fuelgauge`) | −96.0 / −93.5 mA *(range −151..−61)* | **−81.7 / −70.0 mA** *(range −134..−44)* | **−14.9% / −25.1%** |
-| Battery power mean / median | −397.1 / −386.5 mW | **−333.2 / −286.0 mW** | **−16.1% / −26.0%** |
-| Est. runtime (1200 mAh / 4560 mWh pack) | ~11.5–12.8 h *(11.5 h mW / 12.5 h mA)* | **~13.7–17.1 h** *(13.7 h mW / 14.7 h mean mA / 17.1 h med mA)* | **+2.2 to +4.3 h (+19–34%)** |
-| CPU min-freq (`137 MHz`) residency | 48.7% | **86.0%** | **+37.3 pp** |
-| CPU max-freq (`1014 MHz`) residency | 48.3% | **6.6%** | **−41.7 pp (−86%)** |
-| `cpu-sleep` (`state1`) residency & exits/s | cpu0 74.8% (131.9/s), cpu1 75.5% (115.5/s) | **cpu0 78.3% (53.6/s), cpu1 81.9% (39.6/s)** | **−59% / −66% exits** |
-| System context switches (`ctxt/s`) | 670.1 / s | **273.5 / s** | **−59.2%** |
-| System interrupts (`intr/s`) | 387.8 / s | **177.5 / s** | **−54.2%** |
-| Timer IRQs (`mct_tick0 + mct_tick1`) | 237.7 / s | **93.1 / s** | **−60.8%** |
-| Rescheduling IPI (`IPI0/s`) | 95.8 / s | **31.7 / s** | **−66.9%** |
-| Background forks (`forks/s`) | 2.21 / s | **0.22 / s** *(sampler sleep/snap only)* | **−90%** |
-| Player wakeups (`m6ui` / `tick_thread` / `m6pcm`) | 92.7 / 99.6 / 48.4 / s | **20.2 / 20.0 / 11.6 / s** | **−78% / −80% / −76%** |
-| `battery.csv` player `wakes/min` | ~14,750 / min | **~3,248 / min** | **−78.0%** |
-| Audio stability & memory | `RUNNING`, 0 XRUN, RSS 42.0 MB | **`RUNNING`, 0 XRUN (`avail_max=10240`), RSS 41.8 MB** | clean |
+| Battery current mean / median (`sec-fuelgauge`) | −96.0 / −93.5 mA *(−151..−61)* | **−81.7 / −70.0 mA** *(−134..−44)* | **−67.6 / −71.0 mA** *(−82..−46, −30% mean)* |
+| Battery power mean / median | −397.1 / −386.5 mW | **−333.2 / −286.0 mW** | **−272.2 / −286.0 mW** *(−31.5% mean)* |
+| Est. runtime (1200 mAh / 4560 mWh pack) | ~11.5–12.8 h | **~13.7–17.1 h** | **~16.8–17.8 h** *(+45–54% vs baseline)* |
+| CPU min-freq (`137 MHz`) residency | 48.7% | **86.0%** | **90.5%** *(+41.8 pp)* |
+| CPU max-freq (`1014 MHz`) residency | 48.3% | **6.6%** | **5.3%** *(−43.0 pp / −89%)* |
+| `cpu-sleep` (`state1`) exits/s (`cpu0` / `cpu1`) | 131.9 / 115.5 / s | **53.6 / 39.6 / s** | **56.8 / 39.6 / s** *(−57% / −66%)* |
+| System context switches (`ctxt/s`) | 670.1 / s | **273.5 / s** | **259.9 / s** *(−61.2%)* |
+| System interrupts (`intr/s`) | 387.8 / s | **177.5 / s** | **171.7 / s** *(−55.7%)* |
+| Timer IRQs (`mct_tick0 + mct_tick1`) | 237.7 / s | **93.1 / s** | **93.4 / s** *(−60.7%)* |
+| Rescheduling IPI (`IPI0/s`) | 95.8 / s | **31.7 / s** | **26.9 / s** *(−71.9%)* |
+| Wi-Fi IRQ (`scsc_wlbt/s`) & link | 1.58 / s (`up`) | 1.45 / s (`up`) | **0.00 / s (`down`, auto-wakes in 2 s)** |
+| Player main-loop passes (`battery.csv` `loops/min`) | ~301 / min (5.0 Hz) | ~302 / min (5.0 Hz) | **60 / min (1.00 Hz, −80%)** |
+| Player wakeups (`m6ui` / `tick` / `m6pcm`) | 92.7 / 99.6 / 48.4 / s | **20.2 / 20.0 / 11.6 / s** | **20.4 / 20.3 / 11.7 / s** |
+| Audio stability & memory | `RUNNING`, 0 XRUN, RSS 42.0 MB | `RUNNING`, 0 XRUN, RSS 41.8 MB | **`RUNNING`, 0 XRUN (`avail_max=6144`), RSS 41.9 MB** |
 
 Optimizations implemented and verified in this pass:
 1. **Cold-boot native Wi-Fi broker fix (`utils/m6-native/m6-wifi-broker.sh`):** exec native C `inotify` `m6-wifi-broker` immediately on native Linux without requiring `/run/ws/wlan0` at `t=0` (eliminated cold-boot fallback to the 1 Hz shell loop that generated ~2.2 forks/s and pinned 1014 MHz).
 2. **Dark-screen playback tick coalescing (`apps/sloppy/sloppy.c`):** extend 100 Hz → 20 Hz `m6_tick_set_idle(true)` to settled wired playback (keeping 100 Hz during fades, BT streaming, animations, and tap-wake arming) and raise dark non-tap-wake loop cap to `HZ` (1000 ms).
 3. **Paced ALSA writer (`firmware/target/hosted/fiio/fiio_m6/pcm-m6.c`):** fill 7/8 of the 16,384-frame ring and sleep up to 85 ms (~11.6 Hz, preserving >2 periods = 186 ms headroom to XRUN; BT A2DP stays at 3/4 and 10 ms), and gate diagnostic `pcm_peak_scan()` / 16 KB `dump_buf` copies behind `M6_CMD` / `M6_CANDIDATE`.
-4. **Dark-screen Wi-Fi & NTP throttling (`apps/sloppy/sloppy_wifi.inc`):** extend connected dark-screen `WF_JOB_STATUS` cadence from 30 s to 180 s (with immediate refresh on wake), slow dark idle `wf_tick_timer` to 5 s, and disable the capless-sandbox `WF_JOB_NTP` 5-minute retry loop on `FIIO_M6_LINUX`.
-5. **Auto-sleep & screensaver restoration (`apps/sloppy/sloppy_power.inc`):** removed obsolete Dec 5 workaround that reset `sl_power.activity_at` during playback and prevented the screen from sleeping automatically (~180–270 mA lit vs ~70–82 mA dark). Verified on hardware: `AUTO_SLEEP=OK_AFTER_60S` (`active → dim → dark`, `bl_power=4`, `dsim=0.00/s`) with clean wake via Power key and volume keys.
-6. **Balanced `interactive` governor (`utils/m6-native/m6-gabagool.sh`, `utils/m6-hosted/start-player.sh`):** `hispeed_freq=757000`, `above_hispeed_delay=15000`, `go_hispeed_load=90`, `timer_rate=30000`, `min_sample_time=30000`, `boostpulse_duration=80000` — keeps dark decode on `137 MHz` (86% residency) while preserving single-frame UI ramp.
+4. **SSH-aware Wi-Fi auto-rest & NTP throttling (`apps/sloppy/sloppy_wifi.inc`, `apps/sloppy/sloppy_net.c`, `utils/m6-native/m6-dhcp-service.sh`):** re-enabled `wf_rest_tick()` on FiiO M6 (disconnects idle Wi-Fi after 180 s dark, or 30 s in Low Battery Mode, while skipping rest whenever `sl_net_ssh_active()` detects an established SSH session on port 22/2222 in `/proc/net/tcp{,6}`). Verified end-to-end on hardware: stayed connected during 381 s dark with an active SSH ControlMaster; with zero SSH sessions rested cleanly (`wifi: resting after 180 s with the screen off`, `op=down`, `scsc_wlbt=0.00/s`) and reconnected automatically on Power-key wake (`wifi: back on with the screen`, `AUTO_WIFI_WAKE=OK_IN_2S`). Also disabled the capless-sandbox `WF_JOB_NTP` 5-minute retry loop on `FIIO_M6_LINUX` and added a zero-fork `carrier=0` fast path in `m6-dhcp-service.sh`.
+5. **Auto-sleep, screensaver & Double-Tap-to-Wake defaults (`apps/sloppy/sloppy_power.inc`, `apps/settings_list.c`, `apps/sloppy/sloppy.c`):** removed the obsolete Dec 5 workaround that kept the screen lit forever during playback (~180–270 mA lit vs ~68–82 mA dark; verified `AUTO_SLEEP=OK_AFTER_60S`). Defaulted `sloppy_tap_wake` to OFF (`0`) on FiiO M6 hardware (still toggleable in Settings), disabled tap-to-wake automatically whenever Low Battery Mode is active (`sl_tap_wake_on()`), and gated `touchscreen_enable(false)` while dark with tap-to-wake off (verified `BL_AFTER_DOUBLETAP=4` and 1.00 Hz dark loop).
+6. **Balanced `interactive` governor (`utils/m6-native/m6-gabagool.sh`, `utils/m6-hosted/start-player.sh`):** `hispeed_freq=757000`, `above_hispeed_delay=15000`, `go_hispeed_load=90`, `timer_rate=30000`, `min_sample_time=30000`, `boostpulse_duration=80000` — keeps dark decode on `137 MHz` (86–90.5% residency) while preserving single-frame UI ramp.
 7. **Profiler ALSA procfs fix (`utils/m6-hosted/power-profile.sh`):** buffer `/proc/asound/card0/pcm0p/sub0/status` through `cat` (4 KB read) instead of BusyBox ash's 1-byte `read` loop (which hung on Exynos Linux 3.18 `snd_info_entry_read`), and match padded `hw_ptr      :` keys.
 
-Remaining hardware floor in dark playback + Wi-Fi: stock kernel `10550000.adc` (`39.4 IRQ/s`), ALSA I2S DMA `10490000.pdma0` (`10.8 IRQ/s`), and SCSC Wi-Fi beacons `scsc_wlbt` (`1.45 IRQ/s`, already in 802.11 PS mode).
+Remaining hardware floor in dark playback with Wi-Fi resting: stock kernel `10550000.adc` (`39.9 IRQ/s`) and ALSA I2S DMA `10490000.pdma0` (`10.8 IRQ/s`).
 
 ## 2026-12-12 — Autonomous Playback Endurance Soak (`M6-SOAK`, Frozen `8263f254`)
 

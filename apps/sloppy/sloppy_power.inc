@@ -132,13 +132,17 @@ static void sl_power_overlay_show(bool show)
     lp_refresh();
 }
 
+/* Low Battery Mode is on (what it does: lowbat_tick in sloppy.c) */
+static bool sl_lowbat(void) { return global_settings.sloppy_lowbat != 0; }
+static bool sl_tap_wake_on(void) { return global_settings.sloppy_tap_wake && !sl_lowbat(); }
+
 /* The R1's LCD sleeps a moment after the backlight goes off, and the touch
  * panel sleeps with it: a tap then reaches nothing and only a key wakes the
  * screen. Tap to wake keeps the LCD from sleeping while GabagoolOS runs. */
 static void sl_power_tap_wake_apply(void)
 {
 #ifdef HAVE_LCD_SLEEP_SETTING
-    lcd_set_sleep_after_backlight_off(global_settings.sloppy_tap_wake ? -1
+    lcd_set_sleep_after_backlight_off(sl_tap_wake_on() ? -1
                                       : global_settings.lcd_sleep_after_backlight_off);
 #endif
 }
@@ -283,8 +287,6 @@ static void sl_power_set_drawing(bool on)
  * that stopped waking it (minutes in, Tap to wake on) shows up there */
 static void santa_wake(const char *by);   /* sloppy_santa.inc */
 static const char *sl_power_by = "something";
-/* Low Battery Mode is on (what it does: lowbat_tick in sloppy.c) */
-static bool sl_lowbat(void) { return global_settings.sloppy_lowbat != 0; }
 static uint32_t sl_power_dark_ms;
 static void sl_power_apply(void)
 {
@@ -332,9 +334,16 @@ static void sl_power_apply(void)
              * normally and is explicitly handled by our filters. */
             backlight_on_ignore(true, 0);
             backlight_off();
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+            if (!sl_tap_wake_on())
+                touchscreen_enable(false);
+#endif
         }
         else
         {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+            touchscreen_enable(true);
+#endif
             backlight_on_ignore(false, 0);
             if (was_dark)
                 sl_power_wake_pending = true;
@@ -580,7 +589,7 @@ static bool sl_power_filter_touch(bool down, int x, int y)
     bool dragging = sl_power.touch_down && sl_power.mode == SL_POWER_LOCKED &&
                     !sl_power.swallow_touch;
     /* the screensaver is lit, so a touch on it always wakes */
-    sl_power.no_tap_wake = !global_settings.sloppy_tap_wake && !sv_shown();
+    sl_power.no_tap_wake = !sl_tap_wake_on() && !sv_shown();
     if (down && !sl_power.touch_down && sv_shown()) sv_touch_down();   /* a touch puts the screensaver away */
     sl_power_by = "a tap";
     bool consume = sl_power_state_touch(&sl_power, down, last_x, last_y, sl_ms());

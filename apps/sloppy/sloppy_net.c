@@ -369,6 +369,7 @@ bool sl_net_wifi_power(bool on)
     demo_on = on; if (!on) demo_connected = false; return true;
 }
 bool sl_net_wifi_radio_missing(void) { return false; }
+bool sl_net_ssh_active(void) { return false; }
 void sl_net_wifi_status(struct sl_wifi_status *s)
 {
     memset(s, 0, sizeof *s);
@@ -792,6 +793,41 @@ bool sl_net_wifi_radio_missing(void)
     /* AIC: wlan0 exists only while Wi-Fi is on (the driver loads on demand) */
     if (sl_net_wireless_aic()) return false;
     return access("/sys/class/net/wlan0", F_OK) != 0;
+}
+
+#ifdef FIIO_M6_LINUX
+static bool proc_tcp_has_ssh(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char line[256];
+    if (!fgets(line, sizeof line, f)) { fclose(f); return false; }
+    while (fgets(line, sizeof line, f))
+    {
+        unsigned int port = 0, st = 0;
+        const char *c1 = strchr(line, ':');
+        if (!c1) continue;
+        const char *c2 = strchr(c1 + 1, ':');
+        if (!c2) continue;
+        if (sscanf(c2 + 1, "%x %*s %x", &port, &st) == 2 &&
+            st == 1u && (port == 22u || port == 2222u))
+        {
+            fclose(f);
+            return true;
+        }
+    }
+    fclose(f);
+    return false;
+}
+#endif
+
+bool sl_net_ssh_active(void)
+{
+#ifdef FIIO_M6_LINUX
+    return proc_tcp_has_ssh("/proc/net/tcp") || proc_tcp_has_ssh("/proc/net/tcp6");
+#else
+    return false;
+#endif
 }
 
 /* The status, and the supplicant's wpa_state (COMPLETED, SCANNING, ...)

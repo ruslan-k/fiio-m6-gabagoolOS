@@ -11897,7 +11897,7 @@ static void touch_dark_poll(void)
         dark_tap_armed = false;
         dark_tap_down = true;               /* a finger already down is no first tap */
     }
-    else if (global_settings.sloppy_tap_wake)
+    else if (sl_tap_wake_on())
     {
         bool down = button_status_wdata(&pos) & BUTTON_TOUCHSCREEN;
         uint32_t now = sl_ms();
@@ -12663,7 +12663,7 @@ static void sloppy_run(void)
             sl_log("probe: pass %u, g_state %d, wait %u, deep %d, anims %d, %s",
                    (unsigned)bl_loops, (int)g_state, (unsigned)wait, (int)deep,
                    (int)lv_anim_count_running(), sl_at_where);
-        if (wallpaper_screen_dark) cap = !global_settings.sloppy_tap_wake ? HZ : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
+        if (wallpaper_screen_dark) cap = !sl_tap_wake_on() ? HZ : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
         long ticks = wait == LV_NO_TIMER_READY ? cap :
                      busy ? (long)wait * HZ / 1000 : ((long)wait * HZ + 999) / 1000;
         if (ticks > cap) ticks = cap;

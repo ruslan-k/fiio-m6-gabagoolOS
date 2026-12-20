@@ -1232,7 +1232,11 @@ const struct settings_list settings[] = {
                   "off,on", UNIT_INT, NULL, NULL, NULL, 2, 0, 1),
     INT_SETTING(F_BANFROMQS, sloppy_volume_step, -1, 1, "sloppy volume button step",
                 UNIT_INT, 1, 10, 1, NULL, NULL, NULL),
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    TABLE_SETTING(F_BANFROMQS, sloppy_tap_wake, -1, 0, "sloppy tap to wake",
+#else
     TABLE_SETTING(F_BANFROMQS, sloppy_tap_wake, -1, 1, "sloppy tap to wake",
+#endif
                   "off,on", UNIT_INT, NULL, NULL, NULL, 2, 0, 1),
     TABLE_SETTING(F_BANFROMQS, sloppy_swipe_typing, -1, 1, "sloppy swipe typing",
                   "off,on", UNIT_INT, NULL, NULL, NULL, 2, 0, 1),

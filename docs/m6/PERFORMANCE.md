@@ -72,18 +72,20 @@ Display & render optimizations included in the same build:
 - `lib/lvgl/lvgl.make`: compiled LVGL with `-O3` on ARM FiiO M6 (`FIIO_M6_LINUX`).
 - `kernel-unix.c`: migrated tick timer from `CLOCK_REALTIME` to `CLOCK_MONOTONIC` (immune to NTP jumps) with `m6_tick_set_idle(bool)` 100 Hz ↔ 20 Hz coalescing.
 
-## 2026-12-20 — Dark-screen playback + Wi-Fi wakeup & cpufreq optimization
+## 2026-12-20 — Dark-screen playback + Wi-Fi wakeup, auto-rest & cpufreq optimization
 
-Matched unplugged dark-screen playback runs (`/Music/zz-soak45.mp3`, 3.5 mm jack, `bl_power=4`, `dsim=0.00/s`, Wi-Fi `up` with 802.11 `power_save=on`, zero SSH traffic during window) on FiiO M6 (`08ef1b24`, see [POWER_PROFILE.md](POWER_PROFILE.md)):
+Matched unplugged dark-screen playback runs (`/Music/zz-soak45.mp3`, 3.5 mm jack, `bl_power=4`, `dsim=0.00/s`, Wi-Fi 802.11 `power_save=on`, autonomous windows) on FiiO M6 (`08ef1b24` → `b5ae76ad`, see [POWER_PROFILE.md](POWER_PROFILE.md)):
 
-| Metric | Baseline `v1.6.3-m6` (`c4ea1b7`) | Optimized (`08ef1b24`) | Delta |
+| Metric | Baseline `v1.6.3-m6` (`c4ea1b7`) | Optimized Wi-Fi ON (`08ef1b24`) | Optimized + Auto-Rest (`b5ae76ad`) |
 |---|---|---|---|
-| CPU min-freq (`137 MHz`) residency | 48.7% | **86.0%** | **+37.3 pp** |
-| CPU max-freq (`1014 MHz`) residency | 48.3% | **6.6%** | **−41.7 pp** |
-| `cpu-sleep` (`state1`) exits/s (cpu0 / cpu1) | 131.9 / 115.5 / s | **53.6 / 39.6 / s** | **−59% / −66%** |
-| System context switches (`ctxt/s`) | 670.1 / s | **273.5 / s** | **−59.2%** |
-| System interrupts (`intr/s`) | 387.8 / s | **177.5 / s** | **−54.2%** |
-| Rescheduling IPI (`IPI0/s`) | 95.8 / s | **31.7 / s** | **−66.9%** |
-| Player wakeups (`m6ui` / `tick_thread` / `m6pcm`) | 92.7 / 99.6 / 48.4 / s | **20.2 / 20.0 / 11.6 / s** | **−78% / −80% / −76%** |
-| `sec-fuelgauge` current mean / median | −96.0 / −93.5 mA | **−81.7 / −70.0 mA** | **−14.9% / −25.1%** |
-| Audio XRUNs / `avail_max` | 0 / — | **0 / 10,240 frames** | clean |
+| CPU min-freq (`137 MHz`) residency | 48.7% | **86.0%** | **90.5%** *(+41.8 pp)* |
+| CPU max-freq (`1014 MHz`) residency | 48.3% | **6.6%** | **5.3%** *(−43.0 pp)* |
+| `cpu-sleep` (`state1`) exits/s (cpu0 / cpu1) | 131.9 / 115.5 / s | **53.6 / 39.6 / s** | **56.8 / 39.6 / s** |
+| System context switches (`ctxt/s`) | 670.1 / s | **273.5 / s** | **259.9 / s** *(−61.2%)* |
+| System interrupts (`intr/s`) | 387.8 / s | **177.5 / s** | **171.7 / s** *(−55.7%)* |
+| Rescheduling IPI (`IPI0/s`) | 95.8 / s | **31.7 / s** | **26.9 / s** *(−71.9%)* |
+| Wi-Fi IRQ (`scsc_wlbt/s`) | 1.58 / s | 1.45 / s | **0.00 / s** *(auto-wakes in 2 s)* |
+| Dark UI loop rate (`battery.csv` `loops/min`) | ~301 / min (5.0 Hz) | ~302 / min (5.0 Hz) | **60 / min (1.00 Hz, −80%)** |
+| Player wakeups (`m6ui` / `tick_thread` / `m6pcm`) | 92.7 / 99.6 / 48.4 / s | **20.2 / 20.0 / 11.6 / s** | **20.4 / 20.3 / 11.7 / s** |
+| `sec-fuelgauge` current mean / median | −96.0 / −93.5 mA | **−81.7 / −70.0 mA** | **−67.6 / −71.0 mA** *(−30% mean)* |
+| Audio XRUNs / `avail_max` | 0 / — | 0 / 10,240 frames | **0 / 6,144 frames** |

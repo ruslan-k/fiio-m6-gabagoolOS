@@ -31,6 +31,7 @@ int  sl_net_wifi_scan(struct sl_wifi_ap *aps, int max);
 const char *sl_net_wifi_last_error(void);
 const char *sl_net_wifi_detail(void);      /* kernel detail for the last failure, or "" */
 bool sl_net_wifi_radio_missing(void);      /* no wlan0: detached at boot (never blocks) */
+bool sl_net_ssh_active(void);              /* established SSH on port 22/2222 (M6) */
 bool sl_net_wifi_connect(const char *ssid, const char *psk);
 /* the same, for a network typed in by hand: hidden ones answer only a
  * probe that names them (wpa_supplicant's scan_ssid) */

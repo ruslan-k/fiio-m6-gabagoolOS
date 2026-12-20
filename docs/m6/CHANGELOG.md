@@ -4,11 +4,11 @@ M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
 published. The alpha sections below are historical evidence of withdrawn
 pre-releases, not download links.
 
-## v1.6.3-m6 (2026-12-20 — upstream 1.6.3 sync, HTTPS/AID_INET, idle & render optimizations)
+## v1.6.3-m6 (2026-12-20 — upstream 1.6.3 sync, HTTPS/AID_INET, playback & Wi-Fi battery optimizations)
 
 Synced upstream **GabagoolOS 1.6.3 ("Woke up this morning")** into the FiiO M6
 port and verified end-to-end on real FiiO M6 hardware (`rockbox.m6` sha256
-`f746fa1f…`, `m6-gaba-launch` sha256 `f2f4d18c…`).
+`b5ae76ad…`, `m6-gaba-launch` sha256 `f2f4d18c…`).
 
 Changed:
 - **Upstream 1.6.0–1.6.3 features integrated & verified on M6:**
@@ -50,6 +50,30 @@ Changed:
   - Bit-exact 8-op 2×-unrolled NEON RGB565→RGBA8888 display blit (verified across
     all 65,536 colors on Cortex-A53), lazy 1.5 MiB shadow buffer allocation, and
     `-O3` for LVGL on ARM M6.
+- **Unplugged playback & Wi-Fi battery optimizations (measured on FiiO M6, see `docs/m6/POWER_PROFILE.md`):**
+  - Cold-boot native `m6-wifi-broker.sh` fix: exec C `inotify` broker immediately
+    without waiting for `/run/ws/wlan0` (eliminated cold-boot shell fallback).
+  - Extended 100 Hz → 20 Hz tick coalescing to settled dark wired playback and
+    paced `pcm-m6.c` ALSA writes up to 85 ms (7/8 ring fill, ~11.6 Hz, 0 XRUN)
+    while gating diagnostic peak-scan/dump copies behind `M6_CMD`/`M6_CANDIDATE`.
+  - Restored automatic screen sleep & screensaver during playback (removed
+    obsolete Dec 5 `activity_at` workaround; verified `AUTO_SLEEP=OK_AFTER_60S`).
+  - Enabled SSH-aware Wi-Fi auto-rest on FiiO M6 (`wf_rest_tick()` +
+    `sl_net_ssh_active()` reading `/proc/net/tcp{,6}`): rests idle Wi-Fi after
+    180 s dark (30 s in Low Battery Mode) with `scsc_wlbt=0.00/s`, keeps active
+    SSH sessions alive, and auto-reconnects in ~2 s on screen wake; disabled
+    capless-sandbox `WF_JOB_NTP` 5-min retries and added zero-fork `carrier=0`
+    sleep in `m6-dhcp-service.sh`.
+  - Defaulted `Double tap to wake` to OFF on FiiO M6 hardware (and off in Low
+    Battery Mode), gating `touchscreen_enable(false)` while dark (`1.00 Hz` dark
+    UI loop, 60 passes/min vs 301/min).
+  - Balanced `interactive` governor (`hispeed_freq=757 MHz`, `go_hispeed_load=90`,
+    `above_hispeed_delay=15 ms`, `timer_rate=30 ms`): `137 MHz` residency
+    **48.7% → 86.0% (Wi-Fi ON) / 90.5% (Wi-Fi auto-rest)**, `1014 MHz`
+    **48.3% → 6.6% / 5.3%**, unplugged playback draw **−96.0 mA → −81.7 mA
+    (Wi-Fi ON) / −67.6 mA (Wi-Fi auto-rest)** (~11.5–12.8 h → **~13.7–17.8 h**).
+  - Fixed `power-profile.sh` hang on Exynos Linux 3.18 ALSA procfs 1-byte reads
+    and padded `hw_ptr` parsing.
 
 ## v1.5-m6 (2026-12-11 package refresh on `main` — prepared rooted M6)
 

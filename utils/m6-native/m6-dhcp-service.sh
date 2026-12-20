@@ -19,13 +19,17 @@ sync_resolv() {
 }
 
 while :; do
-    # Fast zero-fork path: if we already recorded a lease, resolv.conf is synced,
-    # and wlan0 still has link carrier, avoid forking ip/sed every 15 seconds.
-    if [ -s /run/m6-dhcp.had ] && [ -s /data/local/br/etc/resolv.conf ] &&
-       [ -r /sys/class/net/wlan0/carrier ]; then
+    # Fast zero-fork path: when wlan0 has no carrier (Wi-Fi off or resting),
+    # sleep cleanly without forking ip/sed/pgrep; when carrier is up and the
+    # lease + resolv.conf are already recorded, stay on the 60 s cadence.
+    if [ -r /sys/class/net/wlan0/carrier ]; then
         carrier=""
         read -r carrier < /sys/class/net/wlan0/carrier 2>/dev/null || carrier=""
-        if [ "$carrier" = 1 ]; then
+        if [ "$carrier" = 0 ]; then
+            sleep 10
+            continue
+        fi
+        if [ "$carrier" = 1 ] && [ -s /run/m6-dhcp.had ] && [ -s /data/local/br/etc/resolv.conf ]; then
             sleep 60
             continue
         fi
