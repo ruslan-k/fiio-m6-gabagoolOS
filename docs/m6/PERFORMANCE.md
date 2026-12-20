@@ -47,3 +47,27 @@ A key or a touch still wakes `button_get_w_tmo` at once, so wake-up latency is u
 
 Not measured: wakeups per second (`battery.csv` "wakes" counts a different counter) and the CPU state while music
 plays with the screen dark.
+
+## 2026-12-20 — v1.6.3 dark-idle & rendering optimizations
+
+Matched 10 s dark-screen idle window (Wi-Fi connected, playback stopped, BT off, zero SSH forks during sampling window) on FiiO M6 (`m6-linux-ramdiag`, Exynos 7270 dual Cortex-A53):
+
+| Metric | Pre-1.6.3 baseline (`v1.5-m6`) | `v1.6.3-m6` optimized | Delta |
+|---|---|---|---|
+| `m6-wifi-broker` idle CPU | 18.7% of 1 core (~6 forks/s) | **0.00% of 1 core** (C `inotify`, 0 forks/s) | **−100%** |
+| Wi-Fi IPC round-trip latency | 180–500 ms | **10 ms** | **−95%** |
+| `m6-gabagool.sh` supervisor idle CPU | 7.3% of 1 core (1 fork/s) | **0.00% of 1 core** (`m6-deploy-watch` `inotify`) | **−100%** |
+| `m6-dhcp-service.sh` idle CPU | periodic `ip`/`sed` forks every 15 s | **0.00% of 1 core** (zero-fork `read`, 60 s valid cadence) | **−100%** |
+| CPU min-freq (`137 MHz`) residency | 17.8% | **82.9%** | **+65.1 pp** |
+| CPU max-freq (`1014 MHz`) residency | 81.4% | **17.1%** | **−64.3 pp** |
+| System context switches (`ctxt/s`) | 1,059.6 / s | **274.2 / s** | **−74%** |
+| System interrupts (`intr/s`) | 456.2 / s | **169.7 / s** | **−63%** |
+| Rescheduling IPI (`IPI0/s`) | 116.3 / s | **49.8 / s** | **−57%** |
+| Player thread wakeups (`m6ui` + `tick_thread`) | 102/s + 107/s (100 Hz) | **22.9/s + 22.5/s** (20 Hz coalesced) | **−78%** |
+| Audio thread wakeups (`m6pcm`, stopped) | 0.0 / s | **0.0 / s** (ES9018 `pcm=closed`) | unchanged |
+| Player `VmRSS` / `VmHWM` (dark idle) | 11,208 / 11,740 kB | **10,696 / 11,340 kB** (lazy 1.5 MiB shadow) | **−4.6% / −3.4%** |
+
+Display & render optimizations included in the same build:
+- `m6_display.c`: 8-op 2×-unrolled ARM NEON RGB565→RGBA8888 (`vshrn_n_u16` + `vsri_n_u8`), verified bit-exact across all 65,536 RGB565 values on Cortex-A53.
+- `lib/lvgl/lvgl.make`: compiled LVGL with `-O3` on ARM FiiO M6 (`FIIO_M6_LINUX`).
+- `kernel-unix.c`: migrated tick timer from `CLOCK_REALTIME` to `CLOCK_MONOTONIC` (immune to NTP jumps) with `m6_tick_set_idle(bool)` 100 Hz ↔ 20 Hz coalescing.

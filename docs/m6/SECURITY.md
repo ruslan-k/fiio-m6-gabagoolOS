@@ -3,7 +3,7 @@
 ## Reporting
 
 Open a private GitHub security advisory on
-https://github.com/ruslan-k/gabagoolOS, or mail the address on the profile.
+https://github.com/ruslan-k/fiio-m6-gabagoolOS, or mail the address on the profile.
 Please do not open a public issue for a defect that lets someone write to the
 device, bypass the production gate, or escape the candidate sandbox.
 

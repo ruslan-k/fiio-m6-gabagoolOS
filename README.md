@@ -1,31 +1,31 @@
 # GabagoolOS for FiiO M6
 
-**GabagoolOS 1.5 ("Santa's In Town")** ported to the **FiiO M6** portable audio player (Exynos 7270, 480×800 DSI display, ESS ES9018Q2C DAC, SCSC Wi-Fi/Bluetooth).
+**GabagoolOS 1.6.3 ("Woke up this morning")** ported to the **FiiO M6** portable audio player (Exynos 7270, 480×800 DSI display, ESS ES9018Q2C DAC, SCSC Wi-Fi/Bluetooth).
 
-> **Target device notice:** This repository (`ruslan-k/gabagoolOS`, branch `main`) is the **FiiO M6 port** of GabagoolOS. **Do not download or flash HiBy R1 `.upt` firmware images on a FiiO M6.** M6 builds and releases live exclusively at [ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases).
+> **Target device notice:** This repository (`ruslan-k/fiio-m6-gabagoolOS`, branch `main`) is the **FiiO M6 port** of GabagoolOS. **Do not download or flash HiBy R1 `.upt` firmware images on a FiiO M6.** M6 builds and releases live exclusively at [ruslan-k/fiio-m6-gabagoolOS/releases](https://github.com/ruslan-k/fiio-m6-gabagoolOS/releases).
 
 ## Current Status
 
 | Area | Status | Notes |
 |---|---|---|
-| Core UI & Upstream 1.5 | Verified on hardware | 480×800 LVGL UI, Album Shuffle, Cover Flow, Playroom, library/search, playlists, touchscreen + physical buttons (`FiiO M6 · Santa's In Town`) |
-| Performance & Frame Pacing | Verified on hardware | 60 Hz DSI vsync (`p50 = 16 ms`, `p95 = 17 ms`, `retire_avg = 1.69 ms`), 0 periodic UI stalls via seccomp `ENOSYS` filter for Linux 3.18 `statx`/`*_time64` probes; cold track start ~1.0–1.2 s, track switch ~210–320 ms |
-| Analog Audio (3.5 mm) | Verified on hardware | MP3 (44.1/48 kHz), FLAC, M4A/ALAC, Ogg Vorbis; seek/volume mapping, 0 PCM underruns |
-| Bluetooth Audio (A2DP) | Verified on hardware | `m6_bt` supervisor, zero-wakeup OFF state, PCM tap gated on active Bluetooth, runtime peer switching (`connect`/`disconnect`/`off`), 0 orphans/zombies. Backend binary built locally due to BTstack licence (see [Known Limitations](#known-limitations)) |
-| Wi-Fi & Network | Verified on hardware | `m6-wifi-broker.sh` + `m6-wpa-ctrl-scan` stdin IPC, non-blocking UI scan/status/on/off/reconnect, DHCP, SSH over Wi-Fi (port 2222) |
-| Battery Telemetry & Profiling | Optimized & measured | Unplugged mid-SOC matrix (`8263f254` vs `401fec94`): DECON `FB_BLANK_POWERDOWN` (`dsim=0`), ES9018 idle shutdown (`pcm=closed`), 4 Hz dark loop, adaptive Wi-Fi broker. Screen-off idle **−136 → −54 mA (−60%)**; screen-off Wi-Fi-off playback **−126 → −64 mA (−49%)**; lit playback **−207 / −227 / −319 mA** at 25 / 50 / 100% brightness. Multi-hour soak & inline ammeter (`M6-B1b`) still needed for final endurance hours and fine <10 mA deltas |
+| Core UI & Upstream 1.6.3 | Verified on hardware | 480×800 LVGL UI (`FiiO M6 · Woke up this morning`, v1.6.3), Cassette Tape deck, Lake visualizer, Themes & Comic themes, Low Battery Mode, Spin-the-Globe Internet Radio, on-demand `.slf` font packs, automatic `.gabagoolos-m6/sloppy` → `gabagool` migration, full-layer composited screenshots, touchscreen + physical buttons |
+| Performance & Power | Optimized & verified on hardware | 60 Hz DSI vsync (`p50 = 16 ms`, `p95 = 17 ms`), bit-exact 2×-unrolled NEON RGB565→RGBA8888 blit, `-O3` LVGL on ARM, lazy 1.5 MiB shadow buffer, native C `inotify` `m6-wifi-broker` & `m6-deploy-watch` (0.00% idle CPU, 0 forks/s), dark-idle 100→20 Hz tick coalescing: min-freq `137 MHz` residency **17.8% → 82.9%**, `ctxt/s` **−74%**, `intr/s` **−63%**, player wakeups **−78%** |
+| Analog Audio (3.5 mm) | Verified on hardware | MP3 (44.1/48 kHz), FLAC, M4A/ALAC, Ogg Vorbis; hardware transport buttons, ES9018 idle shutdown (`pcm=closed`) & instant resume, 0 PCM underruns |
+| Bluetooth Audio (A2DP) | Verified on hardware | `m6_bt` supervisor, zero-wakeup OFF state, live `/dev/scsc_h4_0` scan & teardown (0 orphans/zombies), PCM tap gated on active Bluetooth. Backend binary built locally due to BTstack licence (see [Known Limitations](#known-limitations)) |
+| Wi-Fi & HTTPS Services | Verified on hardware | Native C `inotify` `m6-wifi-broker` (<10 ms IPC RTT, 0 forks/s idle), `AID_INET` (gid 3003) in `m6-gaba-launch` sandbox (`CapEff=0`), OpenSSL 3.4.3 + `/.gabagoolos-m6/certs/ca.pem` verified HTTPS for Internet Radio, Spin-the-Globe, Podcasts, LRCLIB/MusicBrainz, Subsonic/Audiobookshelf; SSH over Wi-Fi (port 2222) |
+| Battery Telemetry & Profiling | Optimized & measured | Unplugged mid-SOC matrix (`8263f254` vs `401fec94`): DECON `FB_BLANK_POWERDOWN` (`dsim=0`), ES9018 idle shutdown (`pcm=closed`), 4 Hz dark loop, plus v1.6.3 zero-fork daemons & 20 Hz tick coalescing (`docs/m6/PERFORMANCE.md`). Multi-hour soak & inline ammeter (`M6-B1b`) still needed for final endurance hours and fine <10 mA deltas |
 | Stock Unrooted Installer | Blocked (`M6-I1`) | Current install/update workflow targets prepared rooted M6 units with `/data/local/br`. No one-click unrooted stock installer yet |
 
 ## Real FiiO M6 Screenshots
 
-Captured directly on a FiiO M6 running GabagoolOS 1.5 (`480×800`, no mock-ups):
+Captured directly on a FiiO M6 running GabagoolOS 1.6.3 (`480×800`, full-layer composited screenshots, no mock-ups):
 
 <p align="center">
-  <img src="assets/m6/home.png" width="180" alt="GabagoolOS 1.5 Home screen on FiiO M6">
-  <img src="assets/m6/nowplaying.png" width="180" alt="Now Playing screen on FiiO M6">
-  <img src="assets/m6/library.png" width="180" alt="Music Library screen on FiiO M6">
-  <img src="assets/m6/bluetooth.png" width="180" alt="Bluetooth settings on FiiO M6">
-  <img src="assets/m6/settings.png" width="180" alt="Settings screen showing FiiO M6 on GabagoolOS 1.5">
+  <img src="assets/m6/home.png" width="160" alt="GabagoolOS 1.6.3 Home screen on FiiO M6">
+  <img src="assets/m6/nowplaying.png" width="160" alt="Now Playing screen on FiiO M6">
+  <img src="assets/m6/tape.png" width="160" alt="Cassette Tape deck on FiiO M6">
+  <img src="assets/m6/globe.png" width="160" alt="Spin the globe Internet Radio on FiiO M6">
+  <img src="assets/m6/settings.png" width="160" alt="Settings screen showing FiiO M6 on GabagoolOS 1.6.3">
 </p>
 
 ## Verified Functionality
@@ -52,7 +52,7 @@ Captured directly on a FiiO M6 running GabagoolOS 1.5 (`480×800`, no mock-ups):
 
 ### 1. Downloads (FiiO M6 only)
 
-- Releases: [https://github.com/ruslan-k/gabagoolOS/releases](https://github.com/ruslan-k/gabagoolOS/releases)
+- Releases: [https://github.com/ruslan-k/fiio-m6-gabagoolOS/releases](https://github.com/ruslan-k/fiio-m6-gabagoolOS/releases)
 - Active branch: `main`
 
 Verify every archive before copying to the device:

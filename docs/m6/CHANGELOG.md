@@ -4,6 +4,53 @@ M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
 published. The alpha sections below are historical evidence of withdrawn
 pre-releases, not download links.
 
+## v1.6.3-m6 (2026-12-20 — upstream 1.6.3 sync, HTTPS/AID_INET, idle & render optimizations)
+
+Synced upstream **GabagoolOS 1.6.3 ("Woke up this morning")** into the FiiO M6
+port and verified end-to-end on real FiiO M6 hardware (`rockbox.m6` sha256
+`f746fa1f…`, `m6-gaba-launch` sha256 `f2f4d18c…`).
+
+Changed:
+- **Upstream 1.6.0–1.6.3 features integrated & verified on M6:**
+  - Cassette Tape deck (`gabagool/tape/*.raw` + spinning reels + cover label),
+    Lake fluid visualizer, Themes & Comic themes (`Theme 1`, `Zule`,
+    `Night watch`, `Bold panels`, `Highlighter`), Low Battery Mode, Clock
+    position, Spin-the-Globe Internet Radio (`globe/{countries.txt,dots.bin,world.bin}`),
+    on-demand `.slf` Cyrillic/script font packs, and automatic
+    `/.gabagoolos-m6/sloppy` → `/.gabagoolos-m6/gabagool` migration (`sl_cardmove`).
+  - Preserved all M6 adaptations: Power off / Reboot / Cancel menu, 75-step M6
+    volume curve, M6 `sl_bt_rest()` hook, M6 OTA stub (zero R1 updater strings),
+    and hid HiBy R1-only dual-boot & upstream SmallGaps crash-report upload UI.
+- **Hardware-discovered fixes:**
+  - **Live HTTPS & sockets in sandbox:** Added `AID_INET` (gid `3003`) to
+    `m6-gaba-launch` supplementary groups (keeping `CapEff=0`, `NO_NEW_PRIVS=1`,
+    seccomp filter, and `--self-test` passing) for Exynos 7270's
+    `CONFIG_ANDROID_PARANOID_NETWORK=y`; added OpenSSL 3 (`libcrypto.so.3` /
+    `libssl.so.3` + `SSL_get1_peer_certificate`) support and in-process HTTPS
+    in `sl_net_get()` / `sl_net_http_get()` / `sl_net_http_stream()`; fixed
+    hardcoded `/.rockbox/` paths across `sloppy_net.c` (`certs/ca.pem`,
+    `tls-pins`, `remote-phones`), `sloppy_files.inc` (protecting `ROCKBOX_DIR`
+    from deletion), and podcast/book/subsonic/ABS headers. Verified live
+    Internet Radio directory and Spin-the-Globe station fetches over verified TLS.
+  - **Full-layer composited screenshots (`sloppy_shot.inc`):** Invalidate
+    `lv_screen_active()`, `lv_layer_top()`, and `lv_layer_sys()` and read
+    `SL_SCREEN_PIXELS()` instead of `lv_snapshot_take(lv_screen_active())` so
+    screenshots capture the status bar, Now Playing, Cassette Tape, Power menu,
+    and overlays accurately.
+- **Idle power & rendering optimizations (measured on FiiO M6, see `docs/m6/PERFORMANCE.md`):**
+  - Native C `inotify` `m6-wifi-broker` (direct `AF_UNIX` `SOCK_DGRAM` to
+    `wpa_supplicant`): **18.7% → 0.00% idle core**, Wi-Fi IPC RTT **180–500 ms → 10 ms**.
+  - Native C `inotify` `m6-deploy-watch` replacing shell `sleep 1` poll in
+    `m6-gabagool.sh`: **7.3% → 0.00% idle core**.
+  - Zero-fork `m6-dhcp-service.sh` carrier check + 60 s valid-lease cadence.
+  - Dark-idle `CLOCK_MONOTONIC` tick timer coalescing (100 Hz → 20 Hz when dark,
+    stopped, idle): `137 MHz` min-freq residency **17.8% → 82.9%**, system
+    `ctxt/s` **1,059.6 → 274.2 (−74%)**, `intr/s` **456.2 → 169.7 (−63%)**,
+    player wakeups **−78%**.
+  - Bit-exact 8-op 2×-unrolled NEON RGB565→RGBA8888 display blit (verified across
+    all 65,536 colors on Cortex-A53), lazy 1.5 MiB shadow buffer allocation, and
+    `-O3` for LVGL on ARM M6.
+
 ## v1.5-m6 (2026-12-11 package refresh on `main` — prepared rooted M6)
 
 Prepared rooted FiiO M6 package refresh (`rockbox.m6` sha256 `8263f254…`; stock

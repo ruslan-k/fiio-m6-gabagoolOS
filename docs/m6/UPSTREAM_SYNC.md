@@ -15,7 +15,7 @@ Status: **migration started.** First groups landed: eight redirect hops
   `gabagoolos/integration-1.5`
 - Upstream remote: `origin` (`https://github.com/SmallGaps/gabagoolOS.git`),
   never pushed to. Our fork is `fork`
-  (`https://github.com/ruslan-k/gabagoolOS.git`).
+  (`https://github.com/ruslan-k/fiio-m6-gabagoolOS.git`).
 
 ## Shape of the diff
 
