@@ -5657,7 +5657,7 @@ static void tagcache_thread(void)
     /* The R1 asks nothing: a start-up check cut off by a restart left only
        a header, which commit() throws away, and No kept the library from
        ever updating again ("cache already waiting for commit"). */
-#if !(defined(__APPLE__) && (CONFIG_PLATFORM & PLATFORM_SDL)) && !defined(HIBY_R1)
+#if !(defined(__APPLE__) && (CONFIG_PLATFORM & PLATFORM_SDL)) && !defined(HIBY_R1) && !defined(FIIO_M6_LINUX)
         static const char *lines[] = {ID2P(LANG_TAGCACHE_BUSY),
                                       ID2P(LANG_TAGCACHE_UPDATE)};
         static const struct text_message message = {lines, 2};
