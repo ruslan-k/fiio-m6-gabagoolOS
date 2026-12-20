@@ -12,10 +12,13 @@
 # where wpa_cli actually lives there; the dir is absent on a native boot.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin:/system/bin:/system/xbin:/data/local/br/usr/sbin:/data/local/br/bin
 B=${M6_WIFI_IPC_DIR:-/data/local/gabagool/wifi-ipc}
-# Prefer the native inotify C broker when available and a native supplicant
-# control socket is present: 0 forks/s idle, 0% idle CPU, <2 ms IPC latency.
+# Prefer the native inotify C broker when available: 0 forks/s idle, 0% idle
+# CPU, <2 ms IPC latency. On native Linux boot, this script starts before
+# m6-wifi-service.sh creates /run/ws/wlan0; m6-wifi-broker opens the control
+# socket lazily per request, so do not fall back to the 1 Hz shell loop just
+# because the socket does not exist yet at t=0.
 if [ -z "${M6_WIFI_BROKER_SHELL:-}" ] &&
-   { [ -S /run/ws/wlan0 ] || [ -S /run/wpa_supplicant/wlan0 ]; }; then
+   { [ -S /run/ws/wlan0 ] || [ -S /run/wpa_supplicant/wlan0 ] || [ ! -d /data/misc/wifi/sockets ]; }; then
     for _bin in /usr/sbin/m6-wifi-broker /data/local/br/usr/sbin/m6-wifi-broker; do
         if [ -x "$_bin" ]; then
             export M6_WIFI_IPC_DIR="$B"

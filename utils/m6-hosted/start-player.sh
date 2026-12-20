@@ -42,15 +42,17 @@ while [ "$(getprop init.svc.bootanim)" = "running" ] && [ $i -lt 20 ]; do
 done
 echo "bootanim=$(getprop init.svc.bootanim)" >> "$LOG"
 
-# Tune Exynos 7270 interactive cpufreq governor for instant UI scroll/animation
-# ramp while preserving the 137 MHz idle minimum for screen-off battery life.
+# Tune Exynos 7270 interactive cpufreq governor: keep dark-screen audio decode
+# on 137-273 MHz instead of spiking to 1014 MHz on short bursts, while still
+# ramping through 757 -> 1014 MHz within one frame on active UI touch/scroll.
 GOV=/sys/devices/system/cpu/cpu0/cpufreq/interactive
 if [ -d "$GOV" ]; then
-    echo 1014000 > "$GOV/hispeed_freq" 2>/dev/null || true
-    echo 0 > "$GOV/above_hispeed_delay" 2>/dev/null || true
-    echo 55 > "$GOV/go_hispeed_load" 2>/dev/null || true
-    echo 10000 > "$GOV/timer_rate" 2>/dev/null || true
-    echo 120000 > "$GOV/boostpulse_duration" 2>/dev/null || true
+    echo 757000 > "$GOV/hispeed_freq" 2>/dev/null || true
+    echo 15000 > "$GOV/above_hispeed_delay" 2>/dev/null || true
+    echo 90 > "$GOV/go_hispeed_load" 2>/dev/null || true
+    echo 30000 > "$GOV/timer_rate" 2>/dev/null || true
+    echo 30000 > "$GOV/min_sample_time" 2>/dev/null || true
+    echo 80000 > "$GOV/boostpulse_duration" 2>/dev/null || true
 fi
 
 "$LAUNCH" --keep-card >> "$LOG" 2>&1 &

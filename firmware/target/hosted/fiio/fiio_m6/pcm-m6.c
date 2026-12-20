@@ -363,6 +363,14 @@ int m6_pcm_dump(const char *path)
     return (int)w;
 }
 
+static int m6_pcm_diag_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = (getenv("M6_CMD") != NULL || getenv("M6_CANDIDATE") != NULL) ? 1 : 0;
+    return on;
+}
+
 static void pcm_peak_scan(const uint8_t *p, unsigned int frames)
 {
     const int16_t *s = (const int16_t *)p;
@@ -653,7 +661,8 @@ static void *writer_thread(void *arg)
             continue;
         }
 
-        unsigned int target = buffer_frames * 3 / 4;
+        bool bt_stream = (m6_bt_get() == M6_BT_STREAMING);
+        unsigned int target = bt_stream ? (buffer_frames * 3 / 4) : (buffer_frames * 7 / 8);
         bool copied = false;
         if (queued < target)
         {
@@ -696,8 +705,9 @@ static void *writer_thread(void *arg)
                 else
                     memcpy((uint8_t *)ring + (size_t)pos * M6_FRAME_BYTES,
                            pending_addr, (size_t)n * M6_FRAME_BYTES);
-                pcm_peak_scan(pending_addr, n);
+                if (m6_pcm_diag_on())
                 {
+                    pcm_peak_scan(pending_addr, n);
                     size_t bytes = (size_t)n * M6_FRAME_BYTES;
                     if (bytes > sizeof(dump_buf)) bytes = sizeof(dump_buf);
                     memcpy(dump_buf, pending_addr, bytes);
@@ -760,10 +770,11 @@ static void *writer_thread(void *arg)
         if (queued >= target && stream_rate)
         {
             /* Keep >2 periods (~185 ms at 44.1 kHz) of hardware headroom while
-             * avoiding the 1 kHz sleep_ms(1) busy-poll that pins cpufreq. */
+             * pacing wired playback near the ALSA DMA period (~85 ms, ~11 Hz)
+             * instead of waking 50 times/s; BT A2DP keeps 10 ms pacing. */
             unsigned int margin = queued > 2 * period_frames ? queued - 2 * period_frames : 0;
             long ms = (long)((uint64_t)margin * 1000u / stream_rate);
-            long max_sleep = (m6_bt_get() == M6_BT_STREAMING) ? 10 : 20;
+            long max_sleep = bt_stream ? 10 : 85;
             if (ms > max_sleep) ms = max_sleep;
             sleep_ms(ms >= 2 ? ms : 1);
         }

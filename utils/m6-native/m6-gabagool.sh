@@ -130,6 +130,18 @@ if ! (umask 077; : > /run/m6-smoke-request) 2>/dev/null; then
 fi
 echo GABA_NATIVE_SMOKE_ARMED
 [ -e "$DEPLOY_STOP" ] && { m6_stop_player; m6_deploy_hold; }
+# Tune Exynos 7270 interactive cpufreq governor: keep dark-screen audio decode
+# on 137-273 MHz instead of spiking to 1014 MHz on short bursts, while still
+# ramping through 757 -> 1014 MHz within one frame on active UI touch/scroll.
+GOV=/sys/devices/system/cpu/cpu0/cpufreq/interactive
+if [ -d "$GOV" ]; then
+    echo 757000 > "$GOV/hispeed_freq" 2>/dev/null || :
+    echo 15000 > "$GOV/above_hispeed_delay" 2>/dev/null || :
+    echo 90 > "$GOV/go_hispeed_load" 2>/dev/null || :
+    echo 30000 > "$GOV/timer_rate" 2>/dev/null || :
+    echo 30000 > "$GOV/min_sample_time" 2>/dev/null || :
+    echo 80000 > "$GOV/boostpulse_duration" 2>/dev/null || :
+fi
 /usr/sbin/m6-gaba-launch --keep-card &
 pid=$!
 i=0

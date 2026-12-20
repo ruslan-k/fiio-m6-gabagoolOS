@@ -12663,7 +12663,7 @@ static void sloppy_run(void)
             sl_log("probe: pass %u, g_state %d, wait %u, deep %d, anims %d, %s",
                    (unsigned)bl_loops, (int)g_state, (unsigned)wait, (int)deep,
                    (int)lv_anim_count_running(), sl_at_where);
-        if (wallpaper_screen_dark) cap = !global_settings.sloppy_tap_wake ? HZ / 4 : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
+        if (wallpaper_screen_dark) cap = !global_settings.sloppy_tap_wake ? HZ : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
         long ticks = wait == LV_NO_TIMER_READY ? cap :
                      busy ? (long)wait * HZ / 1000 : ((long)wait * HZ + 999) / 1000;
         if (ticks > cap) ticks = cap;
@@ -12682,8 +12682,12 @@ static void sloppy_run(void)
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
         {
             extern void m6_tick_set_idle(bool idle);
-            bool tick_idle = wallpaper_screen_dark && sl_idle_rest && !is_playing() &&
-                             !dark_tap_armed && !lv_anim_count_running() && !sl_bt_streaming();
+            /* Coalesce 100 Hz -> 20 Hz while the panel is dark and settled,
+             * including wired playback (pcm-m6.c paces audio on its own
+             * monotonic thread; fades and BT streaming keep 100 Hz). */
+            bool tick_idle = wallpaper_screen_dark && sl_idle_rest &&
+                             !dark_tap_armed && !lv_anim_count_running() &&
+                             !sl_bt_streaming() && !pcmbuf_fading() && !heard_waiting();
             m6_tick_set_idle(tick_idle);
         }
         /* During active gestures or animations on M6, avoid coarse 10 ms tick

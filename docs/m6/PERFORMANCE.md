@@ -71,3 +71,19 @@ Display & render optimizations included in the same build:
 - `m6_display.c`: 8-op 2×-unrolled ARM NEON RGB565→RGBA8888 (`vshrn_n_u16` + `vsri_n_u8`), verified bit-exact across all 65,536 RGB565 values on Cortex-A53.
 - `lib/lvgl/lvgl.make`: compiled LVGL with `-O3` on ARM FiiO M6 (`FIIO_M6_LINUX`).
 - `kernel-unix.c`: migrated tick timer from `CLOCK_REALTIME` to `CLOCK_MONOTONIC` (immune to NTP jumps) with `m6_tick_set_idle(bool)` 100 Hz ↔ 20 Hz coalescing.
+
+## 2026-12-20 — Dark-screen playback + Wi-Fi wakeup & cpufreq optimization
+
+Matched unplugged dark-screen playback runs (`/Music/zz-soak45.mp3`, 3.5 mm jack, `bl_power=4`, `dsim=0.00/s`, Wi-Fi `up` with 802.11 `power_save=on`, zero SSH traffic during window) on FiiO M6 (`08ef1b24`, see [POWER_PROFILE.md](POWER_PROFILE.md)):
+
+| Metric | Baseline `v1.6.3-m6` (`c4ea1b7`) | Optimized (`08ef1b24`) | Delta |
+|---|---|---|---|
+| CPU min-freq (`137 MHz`) residency | 48.7% | **86.0%** | **+37.3 pp** |
+| CPU max-freq (`1014 MHz`) residency | 48.3% | **6.6%** | **−41.7 pp** |
+| `cpu-sleep` (`state1`) exits/s (cpu0 / cpu1) | 131.9 / 115.5 / s | **53.6 / 39.6 / s** | **−59% / −66%** |
+| System context switches (`ctxt/s`) | 670.1 / s | **273.5 / s** | **−59.2%** |
+| System interrupts (`intr/s`) | 387.8 / s | **177.5 / s** | **−54.2%** |
+| Rescheduling IPI (`IPI0/s`) | 95.8 / s | **31.7 / s** | **−66.9%** |
+| Player wakeups (`m6ui` / `tick_thread` / `m6pcm`) | 92.7 / 99.6 / 48.4 / s | **20.2 / 20.0 / 11.6 / s** | **−78% / −80% / −76%** |
+| `sec-fuelgauge` current mean / median | −96.0 / −93.5 mA | **−81.7 / −70.0 mA** | **−14.9% / −25.1%** |
+| Audio XRUNs / `avail_max` | 0 / — | **0 / 10,240 frames** | clean |

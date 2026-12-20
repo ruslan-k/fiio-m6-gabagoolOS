@@ -179,12 +179,19 @@ while :; do
 
     pstate= hwptr=
     if [ -e "$PCM" ]; then
-        while IFS=: read -r k val; do
-            case $k in
-                *state)  pstate=${val# };;
-                *hw_ptr) hwptr=${val# };;
-            esac
-        done < "$PCM" 2>/dev/null
+        # Exynos 3.18 ALSA snd_info_entry_read hangs on BusyBox ash's 1-byte
+        # read() loop; buffer through cat (4 KB read) before parsing.
+        pcm_raw=$(cat "$PCM" 2>/dev/null) || pcm_raw=
+        if [ -n "$pcm_raw" ]; then
+            while IFS=: read -r k val; do
+                case $k in
+                    *state*)  pstate=${val# };;
+                    *hw_ptr*) hwptr=${val# };;
+                esac
+            done <<EOF
+$pcm_raw
+EOF
+        fi
     fi
 
     cpu=$(cpu_cs || echo ''); prof_ms=

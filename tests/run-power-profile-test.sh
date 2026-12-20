@@ -134,4 +134,21 @@ row=$(sed -n 2p "$OUT")
     || { echo "power-profile-test: FAIL sec-fuelgauge mA: $row" >&2; exit 1; }
 rm -f "$R/sys/class/power_supply/sec-fuelgauge/current_now"
 
-echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, both discharge signs, sec-fuelgauge mA, energy)"
+# 9. ALSA PCM status (state + hw_ptr) parses cleanly via buffered cat
+OUT=$work/p9.csv
+mkdir -p "$R/proc/asound/card0/pcm0p/sub0"
+cat > "$R/proc/asound/card0/pcm0p/sub0/status" <<'EOF'
+state: RUNNING
+owner_pid   : 5383
+delay       : 10255
+-----
+hw_ptr      : 4300800
+appl_ptr    : 4311040
+EOF
+run "$OUT" "$work/log9" 1
+row=$(sed -n 2p "$OUT")
+[ "$(field "$row" 23)" = RUNNING ] && [ "$(field "$row" 24)" = 4300800 ] \
+    || { echo "power-profile-test: FAIL pcm status: $row" >&2; exit 1; }
+rm -rf "$R/proc/asound"
+
+echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, both discharge signs, sec-fuelgauge mA, pcm status, energy)"

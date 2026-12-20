@@ -512,6 +512,14 @@ static void wf_tick(lv_timer_t *timer)
     if (wf_rest_tick()) return;
     if (wf_busy) return;
     uint32_t now = sl_ms();
+    static bool wf_was_dark;
+    if (wf_was_dark != wallpaper_screen_dark)
+    {
+        wf_was_dark = wallpaper_screen_dark;
+        wf_tick_update();
+        if (!wallpaper_screen_dark && wf_st.connected)
+            wf_next_status = now;
+    }
     if (!wf_st.on && wf_power_failures && (int32_t)(now - wf_power_retry_at) >= 0)
     {
         wf_arg_on = true;
@@ -521,13 +529,19 @@ static void wf_tick(lv_timer_t *timer)
     if ((int32_t)(now - wf_next_status) >= 0)
     {
         /* each check runs wpa_cli; look often only while someone is watching */
-        wf_next_status = now + (wf_page_obj ? 4000 : wf_st.connected ? 30000 : 10000);
+        wf_next_status = now + (wf_page_obj ? 4000 :
+                                (wallpaper_screen_dark && wf_st.connected) ? 180000 :
+                                wf_st.connected ? 30000 : 10000);
         wf_begin(WF_JOB_STATUS);
         return;
     }
     if (!wf_st.connected) return;
+#ifndef FIIO_M6_LINUX
+    /* On M6 the player runs in a capless sandbox without ntpdate/CAP_SYS_TIME,
+     * so retrying WF_JOB_NTP every 5 min would only fork /bin/sh + query Wi-Fi. */
     if (global_settings.sloppy_auto_time && !wf_ntp_done && (int32_t)(now - wf_ntp_at) >= 0)
     { wf_arg_on = true; wf_begin(WF_JOB_NTP); return; }
+#endif
     if (!!global_settings.sloppy_airplay != wf_airplay_on) { wf_arg_on = global_settings.sloppy_airplay; wf_begin(WF_JOB_AIRPLAY); return; }
     if (!!global_settings.sloppy_dlna != wf_dlna_on) { wf_arg_on = global_settings.sloppy_dlna; wf_begin(WF_JOB_DLNA); return; }
     if (wf_share_page_obj && !wf_share_on) { wf_arg_on = true; wf_begin(WF_JOB_SHARE); return; }
@@ -551,7 +565,7 @@ static void wf_tick_update(void)
         return;
     }
     if (!wf_tick_timer) wf_tick_timer = lv_timer_create(wf_tick, 1000, NULL);
-    lv_timer_set_period(wf_tick_timer, audio ? 250 : 1000);
+    lv_timer_set_period(wf_tick_timer, audio ? 250 : (wallpaper_screen_dark && !wf_busy) ? 5000 : 1000);
     lv_timer_resume(wf_tick_timer);
 }
 static void wf_tick_start(void) { wf_tick_update(); }
