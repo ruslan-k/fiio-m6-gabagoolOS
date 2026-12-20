@@ -926,6 +926,19 @@ static void sub_artist_radio_cb(lv_event_t *e)
     snprintf(title, sizeof title, "%s Radio", ar && ar[0] ? ar : "Artist");
     sub_radio_mix_page(SL_SUB_Q_SIMILAR, v->arg, title);
 }
+static lv_obj_t *sub_radio_genre_row(struct row_view *rv, int k)
+{
+    struct sub_view *sv = sub_view_of(rv->body);
+    if (!sv || k < 0 || k >= sv->l.n) return box(rv->host);
+    const struct sl_sub_item *it = &sv->l.it[k];
+    const char *t = sl_sub_s(&sv->l, it->title);
+    char cnt[40] = "";
+    if (it->count) sl_count(cnt, sizeof cnt, it->count, "%s song", "%s songs");
+    lv_obj_t *r = card_row(rv->host, t, cnt[0] ? cnt : NULL, 0);
+    lv_obj_remove_event_cb(r, card_row_cb);
+    on_click(r, sub_item_cb, (void *)(intptr_t)k);
+    return r;
+}
 static void sub_radio_hub_fill(struct sub_view *v)
 {
     lv_obj_t *body = v->body;
@@ -935,7 +948,7 @@ static void sub_radio_hub_fill(struct sub_view *v)
         opt_note(body, "Use Offline Radio on the player when Wi-Fi is off.");
         return;
     }
-    /* Sub-page: full alphabetical Genre Radio list */
+    /* Sub-page: full alphabetical Genre Radio list (virtualized, no paging) */
     if (!strcmp(v->arg, "genres"))
     {
         if (v->waiting) { sub_loading(body, "Loading genres"); return; }
@@ -945,17 +958,8 @@ static void sub_radio_hub_fill(struct sub_view *v)
             sl_empty(body, IC_SONGS, 72, "No genres yet.", "The server has no genre tags yet.", 32);
             return;
         }
-        if (v->start >= v->l.n) v->start = 0;
-        int end = v->start + SUB_ARTISTS_PER < v->l.n ? v->start + SUB_ARTISTS_PER : v->l.n;
         sub_section(body, v->l.n, "%s GENRE", "%s GENRES");
-        lv_obj_t *rows = sub_rows_box(body);
-        for (int i = v->start; i < end; i++) sub_row(v, rows, i);
-        if (v->start || end < v->l.n)
-        {
-            lv_obj_t *bar = sl_pager(body);
-            if (v->start) sl_pager_button(bar, LV_SYMBOL_LEFT "  Back", false, sub_pager_cb, v->start - SUB_ARTISTS_PER);
-            if (end < v->l.n) sl_pager_button(bar, "More  " LV_SYMBOL_RIGHT, true, sub_pager_cb, end);
-        }
+        row_view_new(body, v->l.n, sub_radio_genre_row, NULL);
         return;
     }
 

@@ -12,7 +12,6 @@
 #define OFR_MAX_MOODS   64
 #define OFR_MAX_GENRES  128
 #define OFR_MIX_COUNT   50
-#define OFR_PER_PAGE    50
 
 enum { OFR_MIX_LIBRARY = 0, OFR_MIX_MOOD = 1, OFR_MIX_GENRE = 2, OFR_MIX_ARTIST = 3 };
 
@@ -883,8 +882,8 @@ static unsigned ofr_hub_meta_seq;
 static void ofr_hub_deleted(lv_event_t *e) { if (lv_event_get_current_target(e) == ofr_hub_obj) ofr_hub_obj = NULL; }
 static void ofr_hub_page_at(bool replace);
 static void ofr_moods_page(void);
-static void ofr_genres_page(int start, bool replace);
-static void ofr_artists_page(int start, bool replace);
+static void ofr_genres_page(void);
+static void ofr_artists_page(void);
 static void ofr_station_page(int kind, const char *arg, const char *title, bool replace);
 
 /* Station state kept for Play / Shuffle / Track tap / New Mix */
@@ -1017,41 +1016,54 @@ static void ofr_genre_pick_cb(lv_event_t *e)
     ofr_station_page(OFR_MIX_GENRE, ofr.genres[idx].name, title, false);
 }
 
-static void ofr_genre_pager_cb(lv_event_t *e)
+static struct row_view *ofr_genres_view;
+static void ofr_genres_deleted(lv_event_t *e) { if (lv_event_get_user_data(e) == ofr_genres_view) ofr_genres_view = NULL; }
+static lv_obj_t *ofr_genre_row(struct row_view *v, int i)
 {
-    int start = (int)(intptr_t)lv_event_get_user_data(e);
-    ofr_genres_page(start, true);
+    if (i < 0 || i >= ofr.n_genres) return box(v->host);
+    char cnt[40];
+    sl_count(cnt, sizeof cnt, (int)ofr.genres[i].loc_count, "%s song", "%s songs");
+    lv_obj_t *r = card_row(v->host, ofr.genres[i].name, cnt, 0);
+    lv_obj_remove_event_cb(r, card_row_cb);
+    on_click(r, ofr_genre_pick_cb, (void *)(intptr_t)i);
+    return r;
+}
+static const char *ofr_az_genre_key(int i) { return (i >= 0 && i < ofr.n_genres) ? ofr.genres[i].name : ""; }
+static void ofr_az_genre_jump(struct az_state *r, int i, bool final)
+{
+    (void)r; (void)final;
+    if (ofr_genres_view)
+        lv_obj_scroll_to_y(ofr_genres_view->body, lv_obj_get_y(ofr_genres_view->host) + i * ofr_genres_view->pitch, LV_ANIM_OFF);
+}
+static int ofr_az_genre_first(struct az_state *r)
+{
+    (void)r;
+    if (!ofr_genres_view) return 0;
+    return (lv_obj_get_scroll_y(ofr_genres_view->body) - lv_obj_get_y(ofr_genres_view->host) + ofr_genres_view->pitch / 2) / ofr_genres_view->pitch;
 }
 
-static void ofr_genres_page(int start, bool replace)
+static void ofr_genres_page(void)
 {
     ofr_ensure_loaded();
     lv_obj_t *p, *body = page_new("Genre Radio", &p);
     if (!ofr.n_genres)
     {
         sl_empty(body, IC_SONGS, 72, "No genres yet.", "Sync with Server or add genre tags to your music.", 32);
-        if (replace) page_replace(p, false); else page_push(p);
+        page_push(p);
         return;
     }
-    if (start < 0 || start >= ofr.n_genres) start = 0;
-    int end = start + OFR_PER_PAGE < ofr.n_genres ? start + OFR_PER_PAGE : ofr.n_genres;
     char hd[48];
-    snprintf(hd, sizeof hd, "%d GENRES", ofr.n_genres);
-    lv_obj_t *g = set_group(body, hd);
-    for (int i = start; i < end; i++)
+    lv_obj_set_style_pad_right(body, AZ_PAD, 0);
+    section(body, sl_count(hd, sizeof hd, ofr.n_genres, "%s GENRE", "%s GENRES"));
+    struct row_view *v = row_view_new(body, ofr.n_genres, ofr_genre_row, NULL);
+    if (v)
     {
-        char cnt[40];
-        sl_count(cnt, sizeof cnt, (int)ofr.genres[i].loc_count, "%s song", "%s songs");
-        set_link_sub(g, LV_SYMBOL_LIST, 0x34b84e, ofr.genres[i].name,
-                     cnt, NULL, ofr_genre_pick_cb, (void *)(intptr_t)i);
+        ofr_genres_view = v;
+        lv_obj_add_event_cb(v->host, ofr_genres_deleted, LV_EVENT_DELETE, v);
+        struct az_state *r = az_rail(p, body, ofr.n_genres, ofr_az_genre_key, ofr_az_genre_jump, NULL);
+        if (r) { r->first = ofr_az_genre_first; az_here(r); }
     }
-    if (start > 0 || end < ofr.n_genres)
-    {
-        lv_obj_t *bar = sl_pager(body);
-        if (start > 0) sl_pager_button(bar, LV_SYMBOL_LEFT "  Back", false, ofr_genre_pager_cb, start - OFR_PER_PAGE);
-        if (end < ofr.n_genres) sl_pager_button(bar, "More  " LV_SYMBOL_RIGHT, true, ofr_genre_pager_cb, end);
-    }
-    if (replace) page_replace(p, false); else page_push(p);
+    page_push(p);
 }
 
 /* Unique artist index built from sl_lib.albums_by_artist */
@@ -1103,43 +1115,56 @@ static void ofr_artist_pick_cb(lv_event_t *e)
     ofr_station_page(OFR_MIX_ARTIST, ofr_arts[idx].name, title, false);
 }
 
-static void ofr_artist_pager_cb(lv_event_t *e)
+static struct row_view *ofr_artists_view;
+static void ofr_artists_deleted(lv_event_t *e) { if (lv_event_get_user_data(e) == ofr_artists_view) ofr_artists_view = NULL; }
+static lv_obj_t *ofr_artist_row(struct row_view *v, int i)
 {
-    int start = (int)(intptr_t)lv_event_get_user_data(e);
-    ofr_artists_page(start, true);
+    if (i < 0 || i >= ofr_n_arts) return box(v->host);
+    char sub[64], c1[28], c2[28];
+    sl_count(c1, sizeof c1, ofr_arts[i].albums, "%s album", "%s albums");
+    sl_count(c2, sizeof c2, ofr_arts[i].songs, "%s song", "%s songs");
+    snprintf(sub, sizeof sub, "%s  \xc2\xb7  %s", c1, c2);
+    lv_obj_t *r = card_row(v->host, ofr_arts[i].name, sub, 0);
+    lv_obj_remove_event_cb(r, card_row_cb);
+    on_click(r, ofr_artist_pick_cb, (void *)(intptr_t)i);
+    return r;
+}
+static const char *ofr_az_artist_key(int i) { return (i >= 0 && i < ofr_n_arts) ? ofr_arts[i].name : ""; }
+static void ofr_az_artist_jump(struct az_state *r, int i, bool final)
+{
+    (void)r; (void)final;
+    if (ofr_artists_view)
+        lv_obj_scroll_to_y(ofr_artists_view->body, lv_obj_get_y(ofr_artists_view->host) + i * ofr_artists_view->pitch, LV_ANIM_OFF);
+}
+static int ofr_az_artist_first(struct az_state *r)
+{
+    (void)r;
+    if (!ofr_artists_view) return 0;
+    return (lv_obj_get_scroll_y(ofr_artists_view->body) - lv_obj_get_y(ofr_artists_view->host) + ofr_artists_view->pitch / 2) / ofr_artists_view->pitch;
 }
 
-static void ofr_artists_page(int start, bool replace)
+static void ofr_artists_page(void)
 {
     ofr_artists_ensure();
     lv_obj_t *p, *body = page_new("Artist Radio", &p);
     if (!ofr_n_arts)
     {
         sl_empty(body, IC_ARTISTS, 72, "No artists yet.", "Add music to your card first.", 32);
-        if (replace) page_replace(p, false); else page_push(p);
+        page_push(p);
         return;
     }
-    if (start < 0 || start >= ofr_n_arts) start = 0;
-    int end = start + OFR_PER_PAGE < ofr_n_arts ? start + OFR_PER_PAGE : ofr_n_arts;
     char hd[48];
-    snprintf(hd, sizeof hd, "%d ARTISTS", ofr_n_arts);
-    lv_obj_t *g = set_group(body, hd);
-    for (int i = start; i < end; i++)
+    lv_obj_set_style_pad_right(body, AZ_PAD, 0);
+    section(body, sl_count(hd, sizeof hd, ofr_n_arts, "%s ARTIST", "%s ARTISTS"));
+    struct row_view *v = row_view_new(body, ofr_n_arts, ofr_artist_row, NULL);
+    if (v)
     {
-        char sub[64], c1[28], c2[28];
-        sl_count(c1, sizeof c1, ofr_arts[i].albums, "%s album", "%s albums");
-        sl_count(c2, sizeof c2, ofr_arts[i].songs, "%s song", "%s songs");
-        snprintf(sub, sizeof sub, "%s  \xc2\xb7  %s", c1, c2);
-        set_link_sub(g, LV_SYMBOL_AUDIO, 0xf0872e, ofr_arts[i].name,
-                     sub, NULL, ofr_artist_pick_cb, (void *)(intptr_t)i);
+        ofr_artists_view = v;
+        lv_obj_add_event_cb(v->host, ofr_artists_deleted, LV_EVENT_DELETE, v);
+        struct az_state *r = az_rail(p, body, ofr_n_arts, ofr_az_artist_key, ofr_az_artist_jump, NULL);
+        if (r) { r->first = ofr_az_artist_first; az_here(r); }
     }
-    if (start > 0 || end < ofr_n_arts)
-    {
-        lv_obj_t *bar = sl_pager(body);
-        if (start > 0) sl_pager_button(bar, LV_SYMBOL_LEFT "  Back", false, ofr_artist_pager_cb, start - OFR_PER_PAGE);
-        if (end < ofr_n_arts) sl_pager_button(bar, "More  " LV_SYMBOL_RIGHT, true, ofr_artist_pager_cb, end);
-    }
-    if (replace) page_replace(p, false); else page_push(p);
+    page_push(p);
 }
 
 static void ofr_refresh_cb(lv_event_t *e)
@@ -1159,8 +1184,8 @@ static void ofr_hub_open_cb(lv_event_t *e)
     {
         case 0: ofr_station_page(OFR_MIX_LIBRARY, "", "Library Mix", false); break;
         case 1: ofr_moods_page(); break;
-        case 2: ofr_genres_page(0, false); break;
-        case 3: ofr_artists_page(0, false); break;
+        case 2: ofr_genres_page(); break;
+        case 3: ofr_artists_page(); break;
     }
 }
 
