@@ -342,6 +342,7 @@ static int sj_kind_of(const char *name)
     if (!strcmp(name, "album")) return SL_SUB_ALBUM;
     if (!strcmp(name, "song") || !strcmp(name, "entry")) return SL_SUB_SONG;
     if (!strcmp(name, "playlist")) return SL_SUB_PLAYLIST;
+    if (!strcmp(name, "genre")) return SL_SUB_GENRE;
     return 0;
 }
 static void sjb_open(struct sj_build *b, struct sj_json *j)
@@ -384,6 +385,7 @@ static void sjb_field(struct sl_sub_list *l, struct sl_sub_item *it, const char 
 {
     long num = atol(v);
     if (!strcmp(k, "id")) it->id = sj_pool(l, v);
+    else if (!strcmp(k, "value") && it->kind == SL_SUB_GENRE) { it->title = sj_pool(l, v); it->id = it->title; }
     else if ((!strcmp(k, "name") || !strcmp(k, "title")) && !it->title) it->title = sj_pool(l, v);
     else if (!strcmp(k, "artist") || (!strcmp(k, "owner") && !it->artist)) it->artist = sj_pool(l, v);
     else if (!strcmp(k, "album")) it->album = sj_pool(l, v);
@@ -396,7 +398,7 @@ static void sjb_field(struct sl_sub_list *l, struct sl_sub_item *it, const char 
     else if (!strcmp(k, "year")) it->year = (uint16_t)(num > 0 && num < 65535 ? num : 0);
     else if (!strcmp(k, "duration")) it->dur = (uint32_t)(num > 0 ? num : 0);
     else if (!strcmp(k, "size")) it->size = (uint32_t)(num > 0 ? (num > 0x7fffffffL ? 0x7fffffffL : num) : 0);
-    else if (!strcmp(k, "songCount") || !strcmp(k, "albumCount")) it->count = (uint16_t)(num > 0 && num < 65535 ? num : 0);
+    else if (!strcmp(k, "songCount") || (!strcmp(k, "albumCount") && it->kind != SL_SUB_GENRE)) it->count = (uint16_t)(num > 0 && num < 65535 ? num : 0);
     else if (!strcmp(k, "starred")) it->starred = v[0] != '\0';
 }
 static void sjb_value(struct sj_build *b, struct sj_json *j, const char *v, bool quoted)
@@ -1082,6 +1084,18 @@ static int sj_jf_list(const struct sj_srv *s, const struct sj_job *j, struct sl_
         case SL_SUB_Q_PLAYLISTS:
             snprintf(p, sizeof p, "/Items?UserId=%s&IncludeItemTypes=Playlist&MediaTypes=Audio&Recursive=true&SortBy=SortName" SJ_JF_F, u);
             return sj_jf_items(s, p, SL_SUB_PLAYLIST, false, l, NULL);
+        case SL_SUB_Q_SIMILAR:
+            snprintf(p, sizeof p, "/Artists/%s/InstantMix?UserId=%s&Limit=50" SJ_JF_F, a, u);
+            return sj_jf_items(s, p, SL_SUB_SONG, false, l, NULL);
+        case SL_SUB_Q_GENRES:
+            snprintf(p, sizeof p, "/MusicGenres?UserId=%s&SortBy=SortName&Limit=300", u);
+            return sj_jf_items(s, p, SL_SUB_GENRE, false, l, NULL);
+        case SL_SUB_Q_RADIO:
+            if (a[0] && strncasecmp(j->arg, "Mood:", 5))
+                snprintf(p, sizeof p, "/Items?UserId=%s&IncludeItemTypes=Audio&Recursive=true&SortBy=Random&Limit=50&Genres=%s" SJ_JF_F, u, a);
+            else
+                snprintf(p, sizeof p, "/Items?UserId=%s&IncludeItemTypes=Audio&Recursive=true&SortBy=Random&Limit=50" SJ_JF_F, u);
+            return sj_jf_items(s, p, SL_SUB_SONG, false, l, NULL);
         case SL_SUB_Q_SEARCH: case SL_SUB_Q_STARRED:
         {
             /* artists, albums, songs: as many as Subsonic's search3 gives (starred: all) */
@@ -1816,6 +1830,13 @@ static void sj_list(struct sj_job *j)
         case SL_SUB_Q_PLAYLIST: method = "getPlaylist"; snprintf(p, sizeof p, "id=%s", a); break;
         case SL_SUB_Q_SEARCH: method = "search3"; snprintf(p, sizeof p, "query=%s&artistCount=10&albumCount=20&songCount=40", a); break;
         case SL_SUB_Q_STARRED: method = "getStarred2"; break;
+        case SL_SUB_Q_SIMILAR: method = "getSimilarSongs2"; snprintf(p, sizeof p, "id=%s&count=50", a); break;
+        case SL_SUB_Q_GENRES: method = "getGenres"; break;
+        case SL_SUB_Q_RADIO:
+            method = "getRandomSongs";
+            if (a[0]) snprintf(p, sizeof p, "size=50&genre=%s", a);
+            else snprintf(p, sizeof p, "size=50");
+            break;
     }
     bool paged = s.pub.family != SL_SUB_SUBSONIC;      /* Jellyfin's and Emby's say how many there are */
     if (paged) l.err = sj_jf_list(&s, j, &l);

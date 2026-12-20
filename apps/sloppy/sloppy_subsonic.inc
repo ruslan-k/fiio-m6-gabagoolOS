@@ -102,7 +102,7 @@ static lv_obj_t *sub_art(lv_obj_t *parent, const char *cover, const char *name, 
     lv_obj_set_style_bg_color(c, lv_color_hex(tint), 0);
     lv_obj_set_style_bg_grad_color(c, lv_color_mix(lv_color_black(), lv_color_hex(tint), 150), 0);
     lv_obj_set_style_bg_grad_dir(c, LV_GRAD_DIR_VER, 0);
-    int ic = kind == SL_SUB_ARTIST ? IC_ARTISTS : kind == SL_SUB_PLAYLIST ? IC_PLAYLISTS : IC_ALBUMS;
+    int ic = kind == SL_SUB_ARTIST ? IC_ARTISTS : kind == SL_SUB_PLAYLIST ? IC_PLAYLISTS : kind == SL_SUB_GENRE ? IC_SPECTRUM : IC_ALBUMS;
     lv_obj_t *g = sl_icon(c, ic, size * 3 / 8, lv_color_to_u32(lv_color_mix(lv_color_white(), lv_color_hex(tint), 190)) & 0xffffff, tint);
     lv_obj_center(g);
     lv_obj_remove_flag(g, LV_OBJ_FLAG_CLICKABLE);
@@ -245,6 +245,7 @@ static void sub_error(struct sub_view *v, int err, const char *why)
 static void sub_album_page(const char *id, const char *title);
 static void sub_artist_page(const char *id, const char *name);
 static void sub_playlist_page(const char *id, const char *name);
+static void sub_radio_mix_page(int what, const char *arg, const char *title);
 static void sub_play(struct sub_view *v, int at, bool shuffle);
 static void sub_song_sheet(struct sub_view *v, int i);
 static struct sub_view *sub_view_of(lv_obj_t *o)
@@ -265,6 +266,7 @@ static void sub_item_cb(lv_event_t *e)
         case SL_SUB_ALBUM: sub_album_page(id, t); break;
         case SL_SUB_ARTIST: sub_artist_page(id, t); break;
         case SL_SUB_PLAYLIST: sub_playlist_page(id, t); break;
+        case SL_SUB_GENRE: sub_radio_mix_page(SL_SUB_Q_RADIO, id, t); break;
         case SL_SUB_SONG: sub_play(v, i, false); break;
     }
 }
@@ -368,6 +370,7 @@ static lv_obj_t *sub_row(struct sub_view *v, lv_obj_t *parent, int k)
     char b[140], c[48];
     b[0] = '\0';
     if (it->kind == SL_SUB_ARTIST) { if (it->count) { sl_count(c, sizeof c, it->count, "%s album", "%s albums"); sub_join(b, sizeof b, c); } }
+    else if (it->kind == SL_SUB_GENRE) { if (it->count) { sl_count(c, sizeof c, it->count, "%s song", "%s songs"); sub_join(b, sizeof b, c); } }
     else
     {
         sl_count(c, sizeof c, it->count, "%s song", "%s songs");
@@ -629,6 +632,7 @@ static void sub_link_open(intptr_t k)
         case 4: sub_find_page(); break;
         case 5: sub_offline_page(); break;
         case 6: sub_servers_page(); break;
+        case 7: sub_list_page(SL_SUB_Q_GENRES, "", "Radio"); break;
     }
 }
 static void sub_link_cb(lv_event_t *e) { sub_link_open((intptr_t)lv_event_get_user_data(e)); }
@@ -681,6 +685,7 @@ static void sub_home_fill(struct sub_view *v)
     set_link(g, LV_SYMBOL_AUDIO, 0xf0872e, "Artists", NULL, sub_link_cb, (void *)0);
     set_link(g, LV_SYMBOL_IMAGE, 0x34b84e, "Albums", NULL, sub_link_cb, (void *)1);
     set_link(g, LV_SYMBOL_LIST, 0x697da5, "Playlists", NULL, sub_link_cb, (void *)2);
+    set_link(g, LV_SYMBOL_SHUFFLE, 0x8b5cf6, "Radio", NULL, sub_link_cb, (void *)7);
     set_link(g, LV_SYMBOL_OK, 0xe8a317, "Starred", NULL, sub_link_cb, (void *)3);
     set_link(g, LV_SYMBOL_KEYBOARD, 0x2d8ff0, "Search", NULL, sub_link_cb, (void *)4);
     /* the newest albums, a peek (the worker's answer, or the card's when offline) */
@@ -851,11 +856,110 @@ static void sub_clear_cb(lv_event_t *e)
     sl_sub_clear();
     toast("Removed from the card");
 }
+
+/* ---- Plex-style offline Radio: Mood Radio, Style/Genre Radio & Artist Radio ---- */
+static const struct { const char *slug, *label; uint32_t col; } sub_moods[] = {
+    { "chill",       "Chill",       0x0aa9c7 },
+    { "late-night",  "Late Night",  0x6366f1 },
+    { "focus",       "Focus",       0x2f9e8f },
+    { "energetic",   "Energetic",   0xf0872e },
+    { "melancholic", "Melancholic", 0x697da5 },
+    { "dark",        "Dark",        0x7c3aed },
+    { "upbeat",      "Upbeat",      0x34b84e },
+    { "acoustic",    "Acoustic",    0xd97706 },
+    { "workout",     "Workout",     0xe5484d },
+    { "retro",       "Retro",       0xe0479b },
+};
+static void sub_mood_cb(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!sub_wifi_up()) { toast("Connect to Wi-Fi first"); return; }
+    if (idx < 0) { sub_radio_mix_page(SL_SUB_Q_RADIO, "", "Library Mix"); return; }
+    if (idx >= (int)ARRAYLEN(sub_moods)) return;
+    char arg[48], title[64];
+    snprintf(arg, sizeof arg, "Mood:%s", sub_moods[idx].slug);
+    snprintf(title, sizeof title, "%s Radio", sub_moods[idx].label);
+    sub_radio_mix_page(SL_SUB_Q_RADIO, arg, title);
+}
+static void sub_artist_radio_cb(lv_event_t *e)
+{
+    struct sub_view *v = sub_view_of(lv_event_get_current_target(e));
+    if (!v || !v->arg[0]) return;
+    if (!sub_wifi_up()) { toast("Connect to Wi-Fi first"); return; }
+    const char *ar = v->l.head.title ? sl_sub_s(&v->l, v->l.head.title) : v->title;
+    char title[96];
+    snprintf(title, sizeof title, "%s Radio", ar && ar[0] ? ar : "Artist");
+    sub_radio_mix_page(SL_SUB_Q_SIMILAR, v->arg, title);
+}
+static void sub_radio_hub_fill(struct sub_view *v)
+{
+    lv_obj_t *body = v->body;
+    if (!sub_st.online)
+    {
+        sub_error(v, SL_SUB_E_OFFLINE, NULL);
+        opt_note(body, "Pinned Radio playlists in Playlists stay playable offline.");
+        return;
+    }
+    lv_obj_t *g = set_group(body, "Stations");
+    set_link(g, LV_SYMBOL_SHUFFLE, 0x8b5cf6, "Library Mix", NULL, sub_mood_cb, (void *)(intptr_t)-1);
+    g = set_group(body, "Mood Radio");
+    for (int i = 0; i < (int)ARRAYLEN(sub_moods); i++)
+        set_link(g, LV_SYMBOL_AUDIO, sub_moods[i].col, sub_moods[i].label, NULL, sub_mood_cb, (void *)(intptr_t)i);
+    if (v->waiting) { sub_loading(body, "Loading styles"); return; }
+    if (v->l.err) { sub_error(v, v->l.err, v->l.why); return; }
+    if (!v->l.n) return;
+    if (v->start >= v->l.n) v->start = 0;
+    int end = v->start + SUB_ARTISTS_PER < v->l.n ? v->start + SUB_ARTISTS_PER : v->l.n;
+    sub_section(body, v->l.n, "%s STYLE", "%s STYLES");
+    lv_obj_t *rows = sub_rows_box(body);
+    for (int i = v->start; i < end; i++) sub_row(v, rows, i);
+    if (v->start || end < v->l.n)
+    {
+        lv_obj_t *bar = sl_pager(body);
+        if (v->start) sl_pager_button(bar, LV_SYMBOL_LEFT "  Back", false, sub_pager_cb, v->start - SUB_ARTISTS_PER);
+        if (end < v->l.n) sl_pager_button(bar, "More  " LV_SYMBOL_RIGHT, true, sub_pager_cb, end);
+    }
+}
+static void sub_radio_station_fill(struct sub_view *v)
+{
+    lv_obj_t *body = v->body;
+    if (!v->l.n)
+    {
+        sl_empty(body, IC_SONGS, 72, "No matching songs.", "Try another mood, style or artist.", 24);
+        return;
+    }
+    char b[96], c1[40];
+    b[0] = '\0';
+    uint32_t dur = 0;
+    for (int i = 0; i < v->l.n; i++) dur += v->l.it[i].dur;
+    sl_count(c1, sizeof c1, v->l.n, "%s song", "%s songs");
+    sub_join(b, sizeof b, c1);
+    if (dur) { sub_mins(c1, sizeof c1, dur); sub_join(b, sizeof b, c1); }
+    lv_obj_t *m = text(body, b, &ss_regular_16, C_SUB);
+    lv_obj_set_width(m, lv_pct(100));
+    lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *pl = box(body);
+    lv_obj_set_size(pl, lv_pct(100), 72);
+    lv_obj_set_flex_flow(pl, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(pl, 12, 0);
+    lv_obj_set_style_pad_hor(pl, 6, 0);
+    lv_obj_set_style_pad_top(pl, 4, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(pl, LV_BASE_DIR_RTL, 0);
+    lv_obj_t *go = mn_pill(pl, LV_SYMBOL_PLAY "  Play", 10, SL_PILL_H, true, sub_play_cb, (void *)0);
+    lv_obj_set_flex_grow(go, 1);
+    lv_obj_t *sh = mn_pill(pl, LV_SYMBOL_SHUFFLE "  Shuffle", 10, SL_PILL_H, false, sub_play_cb, (void *)1);
+    lv_obj_set_flex_grow(sh, 1);
+    lv_obj_set_style_transform_pivot_x(go, lv_pct(50), 0);
+    lv_obj_set_style_transform_pivot_x(sh, lv_pct(50), 0);
+    lv_obj_t *rows = sub_rows_box(body);
+    for (int i = 0; i < v->l.n; i++) sub_song_row(v, rows, i, false);
+}
 static void sub_view_fill(struct sub_view *v)
 {
     sub_prog_lbl = NULL;
     if (v->what == SV_HOME) { sub_home_fill(v); return; }
     if (v->what == SL_SUB_Q_OFFLINE) { sub_offline_fill(v); return; }
+    if (v->what == SL_SUB_Q_GENRES) { sub_radio_hub_fill(v); return; }
     bool hero = v->what == SL_SUB_Q_ALBUM || v->what == SL_SUB_Q_PLAYLIST;
     if (v->what == SL_SUB_Q_ALBUMS)
     {
@@ -885,11 +989,25 @@ static void sub_view_fill(struct sub_view *v)
             break;
         case SL_SUB_Q_ARTIST:
         {
+            if (sub_st.online && v->arg[0])
+            {
+                lv_obj_t *pl = box(v->body);
+                lv_obj_set_size(pl, lv_pct(100), 68);
+                lv_obj_set_flex_flow(pl, LV_FLEX_FLOW_ROW);
+                lv_obj_set_style_pad_hor(pl, 6, 0);
+                lv_obj_set_style_pad_top(pl, 4, 0);
+                lv_obj_t *rb = mn_pill(pl, LV_SYMBOL_SHUFFLE "  Artist Radio", 10, SL_PILL_H, true, sub_artist_radio_cb, NULL);
+                lv_obj_set_flex_grow(rb, 1);
+                lv_obj_set_style_transform_pivot_x(rb, lv_pct(50), 0);
+            }
             sub_section(v->body, v->l.n, "%s ALBUM", "%s ALBUMS");
             sub_grid(v, v->body, 0, v->l.n);
             if (!v->l.n) sl_empty(v->body, IC_ALBUMS, 72, "No albums here.", "The server has none by them.", 24);
             break;
         }
+        case SL_SUB_Q_SIMILAR: case SL_SUB_Q_RADIO:
+            sub_radio_station_fill(v);
+            break;
         case SL_SUB_Q_ARTISTS: case SL_SUB_Q_PLAYLISTS:
         {
             if (!v->l.n)
@@ -944,6 +1062,17 @@ static void sub_playlist_page(const char *id, const char *name)
     page_push(v->page);
 }
 static void sub_artist_page(const char *id, const char *name) { sub_list_page(SL_SUB_Q_ARTIST, id, name); }
+static void sub_radio_mix_page(int what, const char *arg, const char *title)
+{
+    if (!sub_need_server()) return;
+    struct sub_view *v = sub_view_new(what, arg, title, false);
+    if (!v) return;
+    header_button(v->page, LV_SYMBOL_REFRESH, sub_retry_cb, v);
+    sub_head_wash(v->page, v->body, title);
+    sub_ask(v);
+    sub_view_fill(v);
+    page_push(v->page);
+}
 static void sub_offline_page(void)
 {
     struct sub_view *v = sub_view_new(SL_SUB_Q_OFFLINE, "", "Downloaded", false);
@@ -1012,6 +1141,14 @@ static void sub_sheet_cb(lv_event_t *e)
             sub_album_page(id, t);
             break;
         }
+        case 4:
+        {
+            char id[48], t[96];
+            snprintf(id, sizeof id, "%s", sl_sub_s(&v->l, it->artist_id));
+            snprintf(t, sizeof t, "%s Radio", sl_sub_s(&v->l, it->artist));
+            sub_radio_mix_page(SL_SUB_Q_SIMILAR, id, t);
+            break;
+        }
     }
 }
 static void sub_song_sheet(struct sub_view *v, int i)
@@ -1036,6 +1173,7 @@ static void sub_song_sheet(struct sub_view *v, int i)
     lv_obj_set_style_pad_hor(s, 16, 0);
     acts_row_cb(LV_SYMBOL_PLAY, "Play", sub_sheet_cb, 0);
     if (sub_st.online) acts_row_cb(LV_SYMBOL_OK, it->starred ? "Unstar" : "Star", sub_sheet_cb, it->starred ? 2 : 1);
+    if (sub_st.online && it->artist_id) acts_row_cb(LV_SYMBOL_SHUFFLE, "Artist Radio", sub_sheet_cb, 4);
     if (v->what != SL_SUB_Q_ALBUM && it->album_id) acts_row_cb(LV_SYMBOL_IMAGE, "Go to album", sub_sheet_cb, 3);
     acts_show();
 }

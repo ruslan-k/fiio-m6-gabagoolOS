@@ -54,7 +54,7 @@ struct sl_sub_server {
     uint8_t family;                       /* SL_SUB_SUBSONIC, _JELLYFIN or _EMBY: the API it speaks */
 };
 
-enum { SL_SUB_ARTIST = 1, SL_SUB_ALBUM, SL_SUB_SONG, SL_SUB_PLAYLIST };
+enum { SL_SUB_ARTIST = 1, SL_SUB_ALBUM, SL_SUB_SONG, SL_SUB_PLAYLIST, SL_SUB_GENRE };
 struct sl_sub_item {
     uint8_t kind, starred, cached, pinned;    /* cached: songs on the card (albums: some of them) */
     uint16_t track, disc, year, count;        /* count: an artist's albums, an album's or playlist's songs */
@@ -80,7 +80,7 @@ static inline const char *sl_sub_s(const struct sl_sub_list *l, uint32_t off) { 
 
 /* the requests: an answer comes as a list, taken once */
 enum { SL_SUB_Q_ARTISTS = 1, SL_SUB_Q_ARTIST, SL_SUB_Q_ALBUMS, SL_SUB_Q_ALBUM, SL_SUB_Q_PLAYLISTS, SL_SUB_Q_PLAYLIST,
-       SL_SUB_Q_SEARCH, SL_SUB_Q_STARRED, SL_SUB_Q_OFFLINE };
+       SL_SUB_Q_SEARCH, SL_SUB_Q_STARRED, SL_SUB_Q_OFFLINE, SL_SUB_Q_SIMILAR, SL_SUB_Q_GENRES, SL_SUB_Q_RADIO };
 /* arg: an id (artist, album, playlist), the albums' order ("newest", "recent", "random", "starred",
  * "alphabeticalByName") or the words searched for; offset: a page of albums. 0 when the worker is full. */
 unsigned sl_sub_ask(int what, const char *arg, int offset);
