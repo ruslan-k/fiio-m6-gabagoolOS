@@ -1656,6 +1656,11 @@ static void stbi__skip(stbi__context *s, int n)
          return;
       }
    }
+   if (s->img_buffer >= s->img_buffer_end ||
+       (size_t)n > (size_t)(s->img_buffer_end - s->img_buffer)) {
+      s->img_buffer = s->img_buffer_end;
+      return;
+   }
    s->img_buffer += n;
 }
 #endif
@@ -1665,6 +1670,7 @@ static void stbi__skip(stbi__context *s, int n)
 #else
 static int stbi__getn(stbi__context *s, stbi_uc *buffer, int n)
 {
+   if (n < 0) return 0;
    if (s->io.read) {
       int blen = (int) (s->img_buffer_end - s->img_buffer);
       if (blen < n) {
@@ -1679,7 +1685,8 @@ static int stbi__getn(stbi__context *s, stbi_uc *buffer, int n)
       }
    }
 
-   if (s->img_buffer+n <= s->img_buffer_end) {
+   if (s->img_buffer <= s->img_buffer_end &&
+       (size_t)n <= (size_t)(s->img_buffer_end - s->img_buffer)) {
       memcpy(buffer, s->img_buffer, n);
       s->img_buffer += n;
       return 1;
