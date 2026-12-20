@@ -166,23 +166,58 @@ static bool ofr_icontains(const char *hay, const char *needle)
     return false;
 }
 
-/* Exact case-insensitive match of a token inside a pipe-delimited string "a|b|c" */
-static bool ofr_pipe_has_exact(const char *list, const char *tok)
+/* Exact case-insensitive match of a token inside a '|'- or ';'-delimited string */
+static bool ofr_list_has_exact(const char *list, const char *tok)
 {
     if (!list || !list[0] || !tok || !tok[0]) return false;
     size_t tlen = strlen(tok);
     const char *p = list;
     while (*p)
     {
-        const char *bar = strchr(p, '|');
-        size_t len = bar ? (size_t)(bar - p) : strlen(p);
-        while (len > 0 && *p == ' ') { p++; len--; }
-        while (len > 0 && p[len - 1] == ' ') len--;
-        if (len == tlen && !strncasecmp(p, tok, tlen)) return true;
-        if (!bar) break;
-        p = bar + 1;
+        const char *sep = p;
+        while (*sep && *sep != '|' && *sep != ';') sep++;
+        const char *q = p;
+        size_t len = (size_t)(sep - p);
+        while (len > 0 && *q == ' ') { q++; len--; }
+        while (len > 0 && q[len - 1] == ' ') len--;
+        if (len == tlen && !strncasecmp(q, tok, tlen)) return true;
+        if (!*sep) break;
+        p = sep + 1;
     }
     return false;
+}
+
+/* Append unique '|'/';'-separated tokens from src into dst (separated by '; ') */
+static void ofr_append_unique_tokens(char *dst, size_t dsz, const char *src)
+{
+    if (!dst || !dsz || !src || !src[0]) return;
+    const char *p = src;
+    while (*p)
+    {
+        const char *sep = p;
+        while (*sep && *sep != '|' && *sep != ';') sep++;
+        const char *q = p;
+        size_t len = (size_t)(sep - p);
+        while (len > 0 && *q == ' ') { q++; len--; }
+        while (len > 0 && q[len - 1] == ' ') len--;
+        if (len > 0 && len < 64)
+        {
+            char tok[64];
+            memcpy(tok, q, len);
+            tok[len] = '\0';
+            if (!ofr_list_has_exact(dst, tok))
+            {
+                size_t dl = strlen(dst);
+                if (dl + (dl ? 2 : 0) + len + 1 < dsz)
+                {
+                    if (dl) { dst[dl++] = ';'; dst[dl++] = ' '; }
+                    memcpy(dst + dl, tok, len + 1);
+                }
+            }
+        }
+        if (!*sep) break;
+        p = sep + 1;
+    }
 }
 
 static bool ofr_kw_match(const char *hay, const char *kw_pipe)
@@ -517,8 +552,28 @@ static void ofr_ensure_loaded(void)
         }
         else if (al->genre && ofr_genre_usable(al->genre))
         {
-            /* Local fallback: derive moods from album genre using KorraOS keyword rules */
-            am->style_off = ofr_pool_add(al->genre);
+            /* Local fallback: normalize multi-valued genre tags & derive moods */
+            char norm_g[256] = "";
+            const char *gp = al->genre;
+            while (*gp)
+            {
+                while (*gp && (*gp == ' ' || *gp == ';' || *gp == '|' || *gp == ',' || *gp == '/')) gp++;
+                if (!*gp) break;
+                const char *ge = gp;
+                while (*ge && *ge != ';' && *ge != '|' && *ge != ',' && *ge != '/') ge++;
+                size_t gl = (size_t)(ge - gp);
+                while (gl > 0 && gp[gl - 1] == ' ') gl--;
+                if (gl > 0 && gl < 64)
+                {
+                    char tok[64];
+                    memcpy(tok, gp, gl);
+                    tok[gl] = '\0';
+                    if (ofr_genre_usable(tok))
+                        ofr_append_unique_tokens(norm_g, sizeof norm_g, tok);
+                }
+                gp = ge;
+            }
+            if (norm_g[0]) am->style_off = ofr_pool_add(norm_g);
             char mslugs[200] = "";
             size_t ml = 0;
             for (size_t mi = 0; mi < ARRAYLEN(ofr_builtins); mi++)
@@ -540,7 +595,7 @@ static void ofr_ensure_loaded(void)
         if (ms[0])
         {
             for (int mi = 0; mi < ofr.n_moods; mi++)
-                if (ofr_pipe_has_exact(ms, ofr.moods[mi].slug))
+                if (ofr_list_has_exact(ms, ofr.moods[mi].slug))
                     ofr.moods[mi].loc_count += (uint32_t)al->n_tracks;
         }
 
@@ -551,22 +606,40 @@ static void ofr_ensure_loaded(void)
             if (ofr.has_server_catalog)
             {
                 for (int gi = 0; gi < ofr.n_genres; gi++)
-                    if (ofr_pipe_has_exact(st, ofr.genres[gi].name))
+                    if (ofr_list_has_exact(st, ofr.genres[gi].name))
                         ofr.genres[gi].loc_count += (uint32_t)al->n_tracks;
             }
-            else if (al->genre && ofr_genre_usable(al->genre))
+            else
             {
-                int gi = 0;
-                for (; gi < ofr.n_genres; gi++)
-                    if (!strcasecmp(ofr.genres[gi].name, al->genre)) break;
-                if (gi < ofr.n_genres)
-                    ofr.genres[gi].loc_count += (uint32_t)al->n_tracks;
-                else if (ofr.n_genres < OFR_MAX_GENRES)
+                const char *sp = st;
+                while (*sp)
                 {
-                    struct ofr_genre *g = &ofr.genres[ofr.n_genres++];
-                    memset(g, 0, sizeof *g);
-                    snprintf(g->name, sizeof g->name, "%.63s", al->genre);
-                    g->loc_count = (uint32_t)al->n_tracks;
+                    const char *sep = sp;
+                    while (*sep && *sep != '|' && *sep != ';') sep++;
+                    const char *sq = sp;
+                    size_t slen = (size_t)(sep - sp);
+                    while (slen > 0 && *sq == ' ') { sq++; slen--; }
+                    while (slen > 0 && sq[slen - 1] == ' ') slen--;
+                    if (slen > 0 && slen < 64)
+                    {
+                        char tok[64];
+                        memcpy(tok, sq, slen);
+                        tok[slen] = '\0';
+                        int gi = 0;
+                        for (; gi < ofr.n_genres; gi++)
+                            if (!strcasecmp(ofr.genres[gi].name, tok)) break;
+                        if (gi < ofr.n_genres)
+                            ofr.genres[gi].loc_count += (uint32_t)al->n_tracks;
+                        else if (ofr.n_genres < OFR_MAX_GENRES)
+                        {
+                            struct ofr_genre *g = &ofr.genres[ofr.n_genres++];
+                            memset(g, 0, sizeof *g);
+                            snprintf(g->name, sizeof g->name, "%.63s", tok);
+                            g->loc_count = (uint32_t)al->n_tracks;
+                        }
+                    }
+                    if (!*sep) break;
+                    sp = sep + 1;
                 }
             }
         }
@@ -610,7 +683,7 @@ static uint32_t ofr_artist_hash(const char *artist)
     return h ? h : 1;
 }
 
-/* Count overlapping pipe-separated tokens between two style strings */
+/* Count overlapping '|'- or ';'-separated tokens between two style/mood strings */
 static int ofr_style_overlap(const char *s1, const char *s2)
 {
     if (!s1 || !s1[0] || !s2 || !s2[0]) return 0;
@@ -618,17 +691,21 @@ static int ofr_style_overlap(const char *s1, const char *s2)
     const char *p = s1;
     while (*p)
     {
-        const char *bar = strchr(p, '|');
-        size_t len = bar ? (size_t)(bar - p) : strlen(p);
+        const char *sep = p;
+        while (*sep && *sep != '|' && *sep != ';') sep++;
+        const char *q = p;
+        size_t len = (size_t)(sep - p);
+        while (len > 0 && *q == ' ') { q++; len--; }
+        while (len > 0 && q[len - 1] == ' ') len--;
         if (len > 0 && len < 64)
         {
             char tok[64];
-            memcpy(tok, p, len);
+            memcpy(tok, q, len);
             tok[len] = '\0';
-            if (ofr_pipe_has_exact(s2, tok)) hits++;
+            if (ofr_list_has_exact(s2, tok)) hits++;
         }
-        if (!bar) break;
-        p = bar + 1;
+        if (!*sep) break;
+        p = sep + 1;
     }
     return hits;
 }
@@ -661,12 +738,9 @@ static int ofr_build_mix(int kind, const char *arg, int *out, int max_out)
             if (!seed_akey[0] && am->akey_off) snprintf(seed_akey, sizeof seed_akey, "%.63s", ofr_str(am->akey_off));
             /* If artist is a homonym with different MBIDs, keep seed profile coherent */
             if (seed_akey[0] && am->akey_off && strcmp(seed_akey, ofr_str(am->akey_off))) continue;
-            if (am->style_off && strlen(seed_styles) + strlen(ofr_str(am->style_off)) + 2 < sizeof seed_styles)
-            { if (seed_styles[0]) strcat(seed_styles, "|"); strcat(seed_styles, ofr_str(am->style_off)); }
-            if (am->mood_off && strlen(seed_moods) + strlen(ofr_str(am->mood_off)) + 2 < sizeof seed_moods)
-            { if (seed_moods[0]) strcat(seed_moods, "|"); strcat(seed_moods, ofr_str(am->mood_off)); }
-            if (am->sim_off && strlen(seed_sim) + strlen(ofr_str(am->sim_off)) + 2 < sizeof seed_sim)
-            { if (seed_sim[0]) strcat(seed_sim, "|"); strcat(seed_sim, ofr_str(am->sim_off)); }
+            if (am->style_off) ofr_append_unique_tokens(seed_styles, sizeof seed_styles, ofr_str(am->style_off));
+            if (am->mood_off)  ofr_append_unique_tokens(seed_moods,  sizeof seed_moods,  ofr_str(am->mood_off));
+            if (am->sim_off)   ofr_append_unique_tokens(seed_sim,    sizeof seed_sim,    ofr_str(am->sim_off));
             if (al->year > 0) { seed_year_sum += al->year; seed_year_n++; }
         }
     }
@@ -688,13 +762,12 @@ static int ofr_build_mix(int kind, const char *arg, int *out, int max_out)
         else if (kind == OFR_MIX_MOOD && arg && arg[0])
         {
             const char *ms = ofr_str(am->mood_off);
-            if (ofr_pipe_has_exact(ms, arg)) w = 100;
+            if (ofr_list_has_exact(ms, arg)) w = 100;
         }
         else if (kind == OFR_MIX_GENRE && arg && arg[0])
         {
             const char *st = ofr_str(am->style_off);
-            if (ofr_pipe_has_exact(st, arg)) w = 100;
-            else if (ofr_icontains(st, arg)) w = 65;
+            if (ofr_list_has_exact(st, arg)) w = 100;
         }
         else if (kind == OFR_MIX_ARTIST && arg && arg[0])
         {
@@ -711,8 +784,8 @@ static int ofr_build_mix(int kind, const char *arg, int *out, int max_out)
                 const char *sm = ofr_str(am->sim_off);
                 int ov_s = ofr_style_overlap(seed_styles, st);
                 int ov_m = ofr_style_overlap(seed_moods, ms);
-                bool ext_sim = (al->artist && ofr_pipe_has_exact(seed_sim, al->artist)) ||
-                               ofr_pipe_has_exact(sm, arg);
+                bool ext_sim = (al->artist && ofr_list_has_exact(seed_sim, al->artist)) ||
+                               ofr_list_has_exact(sm, arg);
                 if (ext_sim && (ov_s > 0 || ov_m > 0 || !seed_styles[0] || !st[0]))
                     w += 130;
                 w += ov_s * 45 + ov_m * 18;
