@@ -710,9 +710,9 @@ int main(int argc,char **argv) {
     if (mkdir(ROOT "/usr/data/m6-bt-req", 0775) < 0 && errno != EEXIST)
         fprintf(stderr, "m6-gaba-launch: bt req dir: %s\n", strerror(errno));
     /* Test hook: the RAM image mounts the card under the old root, where the
-     * chroot hides it; bind it to the path the player expects first. The card
-     * must be the real vfat mount: binding usr/data makes statfs() report
-     * ext4 and system_init() refuses to start. */
+     * chroot hides it; bind it to the path the player expects first. Support
+     * vfat, exfat, and mounted ext4 SD partitions (never binding an unmounted
+     * directory that shares st_dev with its parent). */
     if(inject) {
         const char *src[] = { "/run/m6-sd", /* native p43 Linux carrier */
                               "/mnt/media_rw/external_sd", "/storage/sdcard1",
@@ -721,16 +721,19 @@ int main(int argc,char **argv) {
         int bound = 0;
         snprintf(p,sizeof p,ROOT"/data/mnt");directory(p);
         snprintf(p,sizeof p,ROOT"/data/mnt/sd_0");directory(p);
-        /* A synthetic vfat image instead of the user's card: same vfat check,
+        /* A synthetic card image instead of the user's card: same fs check,
          * same read-only remount, but nothing of theirs is even readable. */
         if(card_src) {
             struct statfs fs;
-            /* Report the step that actually failed: directory() above leaves
-             * errno at EEXIST, so a single combined test printed "File exists"
-             * for a card that was merely not a vfat mount. */
+            struct stat sd, par;
+            char parp[600];
             if(statfs(card_src,&fs)<0) fail("statfs synthetic card");
-            if(fs.f_type!=0x4d44) {
-                fprintf(stderr,"synthetic card is not a vfat mount\n");
+            int is_vfat = (fs.f_type==0x4d44);
+            int is_ext4_exfat = (fs.f_type==0xEF53 || fs.f_type==0x2011BAB0L);
+            snprintf(parp,sizeof parp,"%s/..",card_src);
+            int is_mnt = is_ext4_exfat && stat(card_src,&sd)==0 && stat(parp,&par)==0 && sd.st_dev!=par.st_dev;
+            if(!is_vfat && !is_mnt) {
+                fprintf(stderr,"synthetic card is not a mounted card fs\n");
                 exit(1);
             }
             if(mount(card_src,p,NULL,MS_BIND,NULL)<0) fail("mount synthetic card");
@@ -738,8 +741,14 @@ int main(int argc,char **argv) {
         }
         for(unsigned i = 0; i < sizeof src / sizeof *src && !bound; i++) {
             struct statfs fs;
-            if(statfs(src[i],&fs)==0 && fs.f_type==0x4d44 &&
-               mount(src[i],p,NULL,MS_BIND,NULL)==0)
+            struct stat sd, par;
+            char parp[600];
+            if(statfs(src[i],&fs)!=0) continue;
+            int is_vfat = (fs.f_type==0x4d44);
+            int is_ext4_exfat = (fs.f_type==0xEF53 || fs.f_type==0x2011BAB0L);
+            snprintf(parp,sizeof parp,"%s/..",src[i]);
+            int is_mnt = is_ext4_exfat && stat(src[i],&sd)==0 && stat(parp,&par)==0 && sd.st_dev!=par.st_dev;
+            if((is_vfat || is_mnt) && mount(src[i],p,NULL,MS_BIND,NULL)==0)
                 bound = 1;
         }
         if(!bound) fail("bind card");

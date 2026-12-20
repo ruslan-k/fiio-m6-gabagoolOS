@@ -2758,7 +2758,17 @@ static void sj_sync_norm_remote(const char *in, char *out, size_t cap)
             bad = true;
     if (bad) out[0] = '\0';
 }
-static bool sj_sync_sanitize_rel(const char *in, char *out, size_t cap)
+static bool sj_sync_card_is_fat(void)
+{
+#ifdef __linux__
+    const char *root = sl_net_card_root();
+    struct statfs fs;
+    if (root && statfs(root, &fs) == 0)
+        return fs.f_type == 0x4d44L /* MSDOS_SUPER_MAGIC */ || fs.f_type == 0x2011BAB0L /* EXFAT */;
+#endif
+    return true;
+}
+static bool sj_sync_sanitize_rel(const char *in, char *out, size_t cap, bool fat_fs)
 {
     if (!in || !in[0] || cap < 4) return false;
     size_t w = 0;
@@ -2775,14 +2785,18 @@ static bool sj_sync_sanitize_rel(const char *in, char *out, size_t cap)
         for (size_t i = 0; i < slen; i++)
         {
             unsigned char c = (unsigned char)p[i];
-            if (c < 0x20 || c == 0x7f || c == '\\' || c == ':' || c == '*' ||
-                c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+            if (c < 0x20 || c == 0x7f || c == '\\')
+                seg[i] = '_';
+            else if (fat_fs && (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'))
                 seg[i] = '_';
             else seg[i] = (char)c;
         }
-        /* FAT32 forbids trailing dots or spaces on path components */
-        while (slen > 0 && (seg[slen - 1] == ' ' || seg[slen - 1] == '.')) slen--;
-        if (slen == 0) { seg[0] = '_'; slen = 1; }
+        /* FAT32/exFAT forbid trailing dots or spaces on path components; ext4 allows them verbatim */
+        if (fat_fs)
+        {
+            while (slen > 0 && (seg[slen - 1] == ' ' || seg[slen - 1] == '.')) slen--;
+            if (slen == 0) { seg[0] = '_'; slen = 1; }
+        }
         seg[slen] = '\0';
         if (w > 0)
         {
@@ -2837,11 +2851,11 @@ static bool sj_sync_mkdirs_real(const char *dir)
         if (*p == '/')
         {
             *p = '\0';
-            (void)mkdir(tmp, 0755);
+            (void)mkdir(tmp, 0777);
             *p = '/';
         }
     }
-    return mkdir(tmp, 0755) == 0 || errno == EEXIST;
+    return mkdir(tmp, 0777) == 0 || errno == EEXIST;
 }
 static bool sj_sync_have_space(uint64_t need_bytes)
 {
@@ -3119,6 +3133,7 @@ static void *sj_sync_worker(void *unused)
 
                         FILE *sf = fopen(seen_real, "w");
                         char last_dir[768] = "";
+                        bool fat_fs = sj_sync_card_is_fat();
                         int done_f = 0, downloaded = 0, skipped = 0, errors = 0, lib_batch = 0;
                         long long done_b = 0;
                         bool low_batt = false, disk_full = false;
@@ -3144,7 +3159,7 @@ static void *sj_sync_worker(void *unused)
                             uint64_t want_sz = strtoull(f_sz, NULL, 10);
                             int64_t want_mt = strtoll(f_mt, NULL, 10);
                             char srel[540];
-                            if (!sj_sync_sanitize_rel(f_rel, srel, sizeof srel)) { errors++; continue; }
+                            if (!sj_sync_sanitize_rel(f_rel, srel, sizeof srel, fat_fs)) { errors++; continue; }
 
                             char full[768], dir[768], part[780];
                             if (snprintf(full, sizeof full, "%s/%s", dest_real, srel) >= (int)sizeof full ||

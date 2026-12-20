@@ -116,8 +116,10 @@ done
 [ "$i" -lt 30 ] || { echo GABA_NATIVE_NO_SD; exit 1; }
 [ -b /dev/m6-sd-partition ] || mknod -m 600 /dev/m6-sd-partition b 179 33
 mkdir -p /run/m6-sd
-if ! grep -q ' /run/m6-sd vfat ' /proc/mounts; then
-    mount -t vfat -o rw,nosuid,nodev,noexec,utf8,uid=1023,gid=1023,fmask=0007,dmask=0007 /dev/m6-sd-partition /run/m6-sd
+if ! grep -qE ' /run/m6-sd (vfat|exfat|ext4) ' /proc/mounts; then
+    mount -t ext4 -o rw,noatime,nosuid,nodev,noexec /dev/m6-sd-partition /run/m6-sd 2>/dev/null || \
+    mount -t vfat -o rw,nosuid,nodev,noexec,utf8,uid=1023,gid=1023,fmask=0007,dmask=0007 /dev/m6-sd-partition /run/m6-sd 2>/dev/null || \
+    mount -t exfat -o rw,nosuid,nodev,noexec,uid=1023,gid=1023,fmask=0007,dmask=0007 /dev/m6-sd-partition /run/m6-sd
 fi
 [ -d /run/m6-sd/.gabagoolos-m6 ] || {
     echo GABA_NATIVE_MEDIA_MISSING; exit 1;

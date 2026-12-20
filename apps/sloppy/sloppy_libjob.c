@@ -22,6 +22,7 @@
 #ifdef __linux__
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #endif
 #include "sloppy_net.h"
 #include "sloppy_libjob.h"
