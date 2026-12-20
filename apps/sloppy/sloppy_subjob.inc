@@ -1085,7 +1085,7 @@ static int sj_jf_list(const struct sj_srv *s, const struct sj_job *j, struct sl_
             snprintf(p, sizeof p, "/Items?UserId=%s&IncludeItemTypes=Playlist&MediaTypes=Audio&Recursive=true&SortBy=SortName" SJ_JF_F, u);
             return sj_jf_items(s, p, SL_SUB_PLAYLIST, false, l, NULL);
         case SL_SUB_Q_SIMILAR:
-            snprintf(p, sizeof p, "/Artists/%s/InstantMix?UserId=%s&Limit=50" SJ_JF_F, a, u);
+            snprintf(p, sizeof p, "/Items/%s/InstantMix?UserId=%s&Limit=50" SJ_JF_F, a, u);
             return sj_jf_items(s, p, SL_SUB_SONG, false, l, NULL);
         case SL_SUB_Q_GENRES:
             snprintf(p, sizeof p, "/MusicGenres?UserId=%s&SortBy=SortName&Limit=300", u);

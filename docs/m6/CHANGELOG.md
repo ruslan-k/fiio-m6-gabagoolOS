@@ -8,7 +8,7 @@ pre-releases, not download links.
 
 Synced upstream **GabagoolOS 1.6.3 ("Woke up this morning")** into the FiiO M6
 port and verified end-to-end on real FiiO M6 hardware (`rockbox.m6` sha256
-`e596d098…`, `m6-gaba-launch` sha256 `f2f4d18c…`).
+`34ab7264…`, `m6-gaba-launch` sha256 `f2f4d18c…`).
 
 Changed:
 - **Upstream 1.6.0–1.6.3 features integrated & verified on M6:**
@@ -38,13 +38,15 @@ Changed:
     screenshots capture the status bar, Now Playing, Cassette Tape, Power menu,
     and overlays accurately.
   - **OpenSubsonic / Music Server Radio (`sloppy_subsonic.*`, `sloppy_subjob.inc`):**
-    Added Plex-style **Artist Radio** (`getSimilarSongs2` on Artist pages and
-    song action sheets), **Radio** hub under Music Server → Browse with
-    **Library Mix**, 10 built-in **Mood Radio** stations (`getRandomSongs?genre=Mood:<slug>`),
-    and **Style / Genre Radio** (`getGenres` → `getRandomSongs?genre=<style>`),
-    plus 1-tap header refresh (**New mix**) and Jellyfin/Emby InstantMix/Genre
-    support. Verified end-to-end against KorraOS `korra-webd` OpenSubsonic 1.16.1
-    with automatic `apiKeyAuthentication` negotiation and lookahead card caching.
+    Added Plex-style **Artist Radio** (`getSimilarSongs2` on Artist pages,
+    Album page headers via exact `albumId`, and song action sheets via exact
+    `songId` so homonymous artists stay separated), **Radio** hub under Music
+    Server → Browse with **Library Mix**, 10 built-in **Mood Radio** stations
+    (`getRandomSongs?genre=Mood:<slug>`), and **Style / Genre Radio**
+    (`getGenres` → `getRandomSongs?genre=<style>`), plus 1-tap header refresh
+    (**New mix**) and Jellyfin/Emby `/Items/{id}/InstantMix` & Genre support.
+    Verified end-to-end against KorraOS `korra-webd` OpenSubsonic 1.16.1 with
+    automatic `apiKeyAuthentication` negotiation and lookahead card caching.
 - **Idle power & rendering optimizations (measured on FiiO M6, see `docs/m6/PERFORMANCE.md`):**
   - Native C `inotify` `m6-wifi-broker` (direct `AF_UNIX` `SOCK_DGRAM` to
     `wpa_supplicant`): **18.7% → 0.00% idle core**, Wi-Fi IPC RTT **180–500 ms → 10 ms**.

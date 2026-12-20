@@ -1043,10 +1043,21 @@ static void sub_list_page(int what, const char *arg, const char *title)
     sub_view_fill(v);
     page_push(v->page);
 }
+static void sub_album_radio_cb(lv_event_t *e)
+{
+    struct sub_view *v = lv_event_get_user_data(e);
+    if (!v || !v->arg[0]) return;
+    if (!sub_wifi_up()) { toast("Connect to Wi-Fi first"); return; }
+    const char *ar = v->l.head.artist ? sl_sub_s(&v->l, v->l.head.artist) : v->title;
+    char title[96];
+    snprintf(title, sizeof title, "%s Radio", ar && ar[0] ? ar : "Album");
+    sub_radio_mix_page(SL_SUB_Q_SIMILAR, v->arg, title);
+}
 static void sub_album_page(const char *id, const char *title)
 {
     struct sub_view *v = sub_view_new(SL_SUB_Q_ALBUM, id, title, true);
     if (!v) return;
+    header_button(v->page, LV_SYMBOL_SHUFFLE, sub_album_radio_cb, v);
     sub_head_wash(v->page, v->body, title);
     sub_ask(v);
     sub_view_fill(v);
@@ -1144,7 +1155,8 @@ static void sub_sheet_cb(lv_event_t *e)
         case 4:
         {
             char id[48], t[96];
-            snprintf(id, sizeof id, "%s", sl_sub_s(&v->l, it->artist_id));
+            /* Pass exact song ID so homonymous artists (e.g. Celeste Metal vs Pop) stay separated! */
+            snprintf(id, sizeof id, "%s", sl_sub_s(&v->l, it->id ? it->id : it->artist_id));
             snprintf(t, sizeof t, "%s Radio", sl_sub_s(&v->l, it->artist));
             sub_radio_mix_page(SL_SUB_Q_SIMILAR, id, t);
             break;
@@ -1173,7 +1185,7 @@ static void sub_song_sheet(struct sub_view *v, int i)
     lv_obj_set_style_pad_hor(s, 16, 0);
     acts_row_cb(LV_SYMBOL_PLAY, "Play", sub_sheet_cb, 0);
     if (sub_st.online) acts_row_cb(LV_SYMBOL_OK, it->starred ? "Unstar" : "Star", sub_sheet_cb, it->starred ? 2 : 1);
-    if (sub_st.online && it->artist_id) acts_row_cb(LV_SYMBOL_SHUFFLE, "Artist Radio", sub_sheet_cb, 4);
+    if (sub_st.online && (it->id || it->artist_id)) acts_row_cb(LV_SYMBOL_SHUFFLE, "Artist Radio", sub_sheet_cb, 4);
     if (v->what != SL_SUB_Q_ALBUM && it->album_id) acts_row_cb(LV_SYMBOL_IMAGE, "Go to album", sub_sheet_cb, 3);
     acts_show();
 }
