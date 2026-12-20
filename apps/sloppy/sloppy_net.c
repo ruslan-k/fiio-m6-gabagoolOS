@@ -73,6 +73,341 @@ static void net_sleep_ms(int ms)
     while (nanosleep(&ts, &ts) && errno == EINTR) {}
 }
 
+/* On-demand RFC 6762 mDNS (.local) IPv4 A-record resolver: zero daemon, zero idle battery.
+ * Sends a QU (unicast-response) A query to 224.0.0.251:5353 and also listens briefly on
+ * multicast 5353 so both unicast- and multicast-replying responders work on any LAN or AP. */
+#define MDNS_CACHE_N 8
+#define MDNS_TTL_MS  60000u
+static pthread_mutex_t mdns_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { char host[256], ip[20]; uint32_t at_ms; } mdns_cache[MDNS_CACHE_N];
+
+static bool mdns_is_local(const char *host)
+{
+    if (!host || !host[0]) return false;
+    size_t n = strlen(host);
+    while (n > 0 && host[n - 1] == '.') n--;
+    if (n < 7 || n > 253) return false;
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)host[i] <= 0x20 || host[i] == 0x7f) return false;
+    return !strncasecmp(host + n - 6, ".local", 6) && host[n - 7] != '.';
+}
+static void mdns_norm_host(const char *in, char *out, size_t cap)
+{
+    size_t n = in ? strlen(in) : 0;
+    while (n > 0 && in[n - 1] == '.') n--;
+    if (n >= cap) n = cap - 1;
+    for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)in[i]);
+    out[n] = '\0';
+}
+static void mdns_cache_drop(const char *host)
+{
+    char norm[256];
+    mdns_norm_host(host, norm, sizeof norm);
+    pthread_mutex_lock(&mdns_lock);
+    for (int i = 0; i < MDNS_CACHE_N; i++)
+        if (mdns_cache[i].host[0] && !strcmp(mdns_cache[i].host, norm)) mdns_cache[i].host[0] = '\0';
+    pthread_mutex_unlock(&mdns_lock);
+}
+static int mdns_encode_qname(const char *host, uint8_t *out, size_t cap)
+{
+    size_t w = 0;
+    const char *p = host;
+    while (*p)
+    {
+        if (*p == '.') { p++; if (!*p) break; return -1; }
+        const char *dot = strchr(p, '.');
+        size_t l = dot ? (size_t)(dot - p) : strlen(p);
+        if (l == 0 || l > 63 || w + 1 + l + 1 > cap) return -1;
+        out[w++] = (uint8_t)l;
+        memcpy(out + w, p, l);
+        w += l;
+        if (!dot) break;
+        p = dot + 1;
+    }
+    if (w == 0 || w + 1 > cap) return -1;
+    out[w++] = 0;
+    return (int)w;
+}
+static int mdns_decode_name(const uint8_t *buf, size_t len, size_t off, char *out, size_t cap)
+{
+    size_t p = off, end_off = 0, w = 0;
+    bool jumped = false;
+    int jumps = 0;
+    if (cap) out[0] = '\0';
+    while (p < len)
+    {
+        uint8_t lab = buf[p];
+        if (lab == 0)
+        {
+            if (cap) out[w] = '\0';
+            return (int)(jumped ? end_off : p + 1);
+        }
+        if ((lab & 0xC0) == 0xC0)
+        {
+            if (p + 1 >= len || ++jumps > 16) return -1;
+            size_t ptr = ((size_t)(lab & 0x3F) << 8) | (size_t)buf[p + 1];
+            if (ptr >= len) return -1;
+            if (!jumped) { end_off = p + 2; jumped = true; }
+            p = ptr;
+            continue;
+        }
+        if (lab & 0xC0) return -1;
+        if (p + 1 + lab > len) return -1;
+        if (w > 0)
+        {
+            if (w + 1 >= cap) return -1;
+            out[w++] = '.';
+        }
+        if (w + lab >= cap) return -1;
+        for (size_t i = 0; i < lab; i++)
+            out[w++] = (char)tolower((unsigned char)buf[p + 1 + i]);
+        p += 1 + lab;
+    }
+    return -1;
+}
+static bool mdns_parse_reply(const uint8_t *buf, size_t len, const char *want_norm, char *ip_out, size_t ip_cap)
+{
+    if (len < 12) return false;
+    uint16_t flags = (uint16_t)((buf[2] << 8) | buf[3]);
+    if (!(flags & 0x8000)) return false; /* must be a response (QR=1) */
+    uint16_t qd = (uint16_t)((buf[4] << 8) | buf[5]);
+    uint16_t an = (uint16_t)((buf[6] << 8) | buf[7]);
+    uint16_t ns = (uint16_t)((buf[8] << 8) | buf[9]);
+    uint16_t ar = (uint16_t)((buf[10] << 8) | buf[11]);
+    size_t off = 12;
+    char nm[256];
+    for (uint16_t i = 0; i < qd; i++)
+    {
+        int nx = mdns_decode_name(buf, len, off, nm, sizeof nm);
+        if (nx < 0 || (size_t)nx + 4 > len) return false;
+        off = (size_t)nx + 4;
+    }
+    uint32_t total_rr = (uint32_t)an + (uint32_t)ns + (uint32_t)ar;
+    if (total_rr > 64) total_rr = 64;
+    for (uint32_t i = 0; i < total_rr && off < len; i++)
+    {
+        int nx = mdns_decode_name(buf, len, off, nm, sizeof nm);
+        if (nx < 0 || (size_t)nx + 10 > len) return false;
+        off = (size_t)nx;
+        uint16_t rtype = (uint16_t)((buf[off] << 8) | buf[off + 1]);
+        uint16_t rclass = (uint16_t)(((buf[off + 2] << 8) | buf[off + 3]) & 0x7FFF);
+        uint32_t ttl = ((uint32_t)buf[off + 4] << 24) | ((uint32_t)buf[off + 5] << 16) |
+                       ((uint32_t)buf[off + 6] << 8) | (uint32_t)buf[off + 7];
+        uint16_t rdlen = (uint16_t)((buf[off + 8] << 8) | buf[off + 9]);
+        off += 10;
+        if (off + rdlen > len) return false;
+        if (rtype == 1 && rclass == 1 && rdlen == 4 && ttl > 0 && !strcmp(nm, want_norm))
+        {
+            uint8_t a = buf[off], b = buf[off + 1], c = buf[off + 2], d = buf[off + 3];
+            if (a != 0 && a != 127 && a < 224)
+            {
+                snprintf(ip_out, ip_cap, "%u.%u.%u.%u", (unsigned)a, (unsigned)b, (unsigned)c, (unsigned)d);
+                return true;
+            }
+        }
+        off += rdlen;
+    }
+    return false;
+}
+static bool mdns_pick_iface_ip(struct in_addr *out)
+{
+    /* Ask the kernel's route table first (no packet sent for UDP connect). */
+    int rfd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (rfd >= 0)
+    {
+        struct sockaddr_in dst, src;
+        memset(&dst, 0, sizeof dst);
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(5353);
+        dst.sin_addr.s_addr = inet_addr("224.0.0.251");
+        socklen_t slen = sizeof src;
+        if (connect(rfd, (struct sockaddr *)&dst, sizeof dst) == 0 &&
+            getsockname(rfd, (struct sockaddr *)&src, &slen) == 0 &&
+            src.sin_addr.s_addr != 0 && (ntohl(src.sin_addr.s_addr) >> 24) != 127)
+        {
+            *out = src.sin_addr;
+            close(rfd);
+            return true;
+        }
+        close(rfd);
+    }
+    struct ifaddrs *ifa = NULL;
+    if (getifaddrs(&ifa) != 0) return false;
+    int best_score = 0;
+    for (struct ifaddrs *p = ifa; p; p = p->ifa_next)
+    {
+        if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+        if (!(p->ifa_flags & IFF_UP) || (p->ifa_flags & IFF_LOOPBACK)) continue;
+        if (!(p->ifa_flags & IFF_MULTICAST)) continue;
+        struct in_addr ip = ((struct sockaddr_in *)p->ifa_addr)->sin_addr;
+        uint32_t h = ntohl(ip.s_addr);
+        int score = 1;
+        if (p->ifa_flags & IFF_RUNNING) score += 4;
+        if ((h >> 16) != 0xA9FEu) score += 2; /* prefer non-APIPA */
+        if (p->ifa_name)
+        {
+            if (!strncmp(p->ifa_name, "wlan", 4) || !strncmp(p->ifa_name, "wl", 2)) score += 16;
+            else if (!strncmp(p->ifa_name, "eth", 3) || !strncmp(p->ifa_name, "en", 2)) score += 12;
+            else if (!strncmp(p->ifa_name, "docker", 6) || !strncmp(p->ifa_name, "br-", 3) ||
+                     !strncmp(p->ifa_name, "veth", 4) || !strncmp(p->ifa_name, "virbr", 5)) score = 1;
+        }
+        if (score > best_score) { best_score = score; *out = ip; }
+    }
+    freeifaddrs(ifa);
+    return best_score > 0;
+}
+static bool sl_mdns_resolve(const char *host, char *ip_out, size_t ip_cap, const volatile bool *stop, bool *from_cache)
+{
+    if (from_cache) *from_cache = false;
+    if (!mdns_is_local(host)) return false;
+    char norm[256];
+    mdns_norm_host(host, norm, sizeof norm);
+    uint32_t now = net_ms();
+    pthread_mutex_lock(&mdns_lock);
+    for (int i = 0; i < MDNS_CACHE_N; i++)
+    {
+        if (mdns_cache[i].host[0] && !strcmp(mdns_cache[i].host, norm) &&
+            (uint32_t)(now - mdns_cache[i].at_ms) < MDNS_TTL_MS)
+        {
+            snprintf(ip_out, ip_cap, "%s", mdns_cache[i].ip);
+            pthread_mutex_unlock(&mdns_lock);
+            if (from_cache) *from_cache = true;
+            return true;
+        }
+    }
+    pthread_mutex_unlock(&mdns_lock);
+
+    uint8_t pkt[300];
+    memset(pkt, 0, 12);
+    uint16_t txid = (uint16_t)((now ^ (uint32_t)getpid() ^ 0x5A3Cu) & 0xFFFFu);
+    if (!txid) txid = 1;
+    pkt[0] = (uint8_t)(txid >> 8);
+    pkt[1] = (uint8_t)(txid & 0xFF);
+    pkt[5] = 1; /* QDCOUNT = 1 */
+    int qlen = mdns_encode_qname(norm, pkt + 12, sizeof pkt - 16);
+    if (qlen < 0) return false;
+    size_t plen = 12u + (size_t)qlen;
+    pkt[plen++] = 0; pkt[plen++] = 1;    /* QTYPE = A */
+    pkt[plen++] = 0x80; pkt[plen++] = 1; /* QCLASS = IN | QU (unicast response) */
+
+    int ufd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (ufd < 0) return false;
+    fcntl(ufd, F_SETFD, FD_CLOEXEC);
+    fcntl(ufd, F_SETFL, O_NONBLOCK);
+    unsigned char ttl = 255;
+    (void)setsockopt(ufd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
+    struct in_addr if_ip;
+    bool have_if = mdns_pick_iface_ip(&if_ip);
+    if (have_if) (void)setsockopt(ufd, IPPROTO_IP, IP_MULTICAST_IF, &if_ip, sizeof if_ip);
+
+    /* Optional multicast receiver on :5353 in case a LAN responder ignores the QU bit */
+    int mfd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (mfd >= 0)
+    {
+        fcntl(mfd, F_SETFD, FD_CLOEXEC);
+        fcntl(mfd, F_SETFL, O_NONBLOCK);
+        int one = 1;
+        (void)setsockopt(mfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#ifdef SO_REUSEPORT
+        (void)setsockopt(mfd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+#endif
+        struct sockaddr_in baddr;
+        memset(&baddr, 0, sizeof baddr);
+        baddr.sin_family = AF_INET;
+        baddr.sin_port = htons(5353);
+        baddr.sin_addr.s_addr = htonl(INADDR_ANY);
+        struct ip_mreq mreq;
+        memset(&mreq, 0, sizeof mreq);
+        mreq.imr_multiaddr.s_addr = inet_addr("224.0.0.251");
+        mreq.imr_interface.s_addr = have_if ? if_ip.s_addr : htonl(INADDR_ANY);
+        if (bind(mfd, (struct sockaddr *)&baddr, sizeof baddr) != 0 ||
+            setsockopt(mfd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof mreq) != 0)
+        {
+            close(mfd);
+            mfd = -1;
+        }
+    }
+
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof dst);
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(5353);
+    dst.sin_addr.s_addr = inet_addr("224.0.0.251");
+
+    bool ok = false;
+    uint32_t start = net_ms();
+    int sent = 0;
+    uint8_t rbuf[1536];
+    while (!ok && !(stop && *stop))
+    {
+        uint32_t elapsed = net_ms() - start;
+        if (sent == 0 || (sent == 1 && elapsed >= 350u))
+        {
+            (void)sendto(ufd, pkt, plen, 0, (struct sockaddr *)&dst, sizeof dst);
+            sent++;
+        }
+        if (elapsed >= 950u) break;
+        struct pollfd pfds[2];
+        int nfds = 0;
+        pfds[nfds].fd = ufd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
+        if (mfd >= 0) { pfds[nfds].fd = mfd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++; }
+        int rc = poll(pfds, (nfds_t)nfds, 100);
+        if (rc <= 0) continue;
+        for (int k = 0; k < nfds && !ok; k++)
+        {
+            if (!(pfds[k].revents & POLLIN)) continue;
+            for (int r = 0; r < 8 && !ok; r++)
+            {
+                ssize_t n = recv(pfds[k].fd, rbuf, sizeof rbuf, 0);
+                if (n <= 0) break;
+                if (mdns_parse_reply(rbuf, (size_t)n, norm, ip_out, ip_cap)) ok = true;
+            }
+        }
+    }
+    close(ufd);
+    if (mfd >= 0) close(mfd);
+
+    if (ok)
+    {
+        uint32_t ts = net_ms();
+        pthread_mutex_lock(&mdns_lock);
+        int slot = 0;
+        uint32_t oldest = 0;
+        for (int i = 0; i < MDNS_CACHE_N; i++)
+        {
+            if (!mdns_cache[i].host[0] || !strcmp(mdns_cache[i].host, norm)) { slot = i; break; }
+            uint32_t age = ts - mdns_cache[i].at_ms;
+            if (age >= oldest) { oldest = age; slot = i; }
+        }
+        snprintf(mdns_cache[slot].host, sizeof mdns_cache[slot].host, "%s", norm);
+        snprintf(mdns_cache[slot].ip, sizeof mdns_cache[slot].ip, "%s", ip_out);
+        mdns_cache[slot].at_ms = ts;
+        pthread_mutex_unlock(&mdns_lock);
+        sl_log("mdns: %s -> %s", norm, ip_out);
+    }
+    return ok;
+}
+static int sl_net_resolve(const char *host, const char *port, const struct addrinfo *hints,
+                          struct addrinfo **out, const volatile bool *stop, bool *from_cache)
+{
+    if (from_cache) *from_cache = false;
+    char ip[24];
+    bool cached = false;
+    if (sl_mdns_resolve(host, ip, sizeof ip, stop, &cached))
+    {
+        struct addrinfo nh = *hints;
+        nh.ai_family = AF_INET;
+        nh.ai_flags |= AI_NUMERICHOST;
+        int r = getaddrinfo(ip, port, &nh, out);
+        if (r == 0 && *out)
+        {
+            if (from_cache) *from_cache = cached;
+            return 0;
+        }
+    }
+    return getaddrinfo(host, port, hints, out);
+}
+
 /* the card root as the C library sees it (Rockbox's "/"). In USB mode there is
  * none: a root nothing can be made under, so nothing writes to the empty mount point. */
 #define NET_NO_CARD "/dev/null/card-away"
@@ -1394,7 +1729,7 @@ static bool dl_fetch(const char *url, const char *base, char *file, size_t filen
         struct addrinfo hints, *ai;
         memset(&hints, 0, sizeof hints);
         hints.ai_socktype = SOCK_STREAM;
-        if (getaddrinfo(host, port, &hints, &ai)) return false;
+        if (sl_net_resolve(host, port, &hints, &ai, NULL, NULL)) return false;
         /* a cast comes from a phone or server on the network, never from the
          * player itself: its own services are not for a stranger to reach
          * through us */
@@ -2268,7 +2603,7 @@ static int rd_http(const char *url, char *https, size_t https_cap, char *why, si
         struct addrinfo hints = { 0 }, *ai = NULL;
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
-        int gai = getaddrinfo(host, port, &hints, &ai);
+        int gai = sl_net_resolve(host, port, &hints, &ai, NULL, NULL);
         if (gai || !ai) { snprintf(why, why_cap, "%s: no such host", host); return -1; }
         int s = -1;
         for (struct addrinfo *a = ai; a && s < 0 && rd_run; a = a->ai_next)
@@ -4985,34 +5320,40 @@ static bool nr_body_feed(struct sl_net_req *r, struct nr_body *b, const char *d,
 }
 static int nr_connect(const char *host, const char *port, struct sl_net_req *r)
 {
-    struct addrinfo hints, *ai = NULL;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port, &hints, &ai) || !ai) return -1;
     int s = -1;
-    /* IPv4 first: a network may hand out IPv6 addresses but route none. Each
-     * address gets a few seconds, not all of them, while more are left to try */
-    for (int pass = 0; pass < 2 && s < 0; pass++)
-    for (struct addrinfo *a = ai; a && s < 0 && !(r->stop && *r->stop); a = a->ai_next)
+    for (int attempt = 0; attempt < 2 && s < 0 && !(r->stop && *r->stop); attempt++)
     {
-        if ((a->ai_family == AF_INET) != (pass == 0)) continue;
-        bool more = false;
-        for (struct addrinfo *b = a->ai_next; b && !more; b = b->ai_next) more = (b->ai_family == AF_INET) == (pass == 0);
-        int halves = more || pass == 0 ? 16 : 2 * (r->timeout_ms / 1000 + 1);   /* 8 s while others wait */
-        s = socket(a->ai_family, SOCK_STREAM, 0);
-        if (s < 0) continue;
-        fcntl(s, F_SETFD, FD_CLOEXEC);
-        fcntl(s, F_SETFL, O_NONBLOCK);
-        int c = connect(s, a->ai_addr, a->ai_addrlen), err = 0, ready = 0;
-        struct pollfd pw = { s, POLLOUT, 0 };
-        socklen_t el = sizeof err;
-        for (int t = 0; c < 0 && (errno == EINPROGRESS || errno == EINTR) && t < halves && !ready && !(r->stop && *r->stop); t++)
-            ready = poll(&pw, 1, 500) == 1;
-        if (c < 0 && (!ready || getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) || err)) { close(s); s = -1; continue; }
-        fcntl(s, F_SETFL, 0);
+        struct addrinfo hints, *ai = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        bool from_cache = false;
+        if (sl_net_resolve(host, port, &hints, &ai, r->stop, &from_cache) || !ai) return -1;
+        /* IPv4 first: a network may hand out IPv6 addresses but route none. Each
+         * address gets a few seconds, not all of them, while more are left to try */
+        for (int pass = 0; pass < 2 && s < 0; pass++)
+        for (struct addrinfo *a = ai; a && s < 0 && !(r->stop && *r->stop); a = a->ai_next)
+        {
+            if ((a->ai_family == AF_INET) != (pass == 0)) continue;
+            bool more = false;
+            for (struct addrinfo *b = a->ai_next; b && !more; b = b->ai_next) more = (b->ai_family == AF_INET) == (pass == 0);
+            int halves = more || pass == 0 ? 16 : 2 * (r->timeout_ms / 1000 + 1);   /* 8 s while others wait */
+            s = socket(a->ai_family, SOCK_STREAM, 0);
+            if (s < 0) continue;
+            fcntl(s, F_SETFD, FD_CLOEXEC);
+            fcntl(s, F_SETFL, O_NONBLOCK);
+            int c = connect(s, a->ai_addr, a->ai_addrlen), err = 0, ready = 0;
+            struct pollfd pw = { s, POLLOUT, 0 };
+            socklen_t el = sizeof err;
+            for (int t = 0; c < 0 && (errno == EINPROGRESS || errno == EINTR) && t < halves && !ready && !(r->stop && *r->stop); t++)
+                ready = poll(&pw, 1, 500) == 1;
+            if (c < 0 && (!ready || getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) || err)) { close(s); s = -1; continue; }
+            fcntl(s, F_SETFL, 0);
+        }
+        freeaddrinfo(ai);
+        if (s < 0 && from_cache && attempt == 0) { mdns_cache_drop(host); continue; }
+        break;
     }
-    freeaddrinfo(ai);
     if (s < 0) return -1;
     struct timeval tv = { 1, 0 };         /* a second at a time: a stop is heard */
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
