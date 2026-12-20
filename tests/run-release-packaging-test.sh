@@ -32,7 +32,7 @@ sha=$(sha256sum "$stage/rockbox.m6" | cut -d' ' -f1)
 grep -qx "sha256: $sha" "$stage/MANIFEST.txt" || { echo "FAIL: manifest sha does not match"; exit 1; }
 grep -qx "provenance: verified" "$stage/MANIFEST.txt" || { echo "FAIL: manifest provenance not verified"; exit 1; }
 grep -qx "repo_commit_at_packaging: $(git -C "$work" rev-parse HEAD)" "$stage/MANIFEST.txt" || { echo "FAIL: manifest commit does not match"; exit 1; }
-grep -q "upstream_target: v1.5 6b6db49326069b4c8f53fd8b6005b12a90f0dc4c" "$stage/MANIFEST.txt" || { echo "FAIL: upstream identity missing"; exit 1; }
+grep -q "upstream_target: v1.6.3 (GabagoolOS-1.6.3-source.tar.gz)" "$stage/MANIFEST.txt" || { echo "FAIL: upstream identity missing"; exit 1; }
 (cd "$stage" && sha256sum -c SHA256SUMS >/dev/null) || { echo "FAIL: SHA256SUMS does not verify"; exit 1; }
 tar -tzf "$work/dist/v1.2.9-m6.tar.gz" | grep -qx "v1.2.9-m6/rockbox.m6" || { echo "FAIL: tarball lacks the player"; exit 1; }
 

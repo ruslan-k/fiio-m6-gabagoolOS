@@ -33,20 +33,21 @@
 # License boundary: refuses to include any BTstack / m6-bt-a2dp artifact.
 set -eu
 
-VERSION=""; PLAYER=""; CODECS_DIR=""; CC_BIN=""; BUILD_DIR=""; SSH_TARGET=""
+VERSION=""; PLAYER=""; CODECS_DIR=""; CC_BIN=""; BUILD_DIR=""; SSH_TARGET=""; OPENSSL_DIR=""
 OUT="dist"; ALLOW_DIRTY=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --version)    VERSION=${2:-}; shift 2 ;;
-        --player)     PLAYER=${2:-}; shift 2 ;;
-        --codecs-dir) CODECS_DIR=${2:-}; shift 2 ;;
-        --cc)         CC_BIN=${2:-}; shift 2 ;;
-        --build-dir)  BUILD_DIR=${2:-}; shift 2 ;;
-        --ssh-target) SSH_TARGET=${2:-}; shift 2 ;;
-        --out)        OUT=${2:-}; shift 2 ;;
+        --version)     VERSION=${2:-}; shift 2 ;;
+        --player)      PLAYER=${2:-}; shift 2 ;;
+        --codecs-dir)  CODECS_DIR=${2:-}; shift 2 ;;
+        --cc)          CC_BIN=${2:-}; shift 2 ;;
+        --build-dir)   BUILD_DIR=${2:-}; shift 2 ;;
+        --ssh-target)  SSH_TARGET=${2:-}; shift 2 ;;
+        --openssl-dir) OPENSSL_DIR=${2:-}; shift 2 ;;
+        --out)         OUT=${2:-}; shift 2 ;;
         --allow-dirty) ALLOW_DIRTY=1; shift ;;
-        *) echo "usage: $0 --version VER --player FILE --codecs-dir DIR --cc GCC [--build-dir DIR] [--ssh-target DIR] [--out DIR]" >&2; exit 2 ;;
+        *) echo "usage: $0 --version VER --player FILE --codecs-dir DIR --cc GCC [--build-dir DIR] [--ssh-target DIR] [--openssl-dir DIR] [--out DIR]" >&2; exit 2 ;;
     esac
 done
 
@@ -110,6 +111,7 @@ mkdir -p \
     "$STAGE/rootfs/usr/bin" \
     "$STAGE/rootfs/usr/data/tmp" \
     "$STAGE/rootfs/usr/data/m6-bt-req" \
+    "$STAGE/rootfs/usr/lib" \
     "$STAGE/rootfs/usr/sbin" \
     "$STAGE/rootfs/data/mnt/sd_0" \
     "$STAGE/gabagool" \
@@ -139,10 +141,18 @@ done
 "$CC_BIN" -static -O2 -Wall -Wextra \
     -o "$STAGE/rootfs/usr/sbin/m6-seccomp-wrap" \
     "$ROOT/utils/m6-native/m6-seccomp-wrap.c"
+"$CC_BIN" -static -O2 -Wall -Wextra \
+    -o "$STAGE/rootfs/usr/sbin/m6-wifi-broker" \
+    "$ROOT/utils/m6-native/m6-wifi-broker.c"
+"$CC_BIN" -static -O2 -Wall -Wextra \
+    -o "$STAGE/rootfs/usr/sbin/m6-deploy-watch" \
+    "$ROOT/utils/m6-native/m6-deploy-watch.c"
 chmod 0755 \
     "$STAGE/rootfs/m6-gaba-launch" \
     "$STAGE/rootfs/usr/sbin/m6-wpa-ctrl-scan" \
-    "$STAGE/rootfs/usr/sbin/m6-seccomp-wrap"
+    "$STAGE/rootfs/usr/sbin/m6-seccomp-wrap" \
+    "$STAGE/rootfs/usr/sbin/m6-wifi-broker" \
+    "$STAGE/rootfs/usr/sbin/m6-deploy-watch"
 
 # 3. Minimal musl runtime libraries from toolchain sysroot
 cp -L "$SYSROOT/lib/libc.so" "$STAGE/rootfs/lib/libc.so"
@@ -168,6 +178,7 @@ EOF
 cat > "$STAGE/rootfs/etc/group" <<'EOF'
 root:x:0:
 media_rw:x:1023:root
+inet:x:3003:root
 nogroup:x:65534:
 EOF
 cat > "$STAGE/rootfs/etc/hosts" <<'EOF'
@@ -194,6 +205,19 @@ if [ -n "$SSH_TARGET" ]; then
     ln -sf busybox "$STAGE/rootfs/bin/ash"
     ln -sf ../bin/busybox "$STAGE/rootfs/usr/bin/sha256sum"
     SSH_INCLUDED="true"
+fi
+
+# 5b. Optional OpenSSL 3 runtime libraries for verified HTTPS (dlopen'd at runtime; Apache-2.0)
+OPENSSL_INCLUDED="false"
+if [ -n "$OPENSSL_DIR" ]; then
+    [ -f "$OPENSSL_DIR/libcrypto.so.3" ] || { echo "FAIL: --openssl-dir missing libcrypto.so.3" >&2; exit 1; }
+    [ -f "$OPENSSL_DIR/libssl.so.3" ] || { echo "FAIL: --openssl-dir missing libssl.so.3" >&2; exit 1; }
+    cp -L "$OPENSSL_DIR/libcrypto.so.3" "$STAGE/rootfs/usr/lib/libcrypto.so.3"
+    cp -L "$OPENSSL_DIR/libssl.so.3" "$STAGE/rootfs/usr/lib/libssl.so.3"
+    chmod 0755 "$STAGE/rootfs/usr/lib/libcrypto.so.3" "$STAGE/rootfs/usr/lib/libssl.so.3"
+    ln -sf libcrypto.so.3 "$STAGE/rootfs/usr/lib/libcrypto.so"
+    ln -sf libssl.so.3 "$STAGE/rootfs/usr/lib/libssl.so"
+    OPENSSL_INCLUDED="true"
 fi
 
 # 6. Hosted scripts (/data/local/gabagool) and Magisk boot hooks (/data/adb)
@@ -229,6 +253,8 @@ PLAYER_SHA=$(sha_of "$STAGE/rootfs/opt/gabagool/rockbox.m6")
 LAUNCHER_SHA=$(sha_of "$STAGE/rootfs/m6-gaba-launch")
 WPA_SCAN_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-wpa-ctrl-scan")
 SECCOMP_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-seccomp-wrap")
+WIFI_BROKER_BIN_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-wifi-broker")
+DEPLOY_WATCH_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-deploy-watch")
 LIBC_SHA=$(sha_of "$STAGE/rootfs/lib/libc.so")
 AUTOSTART_SHA=$(sha_of "$STAGE/gabagool/autostart.sh")
 START_PLAYER_SHA=$(sha_of "$STAGE/gabagool/start-player.sh")
@@ -255,7 +281,7 @@ cat > "$STAGE/PROVENANCE.json" <<EOF
   "build_timestamp_utc": "$BUILD_TS",
   "source_commit": "$COMMIT",
   "git_dirty": $([ "$DIRTY_COUNT" = "0" ] && echo "false" || echo "true"),
-  "upstream_base": "SmallGaps/gabagoolOS v1.5 (6b6db49326069b4c8f53fd8b6005b12a90f0dc4c)",
+  "upstream_base": "SmallGaps/gabagoolOS v1.6.3 (GabagoolOS-1.6.3-source.tar.gz)",
   "device": {
     "model": "FiiO M6",
     "board": "smdk7270",
@@ -273,12 +299,15 @@ cat > "$STAGE/PROVENANCE.json" <<EOF
   "unpacked_kib": $UNPACKED_KIB,
   "codecs_count": $CODEC_COUNT,
   "ssh_included": $SSH_INCLUDED,
+  "openssl_included": $OPENSSL_INCLUDED,
   "bluetooth_backend": "excluded_license_btstack_bsd3_clause4",
   "artifacts_sha256": {
     "rootfs/opt/gabagool/rockbox.m6": "$PLAYER_SHA",
     "rootfs/m6-gaba-launch": "$LAUNCHER_SHA",
     "rootfs/usr/sbin/m6-wpa-ctrl-scan": "$WPA_SCAN_SHA",
     "rootfs/usr/sbin/m6-seccomp-wrap": "$SECCOMP_SHA",
+    "rootfs/usr/sbin/m6-wifi-broker": "$WIFI_BROKER_BIN_SHA",
+    "rootfs/usr/sbin/m6-deploy-watch": "$DEPLOY_WATCH_SHA",
     "rootfs/lib/libc.so": "$LIBC_SHA",
     "gabagool/autostart.sh": "$AUTOSTART_SHA",
     "gabagool/start-player.sh": "$START_PLAYER_SHA",
@@ -299,19 +328,22 @@ stable_gate: $GATE
 build_timestamp_utc: $BUILD_TS
 source_commit: $COMMIT
 git_dirty: $([ "$DIRTY_COUNT" = "0" ] && echo "false" || echo "true")
-upstream_base: SmallGaps/gabagoolOS v1.5 6b6db49326069b4c8f53fd8b6005b12a90f0dc4c
+upstream_base: SmallGaps/gabagoolOS v1.6.3 (GabagoolOS-1.6.3-source.tar.gz)
 device: FiiO M6 (smdk7270, rooted stock Android 7.0 + Magisk)
 toolchain: $CC_VER ($CC_MACHINE)
 build_config: MODELNAME=$BUILD_MODEL TARGET=$BUILD_TARGET MEMORYSIZE=$BUILD_MEM
 unpacked_kib: $UNPACKED_KIB
 codecs_count: $CODEC_COUNT
 ssh_included: $SSH_INCLUDED
+openssl_included: $OPENSSL_INCLUDED
 bluetooth_backend: excluded (local BTstack backend not distributable in GPLv2+ artifacts)
 
 player_sha256: $PLAYER_SHA
 launcher_sha256: $LAUNCHER_SHA
 wpa_ctrl_scan_sha256: $WPA_SCAN_SHA
 seccomp_wrap_sha256: $SECCOMP_SHA
+wifi_broker_bin_sha256: $WIFI_BROKER_BIN_SHA
+deploy_watch_sha256: $DEPLOY_WATCH_SHA
 musl_libc_sha256: $LIBC_SHA
 autostart_sha256: $AUTOSTART_SHA
 start_player_sha256: $START_PLAYER_SHA

@@ -14,10 +14,14 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin:/system/bin:/system/xbin:/data/local/br/usr/s
 B=${M6_WIFI_IPC_DIR:-/data/local/gabagool/wifi-ipc}
 # Prefer the native inotify C broker when available and a native supplicant
 # control socket is present: 0 forks/s idle, 0% idle CPU, <2 ms IPC latency.
-if [ -z "${M6_WIFI_BROKER_SHELL:-}" ] && [ -x /usr/sbin/m6-wifi-broker ] &&
+if [ -z "${M6_WIFI_BROKER_SHELL:-}" ] &&
    { [ -S /run/ws/wlan0 ] || [ -S /run/wpa_supplicant/wlan0 ]; }; then
-    export M6_WIFI_IPC_DIR="$B"
-    exec /usr/sbin/m6-wifi-broker
+    for _bin in /usr/sbin/m6-wifi-broker /data/local/br/usr/sbin/m6-wifi-broker; do
+        if [ -x "$_bin" ]; then
+            export M6_WIFI_IPC_DIR="$B"
+            exec "$_bin"
+        fi
+    done
 fi
 # The control socket differs by boot mode: the native root's supplicant writes
 # /run/ws, Android's own writes /data/misc/wifi/sockets. Pick the one that is

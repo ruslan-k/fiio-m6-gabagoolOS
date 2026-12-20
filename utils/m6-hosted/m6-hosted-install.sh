@@ -524,12 +524,17 @@ mkdir -p \
     "$BR_DIR/mnt" "$BR_DIR/opt/gabagool/codecs" "$BR_DIR/proc" "$BR_DIR/root" \
     "$BR_DIR/run" "$BR_DIR/sbin" "$BR_DIR/sys" "$BR_DIR/tmp" \
     "$BR_DIR/usr/bin" "$BR_DIR/usr/data/tmp" "$BR_DIR/usr/data/m6-bt-req" \
-    "$BR_DIR/usr/sbin" "$BR_DIR/data/mnt/sd_0"
+    "$BR_DIR/usr/lib" "$BR_DIR/usr/sbin" "$BR_DIR/data/mnt/sd_0"
 
 install_bin "$STAGE_DIR/rootfs/opt/gabagool/rockbox.m6" "$BR_DIR/opt/gabagool/rockbox.m6" 0755
 install_bin "$STAGE_DIR/rootfs/m6-gaba-launch" "$BR_DIR/m6-gaba-launch" 0755
 install_bin "$STAGE_DIR/rootfs/usr/sbin/m6-wpa-ctrl-scan" "$BR_DIR/usr/sbin/m6-wpa-ctrl-scan" 0755
 install_bin "$STAGE_DIR/rootfs/usr/sbin/m6-seccomp-wrap" "$BR_DIR/usr/sbin/m6-seccomp-wrap" 0755
+for helper in m6-wifi-broker m6-deploy-watch; do
+    if [ -f "$STAGE_DIR/rootfs/usr/sbin/\$helper" ]; then
+        install_bin "$STAGE_DIR/rootfs/usr/sbin/\$helper" "$BR_DIR/usr/sbin/\$helper" 0755
+    fi
+done
 
 for c in "$STAGE_DIR"/rootfs/opt/gabagool/codecs/*.codec; do
     [ -f "\$c" ] || continue
@@ -544,6 +549,12 @@ for extra in libgcc_s.so.1 libatomic.so.1.2.0; do
     fi
 done
 [ -f "$BR_DIR/lib/libatomic.so.1.2.0" ] && install_symlink libatomic.so.1.2.0 "$BR_DIR/lib/libatomic.so.1"
+for ossl in libcrypto.so.3 libssl.so.3; do
+    if [ -f "$STAGE_DIR/rootfs/usr/lib/\$ossl" ]; then
+        install_bin "$STAGE_DIR/rootfs/usr/lib/\$ossl" "$BR_DIR/usr/lib/\$ossl" 0755
+        install_symlink "\$ossl" "$BR_DIR/usr/lib/\${ossl%.3}"
+    fi
+done
 install_symlink lib "$BR_DIR/lib32"
 install_symlink data/mnt/sd_0/.gabagoolos-m6 "$BR_DIR/.gabagoolos-m6"
 

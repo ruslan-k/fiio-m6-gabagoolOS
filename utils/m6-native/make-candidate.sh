@@ -76,8 +76,8 @@ artifact: rockbox.m6
 sha256: $sha
 repo_commit_at_packaging: $commit
 provenance: $prov_status
-upstream_base: v1.2.9 4521bd0b7e9439dbd2cda40cd0f6051315f2f47c
-upstream_target: v1.5 6b6db49326069b4c8f53fd8b6005b12a90f0dc4c
+upstream_base: v1.5 6b6db49326069b4c8f53fd8b6005b12a90f0dc4c
+upstream_target: v1.6.3 (GabagoolOS-1.6.3-source.tar.gz)
 device: FiiO M6 only
 
 validation:
