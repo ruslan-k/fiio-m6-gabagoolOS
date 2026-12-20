@@ -18,7 +18,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SL_ABS_STATE     "/.rockbox/gabagool/abs"
+#ifndef SL_RB_DIR
+#ifdef ROCKBOX_DIR
+#define SL_RB_DIR ROCKBOX_DIR
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#define SL_RB_DIR "/.gabagoolos-m6"
+#else
+#define SL_RB_DIR "/.rockbox"
+#endif
+#endif
+#define SL_ABS_STATE     SL_RB_DIR "/gabagool/abs"
 #define SL_ABS_LIST_MAX  1500             /* items in one answer */
 #define SL_ABS_PAGE_N    40               /* a library's items a page */
 #define SL_ABS_ART_BIG   219              /* a book's page, the grid (SL_ART_GRID) */

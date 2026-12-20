@@ -1186,6 +1186,9 @@ static bool fm_del_refused(const char *path)
     size_t n = path ? strlen(path) : 0;
     if (n < 2 || path[0] != '/') return true;
     if (strstr(path, "/../") || (n >= 3 && !strcmp(path + n - 3, "/..")) || strstr(path, "//")) return true;
+    if (!strncasecmp(path, ROCKBOX_DIR, sizeof(ROCKBOX_DIR) - 1) &&
+        (path[sizeof(ROCKBOX_DIR) - 1] == '\0' || path[sizeof(ROCKBOX_DIR) - 1] == '/'))
+        return true;
     return !strncasecmp(path, "/.rockbox", 9) && (path[9] == '\0' || path[9] == '/');   /* FAT: any case */
 }
 /* path is top, or inside the folder top */

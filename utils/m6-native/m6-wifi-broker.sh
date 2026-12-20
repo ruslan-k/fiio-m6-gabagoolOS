@@ -46,7 +46,8 @@ take_lock() {
     return 1
 }
 take_lock || { echo "m6-wifi-broker: another instance is running" >&2; exit 0; }
-trap 'rm -rf "$LOCK" 2>/dev/null' EXIT INT TERM
+trap 'rm -rf "$LOCK" 2>/dev/null' EXIT
+trap 'rm -rf "$LOCK" 2>/dev/null; exit 0' INT TERM
 
 arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty on excess
     [ -f "$1" ] || return 0

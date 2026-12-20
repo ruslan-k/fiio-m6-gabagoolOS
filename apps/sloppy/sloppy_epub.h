@@ -10,7 +10,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SL_EPUB_STATE "/.rockbox/gabagool/books"
+#ifndef SL_RB_DIR
+#ifdef ROCKBOX_DIR
+#define SL_RB_DIR ROCKBOX_DIR
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#define SL_RB_DIR "/.gabagoolos-m6"
+#else
+#define SL_RB_DIR "/.rockbox"
+#endif
+#endif
+#define SL_EPUB_STATE SL_RB_DIR "/gabagool/books"
 #define SL_EPUB_DIR "/Books"
 #define SL_EPUB_XHTML_CAP (512 * 1024)       /* one chapter's XHTML at most: the rest of a longer one is cut, with a note */
 #define SL_EPUB_PARAS_MAX 16000              /* paragraphs in a chapter */

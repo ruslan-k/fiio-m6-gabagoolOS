@@ -781,11 +781,16 @@ int main(int argc,char **argv) {
             fail("root read-only");
     }
     if(chroot(ROOT)<0 || chdir("/")<0)fail("chroot");
-    /* Android mounts the SD as 0770 media_rw and /dev/scsc_h4_0 as 0660 bluetooth:
-     * keep only those groups before capset. */
+    /* Android mounts the SD as 0770 media_rw, /dev/scsc_h4_0 as 0660 bluetooth,
+     * and the kernel's CONFIG_ANDROID_PARANOID_NETWORK requires AID_INET (3003)
+     * for AF_INET/AF_INET6 sockets after dropping capabilities: keep only those
+     * groups before capset. */
     gid_t media_rw = 1023;
-    gid_t groups[2] = { media_rw, bt_gid };
-    size_t ngroups = (have_hci && bt_gid != 0 && bt_gid != media_rw) ? 2 : 1;
+    gid_t aid_inet = 3003;
+    gid_t groups[3] = { media_rw, aid_inet, bt_gid };
+    size_t ngroups = 2;
+    if (have_hci && bt_gid != 0 && bt_gid != media_rw && bt_gid != aid_inet)
+        groups[ngroups++] = bt_gid;
     if(setgroups(ngroups, groups)<0)fail("media_rw group");
     /* Player credentials lack supplementary groups on this device; the card's
      * 0770 directories require gid 1023 even after the capability drop. */
@@ -842,11 +847,12 @@ int main(int argc,char **argv) {
             }
         }
         fclose(f);
-        gid_t got_groups[2] = { 0, 0 };
-        int got_ng = getgroups(2, got_groups);
+        gid_t got_groups[3] = { 0, 0, 0 };
+        int got_ng = getgroups(3, got_groups);
         int groups_ok = (got_ng == (int)ngroups);
         for (int gi = 0; groups_ok && gi < got_ng; gi++) {
-            if (got_groups[gi] != media_rw && !(have_hci && got_groups[gi] == bt_gid))
+            if (got_groups[gi] != media_rw && got_groups[gi] != aid_inet &&
+                !(have_hci && got_groups[gi] == bt_gid))
                 groups_ok = 0;
         }
         if(checked!=2 || getpid()!=1 || getppid()!=0 || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1 ||

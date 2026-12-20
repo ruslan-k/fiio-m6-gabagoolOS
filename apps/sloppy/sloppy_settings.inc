@@ -1574,13 +1574,17 @@ static void advanced_page(void)
     lv_obj_t *p, *body = page_new("Advanced", &p);
     lv_obj_t *g = set_group(body, "OTHER SYSTEMS");
     set_row(g, LV_SYMBOL_HOME, 0x66738a, "Open Classic Rockbox", NULL, ACT_CLASSIC);
+#if !defined(FIIO_M6_LINUX) || defined(SIMULATOR)
     set_row(g, LV_SYMBOL_POWER, 0x8b6fd6, "Dual boot screen", NULL, 0x20015);
+#endif
     /* for a bug report: a file the user posts, or sent over Wi-Fi when they ask (sloppy_report.inc) */
     g = set_group(body, "TROUBLESHOOTING");
     /* their lines under them: beside, at the biggest text, both were cut to a word */
     set_action_sub(g, LV_SYMBOL_FILE, 0x2d7ff0, "Make a bug report", "A file on the card for a GitHub issue", report_make_cb, NULL);
+#if !defined(FIIO_M6_LINUX) || defined(SIMULATOR)
     set_action_sub(g, LV_SYMBOL_UPLOAD, 0x2d7ff0, "Send a report now", "Your newest logs, over Wi-Fi, for a bug you're telling us about", report_send_cb, NULL);
     set_switch(g, "Send crash reports", "After a crash or freeze, its report goes out by itself over Wi-Fi", global_settings.sloppy_crash_send, rs_set);
+#endif
     set_switch(g, "Record lag", "Every slow moment and audio dropout goes in the log", lag_rec, lag_set);
     opt_note(body, "A report leaves out network names, passwords, accounts and server addresses. Song and file names stay, so we can see what played.");
     /* what cannot be undone: last, in its own card, as on every page */

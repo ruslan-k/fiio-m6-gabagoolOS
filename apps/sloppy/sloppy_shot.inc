@@ -237,29 +237,16 @@ static void sl_screenshot(void)
         sl_corners_show(false);
         lv_refr_now(disp);
     }
-    /* Prefer LVGL's own renderer: it draws the active screen into our buffer, so the
-     * capture cannot disagree with what is on the glass - the framebuffer read below
-     * kept returning the previous page (measured: three different pages, one md5).
-     * The framebuffer path stays as the fallback for pages LVGL cannot snapshot. */
+    /* Invalidate all layers (active screen, top layer with status bar / Now Playing /
+     * overlays / modal sheets, and sys layer) and force one synchronous render so
+     * SL_SCREEN_PIXELS() reflects everything on the glass. Do not use
+     * lv_snapshot_take(lv_screen_active()), which omits lv_layer_top() and lv_layer_sys(). */
     lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+    lv_obj_invalidate(lv_layer_sys());
     lv_refr_now(disp);
-    bool snapped = false;
-#if defined(LV_USE_SNAPSHOT) && LV_USE_SNAPSHOT
-    {
-        lv_draw_buf_t *snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB565);
-        if (snap && snap->header.stride == (uint32_t)W * 2)
-        {
-            for (int y = 0; y < H; y++) memcpy(&px[y * W], snap->data + (size_t)y * snap->header.stride, W * 2);
-            snapped = true;
-        }
-        if (snap) lv_draw_buf_destroy(snap);
-    }
-#endif
-    if (!snapped)
-    {
-        const uint16_t *screen = SL_SCREEN_PIXELS();
-        for (int y = 0; y < H; y++) memcpy(&px[y * W], &screen[y * SL_SCREEN_STRIDE], W * 2);
-    }
+    const uint16_t *screen = SL_SCREEN_PIXELS();
+    for (int y = 0; y < H; y++) memcpy(&px[y * W], &screen[y * SL_SCREEN_STRIDE], W * 2);
     if (veil) lv_obj_remove_flag(sl_night_veil, LV_OBJ_FLAG_HIDDEN);
     if (corners) sl_corners_show(true);
     shot_thumb_make(px);

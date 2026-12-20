@@ -33,6 +33,14 @@
 #include "sloppy_ota.h"
 #include "sloppy_png.h"
 
+#ifndef SL_RB_DIR
+#ifdef ROCKBOX_DIR
+#define SL_RB_DIR ROCKBOX_DIR
+#else
+#define SL_RB_DIR "/.rockbox"
+#endif
+#endif
+
 /* sloppy.c's log (sloppy.h, which this plain-POSIX file doesn't include):
  * the radio's HTTPS setup says there what it found */
 void sl_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -2095,7 +2103,12 @@ static bool tls_load_locked(void)
     signal(SIGPIPE, SIG_IGN);            /* OpenSSL writes without MSG_NOSIGNAL; a dropped station is an error, not a crash */
     void *c = dlopen("libcrypto.so.1.1", RTLD_NOW | RTLD_GLOBAL);
     void *s = c ? dlopen("libssl.so.1.1", RTLD_NOW) : NULL;
-    if (!s) { sl_log("radio: no libssl.so.1.1 (%s): HTTPS goes through wget", dlerror()); return false; }
+    if (!s)
+    {
+        c = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_GLOBAL);
+        s = c ? dlopen("libssl.so.3", RTLD_NOW) : NULL;
+    }
+    if (!s) { sl_log("radio: no libssl.so.1.1 or libssl.so.3 (%s): HTTPS goes through wget", dlerror()); return false; }
     *(void **)&tls.method = dlsym(s, "TLS_client_method");
     *(void **)&tls.ctx_new = dlsym(s, "SSL_CTX_new");
     *(void **)&tls.ssl_new = dlsym(s, "SSL_new");
@@ -2111,6 +2124,7 @@ static bool tls_load_locked(void)
     *(void **)&tls.set1_host = dlsym(s, "SSL_set1_host");
     *(void **)&tls.verify_result = dlsym(s, "SSL_get_verify_result");
     *(void **)&tls.peer_cert = dlsym(s, "SSL_get_peer_certificate");
+    if (!tls.peer_cert) *(void **)&tls.peer_cert = dlsym(s, "SSL_get1_peer_certificate");
     *(void **)&tls.i2d = dlsym(c, "i2d_X509");
     *(void **)&tls.x509_free = dlsym(c, "X509_free");
     *(void **)&tls.sha256 = dlsym(c, "SHA256");
@@ -2121,14 +2135,14 @@ static bool tls_load_locked(void)
     if (tls.checks && load_ca)
     {
         char ca[256];
-        snprintf(ca, sizeof ca, "%s/.rockbox/certs/ca.pem", net_root());
+        snprintf(ca, sizeof ca, "%s" SL_RB_DIR "/certs/ca.pem", net_root());
         tls.ca = load_ca(tls.ctx, ca, NULL) == 1;
         /* the player's clock can be years off until it hears the time: dates
          * are not what proves a server here (X509_V_FLAG_NO_CHECK_TIME) */
         if (tls.ca && get0_param && set_flags) set_flags(get0_param(tls.ctx), 0x200000);
     }
     sl_log("tls: %s; servers %s", tls.ok ? "HTTPS through the system's OpenSSL" : "OpenSSL incomplete: HTTPS goes through wget",
-           !tls.checks ? "cannot be checked" : tls.ca ? "checked against the card's bundle" : "on the home network only (no .rockbox/certs/ca.pem)");
+           !tls.checks ? "cannot be checked" : tls.ca ? "checked against the card's bundle" : "on the home network only (no " SL_RB_DIR "/certs/ca.pem)");
     return tls.ok;
 }
 /* A name or address on the home network: there a server may well use a
@@ -2168,7 +2182,7 @@ static bool tls_peer_ok(void *ssl, const char *host)
     char hex[65];
     for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
     char path[256], line[320];
-    snprintf(path, sizeof path, "%s/.rockbox/gabagool/tls-pins", net_root());
+    snprintf(path, sizeof path, "%s" SL_RB_DIR "/gabagool/tls-pins", net_root());
     pthread_mutex_lock(&tls_pin_lock);
     bool known = false, same = false;
     FILE *f = fopen(path, "r");
@@ -3555,7 +3569,7 @@ static bool rm_trusted(const char *req)
 #define RM_CODE_MS 120000
 #define RM_TRIES 5
 #define RM_LOCK_MS 60000
-#define RM_PAIR_FILE "/.rockbox/gabagool/remote-phones"
+#define RM_PAIR_FILE SL_RB_DIR "/gabagool/remote-phones"
 static pthread_mutex_t rm_pair_lock = PTHREAD_MUTEX_INITIALIZER;
 static char rm_tok[RM_PAIRS][RM_TOK + 1];    /* under rm_pair_lock; oldest first */
 static int rm_ntok;
@@ -4361,9 +4375,41 @@ static int scr_http(const char *url, const char *body, char *out, size_t cap) { 
 
 
 #ifndef NET_DEMO
+struct net_buf_sink { char *buf; size_t cap, len; int fd; bool err; };
+static bool net_buf_sink_cb(void *ctx, const char *d, size_t n)
+{
+    struct net_buf_sink *s = ctx;
+    if (s->fd >= 0)
+    {
+        while (n)
+        {
+            ssize_t w = write(s->fd, d, n);
+            if (w <= 0) { if (w < 0 && errno == EINTR) continue; s->err = true; return false; }
+            d += w; n -= (size_t)w; s->len += (size_t)w;
+        }
+        return true;
+    }
+    if (!s->buf || s->cap < 2) return false;
+    size_t room = s->cap - 1 - s->len;
+    if (n > room) n = room;
+    if (n) { memcpy(s->buf + s->len, d, n); s->len += n; s->buf[s->len] = '\0'; }
+    return s->len + 1 < s->cap;
+}
 int sl_net_get(const char *url, char *out, size_t cap)
 {
     if (cap < 2) return -1;
+    out[0] = '\0';
+    if ((!strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7)) && tls_load())
+    {
+        struct net_buf_sink bs = { out, cap, 0, -1, false };
+        struct sl_net_req r;
+        memset(&r, 0, sizeof r);
+        r.method = "GET"; r.url = url; r.ua = "GabagoolOS"; r.timeout_ms = 30000;
+        r.any_host = true; r.sink = net_buf_sink_cb; r.ctx = &bs;
+        int st = sl_net_http_req(&r);
+        if (st >= 200 && st < 300) return (int)bs.len;
+        if (!r.https_failed) return -1;
+    }
     const char *argv[] = { "/usr/bin/wget", "-q", "-T", "30", "-U", "GabagoolOS", "-O", "-", url, NULL };
     if (net_run(out, cap, 60000, argv) != 0) return -1;
     return (int)strlen(out);
@@ -4382,6 +4428,20 @@ int sl_net_http_get(const char *url, const char *ua, char *out, size_t cap, cons
     (void)ua; (void)timeout_ms;
     return sl_net_http_fake ? sl_net_http_fake(url, out, cap, path) : -1;
 #else
+    if ((!strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7)) && tls_load())
+    {
+        int fd = path ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666) : -1;
+        if (path && fd < 0) return -1;
+        struct net_buf_sink bs = { path ? NULL : out, path ? 0 : cap, 0, fd, false };
+        struct sl_net_req r;
+        memset(&r, 0, sizeof r);
+        r.method = "GET"; r.url = url; r.ua = ua; r.timeout_ms = timeout_ms > 0 ? timeout_ms : 20000;
+        r.any_host = true; r.sink = net_buf_sink_cb; r.ctx = &bs;
+        int st = sl_net_http_req(&r);
+        if (fd >= 0) close(fd);
+        if (bs.err) { if (path) remove(path); return -1; }
+        if (st > 0 || !r.https_failed) return st > 0 ? st : -1;
+    }
     static char report[2048];
     char *buf = path ? report : out;
     size_t bcap = path ? sizeof report : cap;
@@ -4447,6 +4507,10 @@ static int net_wget_stream(const char *url, const char *ua, int timeout_ms, bool
 int sl_net_http_stream(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                        void *ctx, volatile bool *stop)
 {
+#ifndef NET_DEMO
+    if (!strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7))
+        if (tls_load()) return sl_net_http_stream_follow(url, ua, timeout_ms, sink, ctx, stop, NULL, 0);
+#endif
     return net_wget_stream(url, ua, timeout_ms, sink, ctx, stop, NULL, 0);
 }
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
@@ -5948,7 +6012,7 @@ bool sl_net_erase_start(void)
     struct stat st;
     for (int i = 0; i < 10 && !any; i++)
     {
-        snprintf(path, sizeof path, "%s/.rockbox/gabagool-erased%d", net_root(), i);
+        snprintf(path, sizeof path, "%s" SL_RB_DIR "/gabagool-erased%d", net_root(), i);
         any = !stat(path, &st);
     }
     if (!any) return false;

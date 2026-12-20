@@ -52,7 +52,16 @@ bool sl_libjob_json_str(const char *json, const char *key, char *out, size_t cap
 /* Audiobook covers: src is a picture file when size is 0, else size bytes at off in
  * its audio; made into two squares under SL_BOOK_ART_DIR on a thread, one book at a
  * time. An unreadable one leaves "<key>.none" (sl_book_art_name with px 0) */
-#define SL_BOOK_ART_DIR "/.rockbox/gabagool/books/art"
+#ifndef SL_RB_DIR
+#ifdef ROCKBOX_DIR
+#define SL_RB_DIR ROCKBOX_DIR
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#define SL_RB_DIR "/.gabagoolos-m6"
+#else
+#define SL_RB_DIR "/.rockbox"
+#endif
+#endif
+#define SL_BOOK_ART_DIR SL_RB_DIR "/gabagool/books/art"
 #define SL_BOOK_ART_BIG 219         /* the Library's covers (SL_ART_GRID), and the book being heard, scaled */
 #define SL_BOOK_ART_ROW 58          /* rows (SL_ART_ROW) */
 enum { SL_BOOK_ART_UNSYNC = 1, SL_BOOK_ART_BASE64 = 2 };   /* the picture as the tags keep it */

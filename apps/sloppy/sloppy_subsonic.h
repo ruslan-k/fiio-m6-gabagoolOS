@@ -17,7 +17,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SL_SUB_STATE     "/.rockbox/gabagool/subsonic"
+#ifndef SL_RB_DIR
+#ifdef ROCKBOX_DIR
+#define SL_RB_DIR ROCKBOX_DIR
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#define SL_RB_DIR "/.gabagoolos-m6"
+#else
+#define SL_RB_DIR "/.rockbox"
+#endif
+#endif
+#define SL_SUB_STATE     SL_RB_DIR "/gabagool/subsonic"
 #define SL_SUB_SERVERS   4
 #define SL_SUB_LIST_MAX  1500             /* items in one answer (a playlist of more stops there) */
 #define SL_SUB_PAGE_N    40               /* albums a page */

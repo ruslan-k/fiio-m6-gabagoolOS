@@ -1118,7 +1118,7 @@ static void ep_mkdirs(void)
 {
     char real[600];
     if (ep_held) return;   /* USB mode: the card is the computer's */
-    if (ep_real(real, sizeof real, "/.rockbox/gabagool")) mkdir(real, 0777);
+    if (ep_real(real, sizeof real, SL_RB_DIR "/gabagool")) mkdir(real, 0777);
     if (ep_real(real, sizeof real, SL_EPUB_STATE)) mkdir(real, 0777);
 }
 static char *ep_slurp(const char *rb, size_t cap, size_t *outn)

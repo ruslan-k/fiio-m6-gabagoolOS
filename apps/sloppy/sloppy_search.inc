@@ -225,7 +225,9 @@ static const struct sq_setting sq_settings[] = {
     { "Lyrics and covers", "Library", "lyrics lrclib lrc words covers cover art album art musicbrainz download fetch", 0x20025 },
     { "Spotify playlists", "Playlists", "spotify import match top artists", 0x20018 },
     { "Open Classic Rockbox", "Advanced", "rockbox classic menus", ACT_CLASSIC },
+#if !defined(FIIO_M6_LINUX) || defined(SIMULATOR)
     { "Dual boot screen", "Advanced", "boot menu tools", 0x20015 },
+#endif
     { "Reset all settings", "Advanced", "defaults factory restore", 0x20019 },
     { "Erase GabagoolOS data", "Advanced", "factory reset erase wipe clear history taste cache start fresh new", 0x20027 },
 };

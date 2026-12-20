@@ -554,6 +554,14 @@ static void report_make_cb(lv_event_t *e)
 }
 
 /* reports sent over Wi-Fi */
+/* On the FiiO M6 fork, do not prompt or upload reports to upstream's HiBy R1
+ * receiver; local bug reports on the SD card ("Make a bug report") stay enabled. */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+static void rs_tick(void)
+{
+    sl_unclean_start = false;
+}
+#else
 /* A report leaves the player only when asked: Send a report now, or Send crash reports
  * (off by default) on the next Wi-Fi. The scrubbed file goes over verified HTTPS to the
  * studio's receiver, which answers a short code for the issue; a sent file is removed. */
@@ -743,3 +751,4 @@ static void report_send_cb(lv_event_t *e)
     if (rs_start(true)) toast("Sending the report");
     else toast_warn("The bug report could not be saved");
 }
+#endif

@@ -8,7 +8,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SL_POD_STATE   "/.rockbox/gabagool/podcasts"
+#ifndef SL_RB_DIR
+#ifdef ROCKBOX_DIR
+#define SL_RB_DIR ROCKBOX_DIR
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#define SL_RB_DIR "/.gabagoolos-m6"
+#else
+#define SL_RB_DIR "/.rockbox"
+#endif
+#endif
+#define SL_POD_STATE   SL_RB_DIR "/gabagool/podcasts"
 #define SL_POD_MAX_SHOWS 200
 #define SL_POD_MAX_EPS 300                /* a show's newest; older downloaded ones stay too */
 #define SL_POD_MAX_FOUND 25               /* directory answers */

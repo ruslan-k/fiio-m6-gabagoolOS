@@ -213,7 +213,16 @@ extern int (*sl_net_req_fake)(struct sl_net_req *r);   /* the tests' own answers
 #endif
 
 /* where downloads land, relative to the Rockbox root */
-#define SL_CAST_DIR "/.rockbox/gabagool"
+#ifndef SL_RB_DIR
+#ifdef ROCKBOX_DIR
+#define SL_RB_DIR ROCKBOX_DIR
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#define SL_RB_DIR "/.gabagoolos-m6"
+#else
+#define SL_RB_DIR "/.rockbox"
+#endif
+#endif
+#define SL_CAST_DIR SL_RB_DIR "/gabagool"
 
 /* Internet radio: an MP3 stream read by wget, decoded here (libmad, the
  * copy in mad/) into 16-bit stereo for the mixer. Start and stop do not

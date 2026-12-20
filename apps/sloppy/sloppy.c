@@ -1912,8 +1912,10 @@ static void sl_doing_is(const char *what, const char *detail);
 static char sl_doing[64];                /* sloppy_report.inc: what was on screen */
 static bool sl_report_write(char *path, size_t n);
 static void report_make_cb(lv_event_t *e);
+#if !defined(FIIO_M6_LINUX) || defined(SIMULATOR)
 static void report_send_cb(lv_event_t *e);
 static void rs_set(int on);
+#endif
 static void rs_tick(void);
 static void lag_set(int on);
 static bool lag_rec;
