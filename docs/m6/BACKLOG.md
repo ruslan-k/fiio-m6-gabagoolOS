@@ -9,10 +9,10 @@ relevant production code.
 |---|---|---|---|---|---|---|---|
 | M6-A1 | P0 | DONE | Current ARM player installs through the transaction gate; cold boot, library load, playback start and controls pass on the released artifact. | 2026-12-11, `rockbox.m6` `401fec94` + `m6-gaba-launch` `8095a0ed`: cold boot reaches `M6_PRESENT frames=1`; cmd channel inside `/proc/<player>/root/data/mnt/sd_0/.gabagoolos-m6/sloppy/cmd` works directly from idle Home screen (`play 0` -> `sound within 1025 ms`, `status: flags=1 pos=3488 pcm=1842`); all 5 formats (`Floor1.mp3`, `test48k.mp3`, `test44k.mp3`, `zz-soak45.mp3`, `t.flac`, `t.m4a`, `t.ogg`), `seek 30000`, `next`/`prev` (210–319 ms), `pause`/`resume`, `meta`, `tap`, and `shot` verified live with 0 underruns and 0 zombies. | 8 | Do not reopen; only regression on changed code. | New reproducible regression in playback, library, controls, or cold boot. |
 | M6-A2 | P0 | DONE | Production `ACCEPTED` is granted only with current-artifact runtime proof; no hand edit of production targets or state. | Reversible `prepare`, lock release before supervisor hold, STOP-aware gate, exact-artifact `proof_ok`; host deploy tests 52/52; production accepted after real `fd=13`/A2DP-free playback proof; rollback triple retained. | 3 | Do not reopen; only regression on changed deployment code. | New reproducible deployment/rollback defect. |
-| M6-B1 | P0 | DONE | Supervisor and user scenario end to end: power on starts the stack, connect/disconnect reach it, off kills and reaps it, no tap activity while OFF. | 2026-12-11, ARM build `13288fcf` + launcher `2608bc83` + BTstack `4607e65e` verified end-to-end on real FiiO M6 playing `/Music/Floor1.mp3`: (1) `bt off` -> `tap_while_off=0`, `m6_bt_poll()==false` (timer paused, 0 idle wakeups); (2) `bt on` -> `scsc h4 open fd 9` (no false `M6_BT_FAILED`), `BTstack up and running`, persistent TLV `/usr/data/btstack_22-22-F5-CA-0C-8C.tlv`, `Packet Log: /dev/null`, `scsc_spam=0`, `bt-tap: opened` + `wrote 4096`; (3) `bt connect 11:22:33:44:55:66` -> switches peer MAC via argv & `/usr/data/m6-bt-peer`, cleanly reaps old stack, `state=3 (Connecting...)`; (4) `bt disconnect` -> sends `SIGUSR1`, `M6_HANGUP` logged, `state=2 (On)`, stack stays alive; (5) `bt connect 50:5E:5C:2D:4C:02` -> switches back to real speaker MAC; (6) `bt off` -> reaps child (`bt_pids_off=NONE`), unlinks FIFO (`No such file or directory`), `tap_after_off=0`; (7) launcher exit leaves `post_bt_pids=NONE` (0 orphans/zombies). UI wired via pthread worker, `sl_bt_routed_mac()`, real `connect`/`disconnect`/`forget` handlers, HiBy-only stub buttons hidden on M6; production launcher exposes `/dev/scsc_h4_0` and `/usr/data/m6-bt-req`; host unit test `tests/run-m6-bt-test.sh` ok. Licence settled in `docs/m6/BLUETOOTH_LICENCE.md` (separate non-shipped binary). | 3 | Do not reopen unless a regression occurs; live speaker audio output requires speaker powered on in pairing mode (external). | A stack failure with the peer present, orphan/zombie process, or tap activity in OFF. |
+| M6-B1 | P0 | DONE | Supervisor and user scenario end to end: power on starts the stack, connect/disconnect reach it, off kills and reaps it, no tap activity while OFF. | 2026-12-11, ARM build `13288fcf` + launcher `2608bc83` + BTstack `4607e65e` verified end-to-end on real FiiO M6 playing `/Music/Floor1.mp3`: (1) `bt off` -> `tap_while_off=0`, `m6_bt_poll()==false` (timer paused, 0 idle wakeups); (2) `bt on` -> `scsc h4 open fd 9` (no false `M6_BT_FAILED`), `BTstack up and running`, persistent TLV `/usr/data/btstack_22-22-F5-CA-0C-8C.tlv`, `Packet Log: /dev/null`, `scsc_spam=0`, `bt-tap: opened` + `wrote 4096`; (3) `bt connect 11:22:33:44:55:66` -> switches peer MAC via argv & `/usr/data/m6-bt-peer`, cleanly reaps old stack, `state=3 (Connecting...)`; (4) `bt disconnect` -> sends `SIGUSR1`, `M6_HANGUP` logged, `state=2 (On)`, stack stays alive; (5) `bt connect 02:00:5E:10:00:42` -> switches back to real speaker MAC; (6) `bt off` -> reaps child (`bt_pids_off=NONE`), unlinks FIFO (`No such file or directory`), `tap_after_off=0`; (7) launcher exit leaves `post_bt_pids=NONE` (0 orphans/zombies). UI wired via pthread worker, `sl_bt_routed_mac()`, real `connect`/`disconnect`/`forget` handlers, HiBy-only stub buttons hidden on M6; production launcher exposes `/dev/scsc_h4_0` and `/usr/data/m6-bt-req`; host unit test `tests/run-m6-bt-test.sh` ok. Licence settled in `docs/m6/BLUETOOTH_LICENCE.md` (separate non-shipped binary). | 3 | Do not reopen unless a regression occurs; live speaker audio output requires speaker powered on in pairing mode (external). | A stack failure with the peer present, orphan/zombie process, or tap activity in OFF. |
 | M6-B1b | P1 | BLOCKED_EXTERNAL | Ranked per-feature power matrix with before/after measurements. | Measured properly and rejected the method rather than publishing numbers. A/A control gives a noise floor of +/-3 units (145, 142). The ABBA screen test gives A1=142, B1=163, B2=102, A2=87: both local pairs point the right way (+21, +15) but the same state moves 55-61 units between windows, three times the apparent effect. A pinned core moved `current_now` by only 6 units. Both facts say the reported value is not tracking real draw, so no ranking is published and CPU time is explicitly not offered as battery evidence. Verdict and reopen condition are in `docs/m6/POWER_PROFILE.md`. | — | Reopen with an inline ammeter or shunt at the battery: three load levels, fit `I_ref = a*|I_raw| + b`, go ahead if `a~1, b~0`. Without that, or a reliable mid-range SOC, do not re-run ABBA at 100%. | Telemetry validated against external measurement. |
-| M6-W1 | P0 | DONE | Wi-Fi from the UI: scan, connect, saved networks and real state work through the broker. | 2026-12-11, build `fdb0d160` + `m6-wpa-ctrl-scan` `a551b0e0` + `m6-wifi-broker.sh` `e8841877` verified live on FiiO M6 and host test `tests/run-wifi-broker-test.sh`: (1) atomic request publication (`mkdir .tmp.<id>` + `0600` arg files + atomic `rename`); (2) fixed `m6-wpa-ctrl-scan` upper-casing SSID/PSK (now verb-only) and switched to stdin (`-`) with redacted `CMD=<verb>` header so PSKs never enter `/proc/cmdline` or logs; (3) removed UI-thread blocking IPC in `sl_net_wireless_unsupported()`, verified `wf begin dt=7 ms` on UI thread while scan runs in worker thread (`count=5` APs with single `list_networks` call); (4) fixed `scan_results` falling back to `fw_state`, added `timeout 5` + immediate `FAIL` reply on rejected ops + `dhcp` op + 200 ms polling; (5) live player `wifi status` (`hellyeah`, `192.168.50.226`), `wifi scan` (`count=5`), `wifi off` (disconnect), `wifi on` (reconnect + `wpa_state=COMPLETED` + SSH restored), single broker PID + `req_leftover=0`; (6) `WF_NAME="GabagoolOS M6"`, disabled auto-off on dark screen. | 4 | Do not reopen; joining an unknown AP with new passphrase stays `M6-W3` (external). | Regression in broker protocol, UI blocking, credential handling, or scan/disconnect/reconnect. |
-| M6-W2 | P0 | DONE | A verifying root client reaches the supplicant, and the rule persists across a reboot. | The policy is one class on one domain pair: `allow wpa magisk unix_dgram_socket { sendto }`, installed to `/data/adb/post-fs-data.d/50-m6-wpa-reply.sh` so Magisk applies it before any service starts. Verified with `Enforcing` active and `wpa_supplicant` still in `u:r:wpa:s0` -- nothing else was relaxed. Wi-Fi end to end through the broker after the rule: `select_network 0` -> `wpa_state=COMPLETED`, `ssid=hellyeah`, `ip_address=192.168.50.226`, `operstate=up` stable over 20 s; `disconnect` -> `DISCONNECTED`; `reconnect` -> `COMPLETED` again with a fresh association. | 0 | Do not reopen. | The rule file is gone, or a firmware update changes the supplicant domain. |
+| M6-W1 | P0 | DONE | Wi-Fi from the UI: scan, connect, saved networks and real state work through the broker. | 2026-12-11, build `fdb0d160` + `m6-wpa-ctrl-scan` `a551b0e0` + `m6-wifi-broker.sh` `e8841877` verified live on FiiO M6 and host test `tests/run-wifi-broker-test.sh`: (1) atomic request publication (`mkdir .tmp.<id>` + `0600` arg files + atomic `rename`); (2) fixed `m6-wpa-ctrl-scan` upper-casing SSID/PSK (now verb-only) and switched to stdin (`-`) with redacted `CMD=<verb>` header so PSKs never enter `/proc/cmdline` or logs; (3) removed UI-thread blocking IPC in `sl_net_wireless_unsupported()`, verified `wf begin dt=7 ms` on UI thread while scan runs in worker thread (`count=5` APs with single `list_networks` call); (4) fixed `scan_results` falling back to `fw_state`, added `timeout 5` + immediate `FAIL` reply on rejected ops + `dhcp` op + 200 ms polling; (5) live player `wifi status` (`DemoWiFi`, `192.168.1.42`), `wifi scan` (`count=5`), `wifi off` (disconnect), `wifi on` (reconnect + `wpa_state=COMPLETED` + SSH restored), single broker PID + `req_leftover=0`; (6) `WF_NAME="GabagoolOS M6"`, disabled auto-off on dark screen. | 4 | Do not reopen; joining an unknown AP with new passphrase stays `M6-W3` (external). | Regression in broker protocol, UI blocking, credential handling, or scan/disconnect/reconnect. |
+| M6-W2 | P0 | DONE | A verifying root client reaches the supplicant, and the rule persists across a reboot. | The policy is one class on one domain pair: `allow wpa magisk unix_dgram_socket { sendto }`, installed to `/data/adb/post-fs-data.d/50-m6-wpa-reply.sh` so Magisk applies it before any service starts. Verified with `Enforcing` active and `wpa_supplicant` still in `u:r:wpa:s0` -- nothing else was relaxed. Wi-Fi end to end through the broker after the rule: `select_network 0` -> `wpa_state=COMPLETED`, `ssid=DemoWiFi`, `ip_address=192.168.1.42`, `operstate=up` stable over 20 s; `disconnect` -> `DISCONNECTED`; `reconnect` -> `COMPLETED` again with a fresh association. | 0 | Do not reopen. | The rule file is gone, or a firmware update changes the supplicant domain. |
 | M6-W3 | P1 | BLOCKED_EXTERNAL | Password entry and first-time join of an unknown AP. | The saved network joins, drops and rejoins correctly. Joining a new AP needs its passphrase, which is the owner's to supply; no credential was typed or stored during these tests. | - | Test with an AP whose passphrase the owner enters in the UI. | A saved network fails to join with correct credentials. |
 | M6-L1 | P0 | DONE | BTstack licensing checked before a public release. | Read from the vendored sources: BTstack is BlueKitchen BSD **with clause 4**, "solely for personal benefit and not for any commercial purpose or for monetary gain". That permits this non-commercial project and forbids shipping the backend in anything sold. The backend is a separate binary from the GPL player, so a distribution can omit it. `NOTICE.md` now states both facts; it listed BTstack nowhere before. | 0 | Do not reopen. | A release is proposed where the backend ships in a paid or commercial product. |
 | M6-R2 | P0 | DONE | The release gate proves the artifact matches the source it names. | `make-release.sh` already refused a dirty tree, a pre-release name and a missing `M6_STABLE_GATE=verified`, but recorded `repo_commit_at_packaging` without ever tying the binary to it. It now refuses when any player source is newer than the artifact. Proved both ways: a back-dated copy of the build is rejected ("audiohw-m6.c is newer than the player"), the current build packages to `v1.5.1-m6` with `sha256 6c68fddd` and verifies with `sha256sum -c`. The manifest carries the commit, upstream base and target, and the partially-integrated note. | 0 | Do not reopen. | A release ships an artifact whose manifest commit does not correspond to the built sources. |
@@ -24,7 +24,7 @@ relevant production code.
 | M6-BT-CHROOT | P0 | DONE | The Bluetooth stack must reach the HCI node when started from the chroot. | It failed with `btstack_uart_scsc.c.83: scsc open failed: 13` (EACCES) while the same open succeeded outside the chroot as root, mode 0666, SELinux permissive - which reads as a permissions problem and is not one. The node inside the root had been made with mknod: same major/minor 246,0, different inode (111493 vs 5813), and the vendor driver refuses it. Proved by opening both paths outside the chroot: `/dev/scsc_h4_0` reads, `/data/local/br/dev/scsc_h4_0` gives EACCES. The start script now bind-mounts the real `/dev`, the chroot open returns OPEN_OK, and the stack gets past HCI init to A2DP signaling (status 0x04 = peer not pageable, i.e. the speaker is off, not a radio fault). Similarly `-u /dev/scsc_h4_0` must be passed: without it the stack defaults to `/dev/ttyACM0`. | 0 | Reopen if the HCI open fails again after a reboot. | `scsc open failed` in the stack log. |
 | M6-BT-TAP | P1 | DONE | The PCM tap must cost nothing while Bluetooth is off, and must not stall the audio thread when it is on. | Verified live on M6 playing `/Music/Floor1.mp3` (build `13288fcf`): gated on `m6_bt_get()` + unlinked FIFO in OFF (`tap_while_off=0`, `tap_after_off=0`), atomic 4096-byte writes (`bt-tap: opened`, `bt-tap: wrote 4096`) when BT is active, 1 s bounded retry, `SIGPIPE` blocked, `EAGAIN` treated as full pipe, wired output muted only during `M6_BT_STREAMING` and restored on disconnect/off, BTstack outputs silence (not 441 Hz sine) on pause/idle and drains stale FIFO on stream start. | 1 | Do not reopen; only on tap regression. | Tap activity in OFF or underrun/stall when BT is on. |
 | M6-BT-LIC | P0 | DONE | The release must not contain code whose licence forbids redistribution. | BTstack is BSD-3-Clause plus clause 4: use only for personal benefit, not for any commercial purpose or monetary gain. That blocks shipping it. It does not ship: `v1.6-m6-candidate` holds `rockbox.m6`, `MANIFEST.txt`, `SHA256SUMS` and nothing else, and the built player contains one occurrence of the path `/usr/data/m6-bt-a2dp` and no BTstack or A2DP symbols - the supervisor `execv`s a separate binary, so there is no combined work. The backend stays a local build from `utils/m6-btstack/build.sh`. Written up in `docs/m6/BLUETOOTH_LICENCE.md`. | 0 | Reopen only if the backend is to ship with a release. | BTstack object code or the backend binary appearing in a release tarball. |
-| M6-WIFI-V | P0 | DONE | The broker answers every operation within its window. | Protocol confirmed against the code, not guessed: a request is a **directory** `req/<id>.<op>` with arguments in `a2/a3/a4`, and the reply lands in `res/reply`. My first two tests sent files and got silence — that was the test, not the broker. With the real shape: `status` answered in 1s with 16 lines (`bssid=fc:34:97:8b:0a:c0`, `freq=2442`, `wpa_state=COMPLETED`, `ip_address=192.168.50.226`) and `scan` answered `OK` in 1s. Single ownership verified: a second broker refuses with "another instance is running", and the lock holder (pid in `.broker.lock/pid`) is the live one. | 0 | Do not reopen; only on a regression in the request shape or the lock. | An operation that stops answering inside the window, or two brokers holding the lock. |
+| M6-WIFI-V | P0 | DONE | The broker answers every operation within its window. | Protocol confirmed against the code, not guessed: a request is a **directory** `req/<id>.<op>` with arguments in `a2/a3/a4`, and the reply lands in `res/reply`. My first two tests sent files and got silence — that was the test, not the broker. With the real shape: `status` answered in 1s with 16 lines (`bssid=fc:34:97:8b:0a:c0`, `freq=2442`, `wpa_state=COMPLETED`, `ip_address=192.168.1.42`) and `scan` answered `OK` in 1s. Single ownership verified: a second broker refuses with "another instance is running", and the lock holder (pid in `.broker.lock/pid`) is the live one. | 0 | Do not reopen; only on a regression in the request shape or the lock. | An operation that stops answering inside the window, or two brokers holding the lock. |
 | M6-PERF | P0 | DONE | Frame pacing, playback performance, and resource cost on the running M6. | 2026-12-11, `m6-gaba-launch` `8095a0ed` + `rockbox.m6` `6f17bc04`: eliminated the root cause of 103–121 ms periodic UI stalls during playback. Exynos 7270 Linux 3.18 lacks ARM32 `statx` (397) and `*_time64` (403+) syscalls; musl 1.2 probed them and triggered `compat_ni_syscall` 25-line UART `printk` dumps (~115 ms CPU stall each), amplified by `tz_apply()` unsetting `TZ`. Fixed by a 7-insn `SECCOMP_MODE_FILTER` (`SECCOMP_RET_ERRNO|ENOSYS` for ARM32 syscalls `>=387`, allowing ARM private `>=0xf0000`) in `m6_gaba_launch.c` plus preserving `TZ` in `tz_apply()`/`timefuncs.c`. Measured A/B on real FiiO M6 playing `/Music/Floor1.mp3`..`t.ogg`: (1) periodic `snow_tick` 103–121 ms stalls dropped **31 -> 0 (-100%)**; (2) kernel `dmesg` UART syscall dumps **0**; (3) cold track startup **4707 ms -> 1025–1207 ms (3.9–4.6x faster)**, `next`/`prev` **210–319 ms**, DB rescan **240 ms**; (4) kernel `stime` **902 -> 468 (-48%)**, total CPU **-34%**; (5) `M6_PERF_STATS=1` active frame pacing `h<16=11, h16=36, h17=6, h33=1, h50=0` (`p50=16 ms`, `p95=17 ms`, `retire_avg=1.69 ms`, `retire_worst=14.9 ms`); (6) all 5 codecs verified live (`Floor1.mp3`, `test48k.mp3`, `test44k.mp3`, `zz-soak45.mp3`, `t.flac`, `t.m4a`, `t.ogg`), `seek 30000`, `meta`, `shot`, PCM `RUNNING` (`pcm=1842`, 0 underruns), RSS flat 43.5 MiB during playback (10.6 MiB idle), 4 threads, 18 fds. | 1 | Reopen only on a measured regression in p95, stalls, syscall UART spam, or RSS growth. | Periodic >50 ms UI stalls, `compat_ni_syscall` in `dmesg`, p95 > 17 ms, or RSS climbing. |
 
 | M6-PERF-STATS | P1 | DONE | Release build must not pay for the measurement. | `M6_PERF_STATS` gates `clock_gettime`, the fence timer, and histogram stats (zero per-frame clock syscalls when unset); lightweight integer-only `M6_PRESENT frames=1` and every-100-frame heartbeat stays emitted so `hosted-autostart.sh`, `m6-gabagool.sh`, `m6-gaba-launch` candidate verdict, and `soak-monitor.sh` see `frames>=1` without `M6_PERF_STATS=1`. Verified on M6 build `fdb0d160`: `display_ready=1 frames=400` with `M6_PERF_STATS` unset. | 1 | Reopen only if per-frame timing syscalls leak into default builds or `M6_PRESENT frames=1` regresses. | `clock_gettime` in default present path or missing `M6_PRESENT frames=1`. |
@@ -134,12 +134,12 @@ What was wrong, all of it fixed and verified on the device:
 
 `status`, `scan_results` and `list_networks` now answer from the framework and
 the supplicant config when `wpa_cli` cannot attach. Verified replies:
-`wpa_state=COMPLETED`, `ssid=hellyeah`, `ip_address=192.168.50.226`,
-`internet=1`, `rssi=-21`, and `1<TAB>hellyeah<TAB>[SAVED]`; each carries the
+`wpa_state=COMPLETED`, `ssid=DemoWiFi`, `ip_address=192.168.1.42`,
+`internet=1`, `rssi=-21`, and `1<TAB>DemoWiFi<TAB>[SAVED]`; each carries the
 request's own `id=`, nothing is left in `req/`, and no psk is ever emitted.
 
 **Wi-Fi on this unit already works under the framework** -- associated at RSSI
--21 / 72 Mbps on 2432 MHz, DHCP done, DNS 192.168.50.253, internet in 41-49 ms,
+-21 / 72 Mbps on 2432 MHz, DHCP done, DNS 192.168.1.1, internet in 41-49 ms,
 `VALIDATED`. What was missing was any way for the player to see it.
 
 Device quirks that cost round trips, do not re-discover:
@@ -344,7 +344,7 @@ in pairing mode and the probe unchanged from `utils/m6-native/bt/`:
     features     status=0
     evt_mask     status=0
     scan_en      status=0
-    peer 50:5E:5C:2D:4C:02 class=000001
+    peer 02:00:5E:10:00:42 class=000001
     inquiry_complete status=0 peers=1
 
 The peer is stable across runs and appears only while the speaker is in pairing
@@ -402,7 +402,7 @@ position is the one below.
 
 ### Pairing: Create_Connection gets no reply, and the firmware is already in a crash
 
-Paging the speaker that discovery had just found (`50:5E:5C:2D:4C:02`):
+Paging the speaker that discovery had just found (`02:00:5E:10:00:42`):
 
     reset       status=0
     evt_mask    status=0
@@ -471,7 +471,7 @@ So:
   answer. The peer was not in pairing mode when these runs executed. That is a
   property of the speaker's state, not of the radio.
 - Wi-Fi and the player were unaffected throughout (wlan0 UP RUNNING,
-  192.168.50.226; one `libc.so`).
+  192.168.1.42; one `libc.so`).
 
 **Lesson, recorded because it cost this session two wrong conclusions:** dump
 every raw `read()` before parsing, and never read a response field from a
@@ -567,7 +567,7 @@ stopped, ready written.**
 
 With the speaker actually in pairing mode:
 
-    PEER 50:5E:5C:2D:4C:02
+    PEER 02:00:5E:10:00:42
     TX create_conn op=0x0405 len=17 write=17 OK
     COMMAND STATUS op=0x0501 st=4
     CONNECTION COMPLETE status=0 handle=0x0001
@@ -576,11 +576,11 @@ With the speaker actually in pairing mode:
 the same frames and differ only in the peer's state, which is what made them
 look like a fault: Page Timeout is the correct HCI answer to an unreachable or
 non-discoverable peer. Repeatable across runs. Wi-Fi stayed UP RUNNING on
-192.168.50.226 and the player was untouched.
+192.168.1.42 and the player was untouched.
 
 Also fixed a display bug in the probe: Inquiry Result carries num_responses at
 b[3] and the BD_ADDR from b[4], so the old b[6] offset printed
-`00:01:50:5E:5C:2D`. It never affected connecting, which parses the address from
+`00:01:02:00:5E:10`. It never affected connecting, which parses the address from
 argv separately.
 
 **Status: discovery and pair-time connection both work. Remaining for BT
@@ -740,7 +740,7 @@ player in `starting music`.
 SUPERSEDED on 2026-12-10. This blocker no longer reproduces: on a fresh boot
 the unchanged probe in `utils/m6-native/bt/` runs the identity sequence and then
 `Inquiry`, and the radio answers with a peer
-(`50:5E:5C:2D:4C:02 class=000001`, `inquiry_complete status=0 peers=1`), stable
+(`02:00:5E:10:00:42 class=000001`, `inquiry_complete status=0 peers=1`), stable
 across runs and only while the speaker was discoverable. Neither raw termios nor
 a changed inquiry opcode was needed -- both were tried and neither was the cause.
 The `FAULT_IND: |cpu PHY|id 0x00F7|` and `SCSC_PANIC_ORIGIN_FW` in dmesg are
@@ -951,7 +951,7 @@ sine generator only when the FIFO has nothing. Run on the device:
 
 ```
 hci_init_done -> HCI_STATE_WORKING
-Device found: 50:5E:5C:2D:4C:02
+Device found: 02:00:5E:10:00:42
 pairing complete, status 00
 A2DP signaling connection established
 Received SBC codec configuration, sampling frequency 44100
@@ -986,7 +986,7 @@ player PID 3081 started by itself
 rockbox.m6 = 7e703d11 (the build carrying the PCM tap)
 zombies 0
 surfaceflinger stopped   -> the panel belongs to the player
-wlan0 192.168.50.226
+wlan0 192.168.1.42
 library read finished: 7 songs, 2 albums in 58 ms
 /dev/scsc_h4_0 absent    -> expected; the BT node is made per session
 ```
