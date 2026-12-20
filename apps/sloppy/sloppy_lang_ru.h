@@ -630,7 +630,7 @@
 { "Years", "Годы" },
 { "Audiobooks", "Аудиокниги" },
 { "Radio", "Радио" },
-{ "Live Radio", "Live Radio" },
+{ "Online Radio", "Онлайн-радио" },
 { "Offline Radio", "Офлайн-радио" },
 { "Mood Radio", "Радио по настроению" },
 { "Genre Radio", "Радио по жанрам" },

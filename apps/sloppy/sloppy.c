@@ -8226,7 +8226,7 @@ static const struct { const char *name; int act; } zp_defs[ZP_N] = {
     { "For you", ACT_FORYOU }, { "Songs", ACT_ALL }, { "Albums", ACT_ALBUMS }, { "Artists", ACT_ARTISTS },
     { "Loved", ACT_LOVED }, { "Album artists", ACT_ALBUMARTISTS }, { "Genres", ACT_GENRES }, { "Years", ACT_YEARS },
     { "Favourite albums", ACT_FAVALBUMS }, { "Recently played", ACT_RECENTALBUMS }, { "Audiobooks", ACT_BOOKS },
-    { "Books", ACT_EBOOKS }, { "Podcasts", ACT_PODCASTS }, { "Server", ACT_SUBSONIC }, { "Live Radio", ACT_WEBRADIO },
+    { "Books", ACT_EBOOKS }, { "Podcasts", ACT_PODCASTS }, { "Server", ACT_SUBSONIC }, { "Online Radio", ACT_WEBRADIO },
     { "Files", ACT_FILES }, { "Offline Radio", ACT_OFFLINERADIO },
 };
 static uint8_t zp_order[ZP_N];
@@ -8543,9 +8543,12 @@ static void music_tile(lv_obj_t *g, int icon, const char *label, uint32_t c1, in
     lv_obj_t *ic = lit_square(t, c1, HOME_ICON);
     lv_obj_align(ic, rtl ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT, rtl ? -SL_INSET : SL_INSET, SL_INSET);
     lv_obj_center(sl_icon(ic, icon, 34, 0xffffff, c1));
-    lv_obj_t *l = text(t, label, &ss_semibold_21, 0xffffff);
-    lv_obj_set_width(l, MU_TILE_W - 2 * SL_INSET);
+    int lw = MU_TILE_W - 2 * SL_INSET;
+    const char *tr = sl_tr(label);
+    lv_obj_t *l = text(t, label, lv_text_get_width(tr, strlen(tr), &ss_semibold_21, 0) > lw ? &ss_semibold_18 : &ss_semibold_21, 0xffffff);
+    lv_obj_set_width(l, lw);
     lv_obj_set_style_text_align(l, rtl ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
+    sl_fit_now(l, lw);
     label_lines(l, 1);
     lv_obj_align(l, LV_ALIGN_BOTTOM_LEFT, SL_INSET, -(SL_INSET - SL_SP_XS));
     if (count >= 0)
@@ -8596,12 +8599,12 @@ static const struct { const char *sym; int icon; const char *name; uint32_t tint
     { NULL, IC_SONGS, "Songs", 0x2d8ff0, ACT_ALL, true },
     { NULL, IC_ALBUMS, "Albums", 0x34b84e, ACT_ALBUMS, true },
     { NULL, IC_ARTISTS, "Artists", 0xf0872e, ACT_ARTISTS, true },
-    { NULL, IC_PLAYLISTS, "Playlists", 0x697da5, ACT_PLAYLISTS, true },
-    { NULL, IC_HEART, "Loved", 0xd94a4a, ACT_LOVED, true },
+    { NULL, IC_PLAYLISTS, "Playlists", 0x697da5, ACT_PLAYLISTS, false },
+    { NULL, IC_HEART, "Loved", 0xd94a4a, ACT_LOVED, false },
     { NULL, IC_NONE, "Genres", 0, ACT_GENRES, false },
     { NULL, IC_NONE, "Years", 0, ACT_YEARS, false },
     { NULL, IC_NONE, "Audiobooks", 0, ACT_BOOKS, false },
-    { NULL, IC_NONE, "Live Radio", 0, ACT_WEBRADIO, false },
+    { NULL, IC_ONRADIO, "Online Radio", 0x0aa9c7, ACT_WEBRADIO, true },
     { NULL, IC_NONE, "Album artists", 0, ACT_ALBUMARTISTS, false },
     { NULL, IC_NONE, "Favourite albums", 0, ACT_FAVALBUMS, false },
     { NULL, IC_NONE, "Recently played", 0, ACT_RECENTALBUMS, false },
@@ -8609,11 +8612,11 @@ static const struct { const char *sym; int icon; const char *name; uint32_t tint
     { NULL, IC_NONE, "Books", 0, ACT_EBOOKS, false },
     { NULL, IC_NONE, "Server", 0, ACT_SUBSONIC, false },
     { NULL, IC_NONE, "Files", 0, ACT_FILES, false },   /* every folder on the card */
-    { NULL, IC_NONE, "Offline Radio", 0, ACT_OFFLINERADIO, false },
+    { NULL, IC_OFFRADIO, "Offline Radio", 0x7c5ce6, ACT_OFFLINERADIO, true },
 };
-/* the order they come in until moved: the library's ways in first, then
- * Audiobooks, Books, Podcasts, Server, Offline Radio, Live Radio and Files */
-static const uint8_t mu_first_order[MU_N] = { 0, 1, 2, 3, 4, 5, 10, 6, 7, 11, 12, 8, 14, 13, 15, 17, 9, 16 };
+/* the order they come in until moved: the 6 main tiles (For you, Songs,
+ * Albums, Artists, Offline Radio, Online Radio), then the lower menu cards */
+static const uint8_t mu_first_order[MU_N] = { 0, 1, 2, 3, 17, 9, 10, 6, 7, 11, 12, 8, 14, 13, 15, 4, 5, 16 };
 static uint8_t mu_order[MU_N];
 static bool mu_hidden[MU_N], mu_read;
 static void mu_load(void)

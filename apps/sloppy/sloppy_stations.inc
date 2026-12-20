@@ -527,7 +527,7 @@ static void st_dot_opa(void *o, int32_t v) { lv_obj_set_style_bg_opa(o, (lv_opa_
 static void st_page_deleted(lv_event_t *e) { if (lv_event_get_target(e) == st_page_obj) { st_page_obj = NULL; st_state_label = NULL; } }
 static void webradio_page_at(bool replace)
 {
-    lv_obj_t *p, *body = page_new("Live Radio", &p);
+    lv_obj_t *p, *body = page_new("Online Radio", &p);
     st_saved_load();
     st_page_obj = p;
     st_state_label = NULL;
@@ -667,12 +667,12 @@ static void webradio_page_at(bool replace)
     }
     else if (st_failed)
     {
-        lv_obj_t *c = sl_empty(body, IC_RADIO, 72, "The station list didn't answer",
+        lv_obj_t *c = sl_empty(body, IC_ONRADIO, 72, "The station list didn't answer",
                                "The directory may be busy. Try again in a moment.", 24);
         sl_empty_action(c, LV_SYMBOL_REFRESH "  Try again", st_retry_cb, NULL);
     }
     else if (!st_list || !st_n)
-        sl_empty(body, IC_RADIO, 72, st_kind == ST_FOUND ? "No stations by that name" : "No stations in this list",
+        sl_empty(body, IC_ONRADIO, 72, st_kind == ST_FOUND ? "No stations by that name" : "No stations in this list",
                  st_kind == ST_FOUND ? "Check the spelling, or try a shorter name." : "Try another list above, or find one by name.", 24);
     for (int k = 0; st_list && k < st_n; k++)
     {

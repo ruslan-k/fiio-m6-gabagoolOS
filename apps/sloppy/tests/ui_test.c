@@ -4319,27 +4319,27 @@ int main(void) {
         }
         shot("music.ppm");
         page_pop();frame(500);
-        /* arranged: Radio up to the top, Loved hidden; kept on the card; and back as it was */
+        /* arranged: Loved up to the top of cards and hidden; kept on the card; and back as it was */
         remove(MU_FILE);mu_read=false;mu_load();
         mu_arrange_page();frame(300);
-        {   /* Radio's handle, dragged up past every card: it stays among the cards, held at the top
+        {   /* Loved's handle, dragged up past every card: it stays among the cards, held at the top
              * while the page scrolls on; a tile's handle can't take it among the cards */
-            lv_obj_t *rw=lv_obj_get_parent(find_label(pages[npages-1],"Live Radio"));
+            lv_obj_t *rw=lv_obj_get_parent(find_label(pages[npages-1],"Loved"));
             int sl=0;while(sl<mua[1].n&&mua[1].rows[sl]!=rw)sl++;
-            assert(mua[0].n==6&&mua[1].n==MU_N-6&&sl==MU_N-8);   /* Live Radio, then Files last */
+            assert(mua[0].n==6&&mua[1].n==MU_N-6&&sl==MU_N-8);   /* Loved, then Files last */
             lv_obj_scroll_to_view_recursive(rw,LV_ANIM_OFF);frame(300);
             lv_area_t a,b;lv_obj_get_coords(lv_obj_get_child(rw,2),&a);lv_obj_get_coords(mua[1].body,&b);   /* name, eye, handle */
             t_x=(a.x1+a.x2)/2;t_y=(a.y1+a.y2)/2;t_down=true;frame(30);
             for(int i=1;i<=10;i++){t_y=(a.y1+a.y2)/2-i*((a.y1+a.y2)/2-b.y1-30)/10;frame(30);}
             for(int i=0;i<300&&mua[1].target;i++)frame(30);
             assert(mua[1].drag==rw&&mua[1].target==0&&!mua[0].drag);
-            t_down=false;frame(30);frame(400);assert(!mua[1].drag&&mua[1].rows[0]&&find_label(mua[1].rows[0],"Live Radio"));
+            t_down=false;frame(30);frame(400);assert(!mua[1].drag&&mua[1].rows[0]&&find_label(mua[1].rows[0],"Loved"));
             lv_obj_scroll_to_y(mua[0].body,0,LV_ANIM_OFF);frame(300);
             lv_obj_get_coords(lv_obj_get_child(mua[0].rows[5],2),&a);   /* the last tile, let go where it was */
             t_x=(a.x1+a.x2)/2;t_y=(a.y1+a.y2)/2;t_down=true;frame(30);
             for(int i=1;i<=10;i++){t_y=(a.y1+a.y2)/2+i*mua[0].row_h*3/10;frame(30);}
             assert(mua[0].drag&&mua[0].target==5);
-            t_down=false;frame(30);frame(400);assert(!mua[0].drag&&mu_defs[mu_order[5]].act==ACT_LOVED);
+            t_down=false;frame(30);frame(400);assert(!mua[0].drag&&mu_defs[mu_order[5]].act==ACT_WEBRADIO);
         }
         /* Loved's eye hides it, a tap on its row shows it, the eye hides it again */
         lv_obj_send_event(lv_obj_get_child(lv_obj_get_parent(find_label(pages[npages-1],"Loved")),1),LV_EVENT_CLICKED,NULL);frame(300);
@@ -4350,10 +4350,10 @@ int main(void) {
         assert(mu_hidden[5]);
         lv_obj_scroll_to_y(mua[0].body,0,LV_ANIM_OFF);frame(300);
         shot("music-arrange.ppm");
-        int ra=0;while(mu_defs[mu_order[ra]].act!=ACT_WEBRADIO)ra++;
+        int ra=0;while(mu_defs[mu_order[ra]].act!=ACT_LOVED)ra++;
         for(int k=0;k<ra;k++)assert(mu_defs[mu_order[k]].tile);   /* first of the cards, after every tile */
         assert(mu_defs[mu_order[ra+1]].act==ACT_ALBUMARTISTS && mu_defs[mu_order[ra+2]].act==ACT_GENRES);
-        mu_read=false;mu_load();assert(mu_defs[mu_order[ra]].act==ACT_WEBRADIO && mu_hidden[5]);
+        mu_read=false;mu_load();assert(mu_defs[mu_order[ra]].act==ACT_LOVED && mu_hidden[5]);
         page_pop();frame(300);music_page();frame(500);shot("music-arranged.ppm");
         body=lv_obj_get_child(pages[npages-1],1);assert(lv_obj_get_child_count(body)==17 && !find_label(pages[npages-1],"Loved"));   /* eighteen, less Loved */
         page_pop();frame(400);

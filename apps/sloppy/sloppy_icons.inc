@@ -8,7 +8,7 @@ enum sl_icon_id {
     IC_COVERFLOW, IC_LIBRARY, IC_CUSTOMIZE, IC_UPNEXT, IC_PLAYLISTS, IC_GABAGOOL, IC_SPECTRUM, IC_FILES, IC_HEART, IC_VISUALIZER, IC_CLICKER, IC_SUN, IC_METRONOME, IC_SPACEY,
     IC_FORYOU, IC_SONGS, IC_WIFI, IC_BLUETOOTH, IC_SCREENSHOT, IC_STAR,
     IC_SHIFT, IC_SHIFT_ON, IC_CAPS, IC_GLOBE,
-    IC_CARTRIDGE, IC_2048, IC_SUDOKU, IC_POINTS, IC_FLAPPY, IC_GRAVE, IC_HEADPHONES, IC_PODCAST, IC_SERVER,
+    IC_CARTRIDGE, IC_2048, IC_SUDOKU, IC_POINTS, IC_FLAPPY, IC_GRAVE, IC_HEADPHONES, IC_PODCAST, IC_SERVER, IC_OFFRADIO, IC_ONRADIO,
     /* Settings' tiles */
     IC_SOUND, IC_BELL, IC_PLAYBACK, IC_SCROBBLE, IC_BUTTONS, IC_NOTES, IC_POWER, IC_UPDATE, IC_COG, IC_ABOUT, IC_MOON, IC_THEMES,
     /* symbols: the glyphs labels draw beside words (sl_sym_<px>), at the
@@ -566,6 +566,25 @@ static void ic_paint(const struct ic_pen *p, int id)
             ic_dot(p, 35, y + 5, 2, true);
             ic_rect(p, 11, y + 4, 13, 2, 1, true);
         }
+        break;
+    case IC_OFFRADIO:     /* a portable radio: angled whip antenna, speaker cone, dial and tuner */
+        ic_line(p, 12, 17.5f, 34, 6.5f, 3.2f, false);
+        ic_dot(p, 34, 6.5f, 2.5f, false);
+        ic_rect(p, 5, 16.5f, 38, 25.5f, 6.5f, false);
+        ic_dot(p, 17, 29.5f, 7.5f, true);
+        ic_dot(p, 17, 29.5f, 3.2f, false);
+        ic_rect(p, 28, 22.5f, 10, 4, 2, true);
+        ic_dot(p, 33, 34, 3.5f, true);
+        break;
+    case IC_ONRADIO:      /* a broadcast tower on the air: beacon, waves either side, A-frame mast */
+        ic_dot(p, 24, 20, 4.3f, false);
+        ic_arc(p, 24, 20, 10.6f, 138, 222, 3.7f, false);
+        ic_arc(p, 24, 20, 10.6f, 318, 42, 3.7f, false);
+        ic_arc(p, 24, 20, 18.0f, 134, 226, 3.7f, false);
+        ic_arc(p, 24, 20, 18.0f, 314, 46, 3.7f, false);
+        ic_line(p, 24, 23, 16, 42, 3.7f, false);
+        ic_line(p, 24, 23, 32, 42, 3.7f, false);
+        ic_line(p, 19, 35.5f, 29, 35.5f, 3.2f, false);
         break;
 
     case IC_SOUND:        /* a speaker and its sound going out */
