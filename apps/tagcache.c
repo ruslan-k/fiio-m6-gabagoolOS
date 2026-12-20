@@ -2346,12 +2346,48 @@ bool tagcache_fill_tags(struct mp3entry *id3, const char *filename)
 }
 #endif /* defined(HAVE_TC_RAMCACHE) && defined(HAVE_DIRCACHE) */
 
+#if defined(APPLICATION) || defined(SIMULATOR) || defined(__PCTOOL__)
+#define TC_WBUF_SIZE 32768
+static unsigned char tc_wbuf[TC_WBUF_SIZE];
+static size_t tc_wbuf_pos;
+
+static void cache_flush(void)
+{
+    if (tc_wbuf_pos > 0 && cachefd >= 0)
+    {
+        write(cachefd, tc_wbuf, tc_wbuf_pos);
+        tc_wbuf_pos = 0;
+    }
+}
+
+static void cache_write(const void *buf, size_t len)
+{
+    const unsigned char *p = (const unsigned char *)buf;
+    if (len >= TC_WBUF_SIZE)
+    {
+        cache_flush();
+        write(cachefd, p, len);
+        return;
+    }
+    if (tc_wbuf_pos + len > TC_WBUF_SIZE)
+        cache_flush();
+    memcpy(tc_wbuf + tc_wbuf_pos, p, len);
+    tc_wbuf_pos += len;
+}
+#else
+static inline void cache_flush(void) {}
+static inline void cache_write(const void *buf, size_t len)
+{
+    write(cachefd, buf, len);
+}
+#endif
+
 static inline void write_item(const char *item)
 {
     int len = strlen(item) + 1;
 
     data_size += len;
-    write(cachefd, item, len);
+    cache_write(item, len);
 }
 
 static int check_if_empty(char **tag)
@@ -2539,7 +2575,7 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
     entry.data_length = offset;
 
     /* Write the header */
-    write(cachefd, &entry, sizeof(struct temp_file_entry));
+    cache_write(&entry, sizeof(struct temp_file_entry));
 
     /* And tags also... Correct order is critical */
     write_item(path);
@@ -5415,8 +5451,11 @@ void do_tagcache_build(const char *path[])
 
     logf("Scanning files...");
     /* Scan for new files. */
+#if defined(APPLICATION) || defined(SIMULATOR) || defined(__PCTOOL__)
+    tc_wbuf_pos = 0;
+#endif
     memset(&header, 0, sizeof(struct tagcache_header));
-    write(cachefd, &header, sizeof(struct tagcache_header));
+    cache_write(&header, sizeof(struct tagcache_header));
 
     ret = true;
 
@@ -5498,12 +5537,14 @@ void do_tagcache_build(const char *path[])
     free_search_roots(&roots_ll[0]);
 
     /* Write the header. */
+    cache_flush();
     header.magic = TAGCACHE_MAGIC;
     header.datasize = data_size;
     header.entry_count = total_entry_count;
     lseek(cachefd, 0, SEEK_SET);
     write(cachefd, &header, sizeof(struct tagcache_header));
     close(cachefd);
+    cachefd = -1;
 
     if (filenametag_fd >= 0)
     {

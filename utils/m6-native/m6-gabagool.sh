@@ -128,10 +128,12 @@ mkdir -p /run/m6-sd/Music 2>/dev/null || true
 echo GABA_NATIVE_SD_READY
 /usr/sbin/m6-gaba-launch --self-test || { echo GABA_NATIVE_SANDBOX_FAIL; exit 1; }
 echo GABA_NATIVE_SANDBOX_OK
-if ! (umask 077; : > /run/m6-smoke-request) 2>/dev/null; then
-    echo GABA_NATIVE_SMOKE_ARM_FAILED; exit 1
+if [ -e /.m6-gabagool-smoke-mode ]; then
+    if ! (umask 077; : > /run/m6-smoke-request) 2>/dev/null; then
+        echo GABA_NATIVE_SMOKE_ARM_FAILED; exit 1
+    fi
+    echo GABA_NATIVE_SMOKE_ARMED
 fi
-echo GABA_NATIVE_SMOKE_ARMED
 [ -e "$DEPLOY_STOP" ] && { m6_stop_player; m6_deploy_hold; }
 # Tune Exynos 7270 interactive cpufreq governor: keep dark-screen audio decode
 # on 137-273 MHz instead of spiking to 1014 MHz on short bursts, while still

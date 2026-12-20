@@ -12663,7 +12663,7 @@ static void sloppy_run(void)
             sl_log("probe: pass %u, g_state %d, wait %u, deep %d, anims %d, %s",
                    (unsigned)bl_loops, (int)g_state, (unsigned)wait, (int)deep,
                    (int)lv_anim_count_running(), sl_at_where);
-        if (wallpaper_screen_dark) cap = !sl_tap_wake_on() ? HZ : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
+        if (wallpaper_screen_dark) cap = lib_state == SL_LIB_LOADING ? 1 : !sl_tap_wake_on() ? HZ : dark_tap_armed ? HZ / 50 : HZ / 20;  /* nothing is drawn; the panel is looked at, faster after a first tap, unless Double tap to wake is off */
         long ticks = wait == LV_NO_TIMER_READY ? cap :
                      busy ? (long)wait * HZ / 1000 : ((long)wait * HZ + 999) / 1000;
         if (ticks > cap) ticks = cap;
@@ -12679,6 +12679,11 @@ static void sloppy_run(void)
             if (ticks < need) ticks = need;
         }
         if (sl_idle_rest && ticks < 20) ticks = 20;
+        /* While building or committing the music database on screen, give the
+         * cooperative tagcache thread ~90% of CPU instead of redrawing the
+         * spinner 60 times a second (20 FPS stays smooth and scans full speed). */
+        if ((nolib || tagcache_committing()) && !wallpaper_screen_dark && ticks < HZ / 20)
+            ticks = HZ / 20;
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
         {
             extern void m6_tick_set_idle(bool idle);
@@ -12692,8 +12697,11 @@ static void sloppy_run(void)
         }
         /* During active gestures or animations on M6, avoid coarse 10 ms tick
          * quantization (and 100% CPU yield() spinning when wait < 10 ms) by
-         * polling the touchscreen fd for the exact millisecond wait. */
+         * polling the touchscreen fd for the exact millisecond wait.
+         * Never block the cooperative OS thread in poll() while tagcache is
+         * building or committing, or the scanner is starved to ~1 track/s. */
         if (busy && !wallpaper_screen_dark && !sl_idle_rest &&
+            !nolib && db_update_state != DBU_SCANNING && !tagcache_committing() &&
             !heard_waiting() && !(is_playing() && pcmbuf_is_lowdata()) &&
             wait != LV_NO_TIMER_READY && wait > 0 && wait < 25)
         {

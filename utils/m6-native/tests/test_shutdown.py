@@ -96,14 +96,16 @@ class ShutdownTest(unittest.TestCase):
 
     def test_launch_path_arms_power_interlock_before_player(self):
         source = SCRIPT.read_text()
-        arm = source.index(': > /run/m6-smoke-request) 2>/dev/null')
+        gate = source.index('if [ -e /.m6-gabagool-smoke-mode ]; then')
+        arm = source.index(': > /run/m6-smoke-request) 2>/dev/null', gate)
         fail = source.index('GABA_NATIVE_SMOKE_ARM_FAILED', arm)
         player = source.index('/usr/sbin/m6-gaba-launch --keep-card &')
+        self.assertLess(gate, arm)
         self.assertLess(arm, fail)
         self.assertLess(fail, player)
         self.assertIn('exit 1', source[fail:player])
         hold = source.index('SMOKE_HOLD=/.m6-gabagool-smoke-hold')
-        self.assertLess(hold, arm)
+        self.assertLess(hold, gate)
 
     def test_smoke_guard_is_mandatory(self):
         # Latch prior to the test; without the runtime guard the run reaches sync+umount.

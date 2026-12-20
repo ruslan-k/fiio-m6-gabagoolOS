@@ -470,8 +470,6 @@ bool get_metadata_ex(struct mp3entry* id3, int fd, const char* trackname, int fl
     id3->tracknum = -1;
 
     entry = &audio_formats[id3->codectype];
-    sl_log("mtadiag afmt=%u label=%s parse=%d", id3->codectype, entry->label,
-           entry->parse_func != NULL);
 
     /* Load codec specific track tag information and confirm the codec type. */
     sl_meta_on = trackname;

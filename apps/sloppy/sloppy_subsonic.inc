@@ -1767,6 +1767,7 @@ static bool sub_need_server(void)
 }
 
 /* ---- the worker's news */
+static bool sub_sync_pending_update;
 static void sub_poll(void)
 {
     static uint32_t sync_pwr_ms;
@@ -1777,6 +1778,12 @@ static void sub_poll(void)
         sl_sub_sync_power(battery_level(), charger_inserted());
     }
     sl_sub_poll();
+    if (sub_sync_pending_update && lib_state == SL_LIB_READY)
+    {
+        sub_sync_pending_update = false;
+        db_check_quiet = true;
+        db_update_begin(false);
+    }
     struct sl_sub_sync_status sy;
     sl_sub_sync_status(&sy);
     if (sy.seq != sub_sync_st.seq)
@@ -1787,7 +1794,13 @@ static void sub_poll(void)
         if (sub_srv_body) lv_async_call((lv_async_cb_t)sub_refill_srv, NULL);
         if (sy.lib_seq != old_lib)
         {
-            if (lib_state == SL_LIB_NO_DB) tagcache_rebuild();
+            if (lib_state == SL_LIB_NO_DB)
+            {
+                /* Never wipe an in-progress first scan with a second Q_REBUILD;
+                 * run a quiet incremental update once the first DB is ready. */
+                if (lib_first_scan) sub_sync_pending_update = true;
+                else tagcache_rebuild();
+            }
             else { db_check_quiet = true; db_update_begin(false); }
         }
     }
