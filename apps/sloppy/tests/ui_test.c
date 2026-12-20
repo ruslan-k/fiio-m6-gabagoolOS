@@ -4324,16 +4324,16 @@ int main(void) {
         mu_arrange_page();frame(300);
         {   /* Radio's handle, dragged up past every card: it stays among the cards, held at the top
              * while the page scrolls on; a tile's handle can't take it among the cards */
-            lv_obj_t *rw=lv_obj_get_parent(find_label(pages[npages-1],"Radio"));
+            lv_obj_t *rw=lv_obj_get_parent(find_label(pages[npages-1],"Live Radio"));
             int sl=0;while(sl<mua[1].n&&mua[1].rows[sl]!=rw)sl++;
-            assert(mua[0].n==6&&mua[1].n==MU_N-6&&sl==MU_N-8);   /* Radio, then Files last */
+            assert(mua[0].n==6&&mua[1].n==MU_N-6&&sl==MU_N-8);   /* Live Radio, then Files last */
             lv_obj_scroll_to_view_recursive(rw,LV_ANIM_OFF);frame(300);
             lv_area_t a,b;lv_obj_get_coords(lv_obj_get_child(rw,2),&a);lv_obj_get_coords(mua[1].body,&b);   /* name, eye, handle */
             t_x=(a.x1+a.x2)/2;t_y=(a.y1+a.y2)/2;t_down=true;frame(30);
             for(int i=1;i<=10;i++){t_y=(a.y1+a.y2)/2-i*((a.y1+a.y2)/2-b.y1-30)/10;frame(30);}
             for(int i=0;i<300&&mua[1].target;i++)frame(30);
             assert(mua[1].drag==rw&&mua[1].target==0&&!mua[0].drag);
-            t_down=false;frame(30);frame(400);assert(!mua[1].drag&&mua[1].rows[0]&&find_label(mua[1].rows[0],"Radio"));
+            t_down=false;frame(30);frame(400);assert(!mua[1].drag&&mua[1].rows[0]&&find_label(mua[1].rows[0],"Live Radio"));
             lv_obj_scroll_to_y(mua[0].body,0,LV_ANIM_OFF);frame(300);
             lv_obj_get_coords(lv_obj_get_child(mua[0].rows[5],2),&a);   /* the last tile, let go where it was */
             t_x=(a.x1+a.x2)/2;t_y=(a.y1+a.y2)/2;t_down=true;frame(30);

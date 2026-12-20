@@ -865,29 +865,56 @@ static void sub_clear_cb(lv_event_t *e)
     toast("Removed from the card");
 }
 
-/* ---- Plex-style offline Radio: Mood Radio, Style/Genre Radio & Artist Radio ---- */
-static const struct { const char *slug, *label; uint32_t col; } sub_moods[] = {
-    { "chill",       "Chill",       0x0aa9c7 },
-    { "late-night",  "Late Night",  0x6366f1 },
-    { "focus",       "Focus",       0x2f9e8f },
-    { "energetic",   "Energetic",   0xf0872e },
-    { "melancholic", "Melancholic", 0x697da5 },
-    { "dark",        "Dark",        0x7c3aed },
-    { "upbeat",      "Upbeat",      0x34b84e },
-    { "acoustic",    "Acoustic",    0xd97706 },
-    { "workout",     "Workout",     0xe5484d },
-    { "retro",       "Retro",       0xe0479b },
-};
-static void sub_mood_cb(lv_event_t *e)
+/* ---- Server Radio: Library Mix, Mood Radio (live from KorraOS), Genre Radio & Artist Radio ---- */
+static void sub_radio_mood_pick_cb(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     if (!sub_wifi_up()) { toast("Connect to Wi-Fi first"); return; }
     if (idx < 0) { sub_radio_mix_page(SL_SUB_Q_RADIO, "", "Library Mix"); return; }
-    if (idx >= (int)ARRAYLEN(sub_moods)) return;
-    char arg[48], title[64];
-    snprintf(arg, sizeof arg, "Mood:%s", sub_moods[idx].slug);
-    snprintf(title, sizeof title, "%s Radio", sub_moods[idx].label);
+    const struct ofr_mood *m = ofr_server_mood_at(idx);
+    if (!m) return;
+    char arg[64], title[72];
+    snprintf(arg, sizeof arg, "Mood:%s", m->slug);
+    snprintf(title, sizeof title, "%s Radio", m->label);
     sub_radio_mix_page(SL_SUB_Q_RADIO, arg, title);
+}
+static void sub_radio_moods_page(void)
+{
+    int n = ofr_server_mood_count();
+    lv_obj_t *p, *body = page_new("Mood Radio", &p);
+    if (!n)
+    {
+        sl_empty(body, IC_SONGS, 72, "No moods yet.", "Enrich metadata on your server to see mood stations.", 32);
+        page_push(p);
+        return;
+    }
+    char hd[48];
+    snprintf(hd, sizeof hd, "%d MOODS", n);
+    lv_obj_t *g = set_group(body, hd);
+    for (int i = 0; i < n; i++)
+    {
+        const struct ofr_mood *m = ofr_server_mood_at(i);
+        if (!m) continue;
+        if (m->srv_count > 0)
+        {
+            char cnt[40];
+            sl_count(cnt, sizeof cnt, (int)m->srv_count, "%s song", "%s songs");
+            set_link_sub(g, LV_SYMBOL_AUDIO, m->color, m->label, cnt, NULL,
+                         sub_radio_mood_pick_cb, (void *)(intptr_t)i);
+        }
+        else
+            set_link(g, LV_SYMBOL_AUDIO, m->color, m->label, NULL,
+                     sub_radio_mood_pick_cb, (void *)(intptr_t)i);
+    }
+    page_push(p);
+}
+static void sub_radio_hub_open_cb(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!sub_wifi_up()) { toast("Connect to Wi-Fi first"); return; }
+    if (k == 0) sub_radio_mix_page(SL_SUB_Q_RADIO, "", "Library Mix");
+    else if (k == 1) sub_radio_moods_page();
+    else if (k == 2) sub_list_page(SL_SUB_Q_GENRES, "genres", "Genre Radio");
 }
 static void sub_artist_radio_cb(lv_event_t *e)
 {
@@ -905,28 +932,48 @@ static void sub_radio_hub_fill(struct sub_view *v)
     if (!sub_st.online)
     {
         sub_error(v, SL_SUB_E_OFFLINE, NULL);
-        opt_note(body, "Pinned Radio playlists in Playlists stay playable offline.");
+        opt_note(body, "Use Offline Radio on the player when Wi-Fi is off.");
         return;
     }
-    lv_obj_t *g = set_group(body, "Stations");
-    set_link(g, LV_SYMBOL_SHUFFLE, 0x8b5cf6, "Library Mix", NULL, sub_mood_cb, (void *)(intptr_t)-1);
-    g = set_group(body, "Mood Radio");
-    for (int i = 0; i < (int)ARRAYLEN(sub_moods); i++)
-        set_link(g, LV_SYMBOL_AUDIO, sub_moods[i].col, sub_moods[i].label, NULL, sub_mood_cb, (void *)(intptr_t)i);
-    if (v->waiting) { sub_loading(body, "Loading styles"); return; }
-    if (v->l.err) { sub_error(v, v->l.err, v->l.why); return; }
-    if (!v->l.n) return;
-    if (v->start >= v->l.n) v->start = 0;
-    int end = v->start + SUB_ARTISTS_PER < v->l.n ? v->start + SUB_ARTISTS_PER : v->l.n;
-    sub_section(body, v->l.n, "%s STYLE", "%s STYLES");
-    lv_obj_t *rows = sub_rows_box(body);
-    for (int i = v->start; i < end; i++) sub_row(v, rows, i);
-    if (v->start || end < v->l.n)
+    /* Sub-page: full alphabetical Genre Radio list */
+    if (!strcmp(v->arg, "genres"))
     {
-        lv_obj_t *bar = sl_pager(body);
-        if (v->start) sl_pager_button(bar, LV_SYMBOL_LEFT "  Back", false, sub_pager_cb, v->start - SUB_ARTISTS_PER);
-        if (end < v->l.n) sl_pager_button(bar, "More  " LV_SYMBOL_RIGHT, true, sub_pager_cb, end);
+        if (v->waiting) { sub_loading(body, "Loading genres"); return; }
+        if (v->l.err) { sub_error(v, v->l.err, v->l.why); return; }
+        if (!v->l.n)
+        {
+            sl_empty(body, IC_SONGS, 72, "No genres yet.", "The server has no genre tags yet.", 32);
+            return;
+        }
+        if (v->start >= v->l.n) v->start = 0;
+        int end = v->start + SUB_ARTISTS_PER < v->l.n ? v->start + SUB_ARTISTS_PER : v->l.n;
+        sub_section(body, v->l.n, "%s GENRE", "%s GENRES");
+        lv_obj_t *rows = sub_rows_box(body);
+        for (int i = v->start; i < end; i++) sub_row(v, rows, i);
+        if (v->start || end < v->l.n)
+        {
+            lv_obj_t *bar = sl_pager(body);
+            if (v->start) sl_pager_button(bar, LV_SYMBOL_LEFT "  Back", false, sub_pager_cb, v->start - SUB_ARTISTS_PER);
+            if (end < v->l.n) sl_pager_button(bar, "More  " LV_SYMBOL_RIGHT, true, sub_pager_cb, end);
+        }
+        return;
     }
+
+    /* Hub page: Library Mix + separate Mood Radio & Genre Radio */
+    lv_obj_t *g = set_group(body, "Stations");
+    set_link(g, LV_SYMBOL_SHUFFLE, 0x8b5cf6, "Library Mix", NULL, sub_radio_hub_open_cb, (void *)0);
+
+    int nm = ofr_server_mood_count();
+    char ms[48], gs[48];
+    snprintf(ms, sizeof ms, "%d %s", nm, nm == 1 ? "mood" : "moods");
+    if (v->waiting) snprintf(gs, sizeof gs, "Loading...");
+    else if (v->l.err) snprintf(gs, sizeof gs, "Server genres");
+    else snprintf(gs, sizeof gs, "%d %s", v->l.n, v->l.n == 1 ? "genre" : "genres");
+
+    g = set_group(body, "Browse");
+    set_link_sub(g, LV_SYMBOL_AUDIO, 0x0aa9c7, "Mood Radio", ms, NULL, sub_radio_hub_open_cb, (void *)1);
+    set_link_sub(g, LV_SYMBOL_LIST,  0x34b84e, "Genre Radio", gs, NULL, sub_radio_hub_open_cb, (void *)2);
+    opt_note(body, "Mood & Genre tags refresh automatically from the server and sync to Offline Radio.");
 }
 static void sub_radio_station_fill(struct sub_view *v)
 {
@@ -1778,6 +1825,7 @@ static void sub_poll(void)
         sl_sub_sync_power(battery_level(), charger_inserted());
     }
     sl_sub_poll();
+    ofr_poll();
     if (sub_sync_pending_update && lib_state == SL_LIB_READY)
     {
         sub_sync_pending_update = false;
@@ -1832,7 +1880,8 @@ static void sub_poll(void)
         lv_label_set_text(sub_prog_lbl, pc);
     }
     /* answers */
-    bool card = s.cache_seq != was.cache_seq || strcmp(s.dl_id, was.dl_id) || s.online != was.online || np_moved;
+    bool card = s.cache_seq != was.cache_seq || strcmp(s.dl_id, was.dl_id) || s.online != was.online || np_moved ||
+                s.radio_meta_seq != was.radio_meta_seq;
     for (struct sub_view *v = sub_views; v; v = v->next)
     {
         bool fill = false;

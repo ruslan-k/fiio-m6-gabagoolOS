@@ -6179,7 +6179,7 @@ static lv_obj_t *sl_pager(lv_obj_t *body)
     lv_obj_set_size(bar, lv_pct(100), 64);
     return bar;
 }
-enum { ACT_MUSIC = 1, ACT_ALL, ACT_ALBUMS, ACT_ARTISTS, ACT_SOON, ACT_CLASSIC, ACT_SYSTEM, ACT_REBUILD, ACT_BLUETOOTH, ACT_PET, ACT_RAGDOLL, ACT_PLAYLISTS, ACT_FILES, ACT_GAMES, ACT_LIBRARY, ACT_SHUFFLE, ACT_NOW, ACT_SNAKE, ACT_RADIO, ACT_SPOON, ACT_QUIZ, ACT_COIN, ACT_MAGIC, ACT_CHESS, ACT_COVERFLOW, ACT_FORYOU, ACT_SEARCH, ACT_SPECTRUM, ACT_LOVED, ACT_VISUALIZER, ACT_CLICKER, ACT_ARCADE, ACT_DOOM, ACT_MARIO, ACT_GENRES, ACT_YEARS, ACT_METRONOME, ACT_BOOKS, ACT_WEBRADIO, ACT_SPACEY, ACT_2048, ACT_SUDOKU, ACT_POINTS, ACT_FLAPPY, ACT_ALBUMARTISTS, ACT_FAVALBUMS, ACT_RECENTALBUMS, ACT_PODCASTS, ACT_EBOOKS, ACT_SUBSONIC, ACT_ARRANGE, ACT_THEMES };
+enum { ACT_MUSIC = 1, ACT_ALL, ACT_ALBUMS, ACT_ARTISTS, ACT_SOON, ACT_CLASSIC, ACT_SYSTEM, ACT_REBUILD, ACT_BLUETOOTH, ACT_PET, ACT_RAGDOLL, ACT_PLAYLISTS, ACT_FILES, ACT_GAMES, ACT_LIBRARY, ACT_SHUFFLE, ACT_NOW, ACT_SNAKE, ACT_RADIO, ACT_SPOON, ACT_QUIZ, ACT_COIN, ACT_MAGIC, ACT_CHESS, ACT_COVERFLOW, ACT_FORYOU, ACT_SEARCH, ACT_SPECTRUM, ACT_LOVED, ACT_VISUALIZER, ACT_CLICKER, ACT_ARCADE, ACT_DOOM, ACT_MARIO, ACT_GENRES, ACT_YEARS, ACT_METRONOME, ACT_BOOKS, ACT_WEBRADIO, ACT_OFFLINERADIO, ACT_SPACEY, ACT_2048, ACT_SUDOKU, ACT_POINTS, ACT_FLAPPY, ACT_ALBUMARTISTS, ACT_FAVALBUMS, ACT_RECENTALBUMS, ACT_PODCASTS, ACT_EBOOKS, ACT_SUBSONIC, ACT_ARRANGE, ACT_THEMES };
 /* An empty library says what to do about it, and offers to do it */
 static lv_obj_t *card_row(lv_obj_t *parent, const char *t1, const char *t2, intptr_t ud);
 /* The one empty state: icon, what is missing, what to do, centred; the caller may add an action.
@@ -7645,6 +7645,7 @@ static void points_page(void);
 static void flappy_page(void);
 static void books_page(void);
 static void webradio_page(void);
+static void offline_radio_page(void);
 static void podcasts_page(void);
 static void ebooks_page(void);
 static void subsonic_page(void);          /* sloppy_subsonic.inc: a music server */
@@ -7670,7 +7671,7 @@ static void action(int k)
 {
     sl_log("action %d (pages %d)", k, npages);
     if ((k == ACT_ALL || k == ACT_ALBUMS || k == ACT_ARTISTS || k == ACT_ALBUMARTISTS || k == ACT_LOVED ||
-         k == ACT_SHUFFLE || k == ACT_FORYOU || k == ACT_SEARCH) && !lib_ready())
+         k == ACT_SHUFFLE || k == ACT_FORYOU || k == ACT_SEARCH || k == ACT_OFFLINERADIO) && !lib_ready())
     {
         lib_state_toast();
         return;
@@ -7694,6 +7695,7 @@ static void action(int k)
         case ACT_FLAPPY:  flappy_page(); break;
         case ACT_BOOKS:   books_page(); break;
         case ACT_WEBRADIO: webradio_page(); break;
+        case ACT_OFFLINERADIO: offline_radio_page(); break;
         case ACT_PODCASTS: podcasts_page(); break;
         case ACT_THEMES: themes_page(); break;
         case ACT_EBOOKS: ebooks_page(); break;
@@ -8217,15 +8219,15 @@ static void ha_arrange_page(void);   /* sloppy_settings.inc */
 /* The List home's places: its six, then any of Music's ways in, arranged in Arrange and kept in
  * zule.txt as ord_load reads it. Playroom is "Apps" while the apps are in one folder (Home layout). */
 #define ZP_FILE ROCKBOX_DIR "/gabagool/zule.txt"
-#define ZP_N 22
+#define ZP_N 23
 static const struct { const char *name; int act; } zp_defs[ZP_N] = {
     { "Music", ACT_MUSIC }, { "Playlists", ACT_PLAYLISTS }, { "Up next", ACT_NOW }, { "Playroom", ACT_GAMES },
     { "Bluetooth", ACT_BLUETOOTH }, { "Settings", ACT_SYSTEM },
     { "For you", ACT_FORYOU }, { "Songs", ACT_ALL }, { "Albums", ACT_ALBUMS }, { "Artists", ACT_ARTISTS },
     { "Loved", ACT_LOVED }, { "Album artists", ACT_ALBUMARTISTS }, { "Genres", ACT_GENRES }, { "Years", ACT_YEARS },
     { "Favourite albums", ACT_FAVALBUMS }, { "Recently played", ACT_RECENTALBUMS }, { "Audiobooks", ACT_BOOKS },
-    { "Books", ACT_EBOOKS }, { "Podcasts", ACT_PODCASTS }, { "Server", ACT_SUBSONIC }, { "Radio", ACT_WEBRADIO },
-    { "Files", ACT_FILES },
+    { "Books", ACT_EBOOKS }, { "Podcasts", ACT_PODCASTS }, { "Server", ACT_SUBSONIC }, { "Live Radio", ACT_WEBRADIO },
+    { "Files", ACT_FILES }, { "Offline Radio", ACT_OFFLINERADIO },
 };
 static uint8_t zp_order[ZP_N];
 static bool zp_hidden[ZP_N], zp_read;
@@ -8588,7 +8590,7 @@ static lv_obj_t *sq_glass(lv_obj_t *parent, uint32_t color);
  * music.txt on the card, "SLM1" then a line each, "<id> <hidden>". The
  * first six are tiles, the rest low cards, wherever they are moved. */
 #define MU_FILE ROCKBOX_DIR "/gabagool/music.txt"
-#define MU_N 17
+#define MU_N 18
 static const struct { const char *sym; int icon; const char *name; uint32_t tint; int act; bool tile; } mu_defs[MU_N] = {
     { NULL, IC_FORYOU, "For you", 0xdb2f9c, ACT_FORYOU, true },
     { NULL, IC_SONGS, "Songs", 0x2d8ff0, ACT_ALL, true },
@@ -8599,7 +8601,7 @@ static const struct { const char *sym; int icon; const char *name; uint32_t tint
     { NULL, IC_NONE, "Genres", 0, ACT_GENRES, false },
     { NULL, IC_NONE, "Years", 0, ACT_YEARS, false },
     { NULL, IC_NONE, "Audiobooks", 0, ACT_BOOKS, false },
-    { NULL, IC_NONE, "Radio", 0, ACT_WEBRADIO, false },
+    { NULL, IC_NONE, "Live Radio", 0, ACT_WEBRADIO, false },
     { NULL, IC_NONE, "Album artists", 0, ACT_ALBUMARTISTS, false },
     { NULL, IC_NONE, "Favourite albums", 0, ACT_FAVALBUMS, false },
     { NULL, IC_NONE, "Recently played", 0, ACT_RECENTALBUMS, false },
@@ -8607,10 +8609,11 @@ static const struct { const char *sym; int icon; const char *name; uint32_t tint
     { NULL, IC_NONE, "Books", 0, ACT_EBOOKS, false },
     { NULL, IC_NONE, "Server", 0, ACT_SUBSONIC, false },
     { NULL, IC_NONE, "Files", 0, ACT_FILES, false },   /* every folder on the card */
+    { NULL, IC_NONE, "Offline Radio", 0, ACT_OFFLINERADIO, false },
 };
 /* the order they come in until moved: the library's ways in first, then
- * Audiobooks, Books, Podcasts, a music server and Radio (ids are mu_defs' places, kept in music.txt) */
-static const uint8_t mu_first_order[MU_N] = { 0, 1, 2, 3, 4, 5, 10, 6, 7, 11, 12, 8, 14, 13, 15, 9, 16 };
+ * Audiobooks, Books, Podcasts, Server, Offline Radio, Live Radio and Files */
+static const uint8_t mu_first_order[MU_N] = { 0, 1, 2, 3, 4, 5, 10, 6, 7, 11, 12, 8, 14, 13, 15, 17, 9, 16 };
 static uint8_t mu_order[MU_N];
 static bool mu_hidden[MU_N], mu_read;
 static void mu_load(void)
@@ -9899,6 +9902,7 @@ static void m6_cmd_run(char *w)
 #include "sloppy_stations.inc"
 #include "sloppy_globe.inc"
 #include "sloppy_podcast.inc"
+#include "sloppy_offradio.inc"
 #include "sloppy_subsonic.inc"
 #include "sloppy_abs.inc"
 #include "sloppy_reader.inc"

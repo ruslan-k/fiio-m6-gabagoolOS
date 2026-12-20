@@ -1814,6 +1814,7 @@ static bool sj_forgotten(unsigned req)
     for (int i = 0; i < 8; i++) if (sj.forgot[i] == req) return true;
     return false;
 }
+static bool sj_sync_radio_catalog(const struct sj_srv *srv, volatile bool *stop_flag);
 static void sj_list(struct sj_job *j)
 {
     struct sl_sub_list l;
@@ -1858,6 +1859,8 @@ static void sj_list(struct sj_job *j)
             break;
     }
     bool paged = s.pub.family != SL_SUB_SUBSONIC;      /* Jellyfin's and Emby's say how many there are */
+    if (!paged && j->what == SL_SUB_Q_GENRES)
+        (void)sj_sync_radio_catalog(&s, &sj.stop_job);
     if (paged) l.err = sj_jf_list(&s, j, &l);
     else l.err = method ? sj_call(&s, method, p, false, &l, NULL) : SL_SUB_E_SERVER;
     memset(&s, 0, sizeof s);
@@ -2012,6 +2015,20 @@ static bool sj_scrob_send(void)
     sj.st.seq++;
     return true;
 }
+static void sj_radio_meta_job(void)
+{
+    struct sj_srv srv;
+    bool have = false, online = false, hold = false;
+    pthread_mutex_lock(&sj_lock);
+    online = sj.online;
+    hold = sj.hold;
+    struct sj_srv *sv = sj_srv_find(0);
+    if (sv) { srv = *sv; have = true; }
+    pthread_mutex_unlock(&sj_lock);
+    if (have && online && !hold && srv.pub.family == SL_SUB_SUBSONIC)
+        (void)sj_sync_radio_catalog(&srv, &sj.stop_job);
+    memset(&srv, 0, sizeof srv);
+}
 static void sj_run(struct sj_job *j)
 {
     switch (j->kind)
@@ -2019,6 +2036,7 @@ static void sj_run(struct sj_job *j)
         case SL_SUB_JOB_SIGNIN: sj_signin(j); break;
         case SL_SUB_JOB_LIST: sj_list(j); break;
         case SL_SUB_JOB_STAR: sj_star(j); break;
+        case SL_SUB_JOB_RADIO_META: sj_radio_meta_job(); break;
     }
 }
 static void *sj_loop(void *unused)
@@ -2920,6 +2938,98 @@ static bool sj_sync_file_sink(void *ctx, const char *data, size_t n)
     }
     return true;
 }
+struct sj_cat_sink_ctx {
+    const struct sl_net_req *req;
+    const char *part_path;
+    int fd;
+    long long written;
+    bool io_err;
+};
+static bool sj_cat_sink(void *ctx, const char *data, size_t n)
+{
+    struct sj_cat_sink_ctx *c = ctx;
+    if (c->req->status != 200) return true;
+    if (c->fd < 0)
+    {
+        c->fd = open(c->part_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (c->fd < 0) { c->io_err = true; return false; }
+    }
+    size_t off = 0;
+    while (off < n)
+    {
+        ssize_t w = write(c->fd, data + off, n - off);
+        if (w <= 0) { c->io_err = true; return false; }
+        off += (size_t)w;
+    }
+    c->written += (long long)n;
+    return true;
+}
+static bool sj_sync_radio_catalog(const struct sj_srv *srv, volatile bool *stop_flag)
+{
+    if (!srv || srv->pub.family != SL_SUB_SUBSONIC) return false;
+    char cat_real[600], cat_part[612];
+    pj_mkdirs(SL_SUB_STATE);
+    if (!pj_real(cat_real, sizeof cat_real, SL_SUB_RADIO_CATALOG) ||
+        snprintf(cat_part, sizeof cat_part, "%s.part", cat_real) >= (int)sizeof cat_part)
+        return false;
+
+    /* Read existing version token so unchanged catalog costs 0 SD writes */
+    char cur_ver[48] = "";
+    FILE *ef = fopen(cat_real, "r");
+    if (ef)
+    {
+        char hdr[128];
+        if (fgets(hdr, sizeof hdr, ef) && !strncmp(hdr, "KRC1\t", 5))
+        {
+            char *p = hdr + 5, *t = strchr(p, '\t');
+            if (t) *t = '\0';
+            p[strcspn(p, "\r\n")] = '\0';
+            if (p[0] && strcmp(p, "UNCHANGED")) snprintf(cur_ver, sizeof cur_ver, "%.47s", p);
+        }
+        fclose(ef);
+    }
+
+    char qparam[96] = "", url[1024];
+    if (cur_ver[0]) snprintf(qparam, sizeof qparam, "since=%s", cur_ver);
+    if (!sj_url(url, sizeof url, srv, "korraRadioCatalog.view", qparam, false)) return false;
+
+    struct sl_net_req r;
+    memset(&r, 0, sizeof r);
+    struct sj_cat_sink_ctx sc;
+    memset(&sc, 0, sizeof sc);
+    sc.req = &r; sc.part_path = cat_part; sc.fd = -1;
+    r.method = "GET"; r.url = url; r.ua = SL_SUB_UA; r.timeout_ms = 20000;
+    r.stop = stop_flag; r.sink = sj_cat_sink; r.ctx = &sc;
+    int code = sl_net_http_req(&r);
+    memset(url, 0, sizeof url);
+    if (sc.fd >= 0) close(sc.fd);
+    if (code != 200 || sc.io_err)
+    {
+        unlink(cat_part);
+        return false;
+    }
+
+    char hdr[128] = "";
+    FILE *pf = fopen(cat_part, "r");
+    if (pf) { if (!fgets(hdr, sizeof hdr, pf)) hdr[0] = '\0'; fclose(pf); }
+    if (!strncmp(hdr, "KRC1\tUNCHANGED", 14))
+    {
+        unlink(cat_part);
+        return true;
+    }
+    if (strncmp(hdr, "KRC1\t", 5) != 0 || rename(cat_part, cat_real) != 0)
+    {
+        unlink(cat_part);
+        return false;
+    }
+
+    pthread_mutex_lock(&sj_lock);
+    sj.st.radio_meta_seq++;
+    sj.st.seq++;
+    pthread_mutex_unlock(&sj_lock);
+    sl_log("subsync: radio catalog updated (%lld bytes)", (long long)sc.written);
+    return true;
+}
 static void sj_sync_cover_once(const struct sj_srv *srv, const char *real_dir,
                                const char *cover_id, const char *cover_ext)
 {
@@ -3304,6 +3414,7 @@ static void *sj_sync_worker(void *unused)
                             if (cfg.delete_missing)
                                 deleted = sj_sync_mirror_delete(dest_real, idx_real, seen_real);
                             (void)rename(seen_real, idx_real);
+                            (void)sj_sync_radio_catalog(&srv, &sj_sync_stop_flag);
                             if (downloaded > 0 || deleted > 0)
                                 snprintf(final_msg, sizeof final_msg, "Synced %d new%s",
                                          downloaded, deleted ? " (cleaned old)" : "");
@@ -3508,6 +3619,23 @@ void sl_sub_sync_power(int battery_pct, bool charging)
         sj_sync.auto_due_ms = sj_ms() + 3000u;
     }
     pthread_mutex_unlock(&sj_sync_lock);
+}
+bool sl_sub_radio_meta_refresh(void)
+{
+    struct sj_job j;
+    memset(&j, 0, sizeof j);
+    j.kind = SL_SUB_JOB_RADIO_META;
+    pthread_mutex_lock(&sj_lock);
+    bool ok = sj.online && !sj.hold && sj_srv_find(0) != NULL && sj_job_add(&j);
+    pthread_mutex_unlock(&sj_lock);
+    return ok;
+}
+unsigned sl_sub_radio_meta_seq(void)
+{
+    pthread_mutex_lock(&sj_lock);
+    unsigned s = sj.st.radio_meta_seq;
+    pthread_mutex_unlock(&sj_lock);
+    return s;
 }
 
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)

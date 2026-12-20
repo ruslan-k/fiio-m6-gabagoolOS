@@ -27,6 +27,7 @@
 #endif
 #endif
 #define SL_SUB_STATE     SL_RB_DIR "/gabagool/subsonic"
+#define SL_SUB_RADIO_CATALOG SL_SUB_STATE "/radio_catalog.tsv"
 #define SL_SUB_SERVERS   4
 #define SL_SUB_LIST_MAX  1500             /* items in one answer (a playlist of more stops there) */
 #define SL_SUB_PAGE_N    40               /* albums a page */
@@ -91,7 +92,7 @@ bool sl_sub_list_dup(const struct sl_sub_list *l, struct sl_sub_list *out);
 
 /* the worker */
 enum { SL_SUB_JOB_NONE, SL_SUB_JOB_SIGNIN, SL_SUB_JOB_LIST, SL_SUB_JOB_ART, SL_SUB_JOB_STAR, SL_SUB_JOB_SCROBBLE,
-       SL_SUB_JOB_FORGET, SL_SUB_JOB_PIN };
+       SL_SUB_JOB_FORGET, SL_SUB_JOB_PIN, SL_SUB_JOB_RADIO_META };
 struct sl_sub_status {
     int job, jobs;
     unsigned seq;                         /* moves whenever anything below does */
@@ -116,6 +117,7 @@ struct sl_sub_status {
     unsigned star_seq;                    /* a star or unstar ended */
     int star_err;
     int scrobbles;                        /* waiting to be told */
+    unsigned radio_meta_seq;              /* bumps when server radio catalog (moods/genres/similar) updates */
     bool online, hold;
 };
 void sl_sub_online(bool up);              /* Wi-Fi connected */
@@ -186,6 +188,8 @@ void sl_sub_sync_status(struct sl_sub_sync_status *out);
 bool sl_sub_sync_start(void);
 void sl_sub_sync_stop(void);
 void sl_sub_sync_power(int battery_pct, bool charging);
+bool sl_sub_radio_meta_refresh(void);
+unsigned sl_sub_radio_meta_seq(void);
 
 /* pure helpers, for the tests */
 void sl_sub_token(const char *secret, const char *salt, char out[33]);

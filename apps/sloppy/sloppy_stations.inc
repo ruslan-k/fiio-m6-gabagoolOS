@@ -527,7 +527,7 @@ static void st_dot_opa(void *o, int32_t v) { lv_obj_set_style_bg_opa(o, (lv_opa_
 static void st_page_deleted(lv_event_t *e) { if (lv_event_get_target(e) == st_page_obj) { st_page_obj = NULL; st_state_label = NULL; } }
 static void webradio_page_at(bool replace)
 {
-    lv_obj_t *p, *body = page_new("Internet radio", &p);
+    lv_obj_t *p, *body = page_new("Live Radio", &p);
     st_saved_load();
     st_page_obj = p;
     st_state_label = NULL;
