@@ -23,4 +23,8 @@ int read_png_fd(int fd, struct bitmap *bm, int maxsize, int format);
 int clip_png_fd(int fd, int pos, int size, struct bitmap *bm, int maxsize,
                 int format);
 
+/* The same, for a PNG in an Ogg comment (base64): pos as the tags give it. */
+int clip_png_ogg_fd(int fd, int pos, struct bitmap *bm, int maxsize,
+                    int format);
+
 #endif /* _PNG_LOAD_H_ */

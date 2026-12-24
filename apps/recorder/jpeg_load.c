@@ -924,7 +924,9 @@ static bool skip_bytes_read_buf(struct jpeg* p_jpeg)
     {
         int count = -p_jpeg->buf_left;
         fill_buf(p_jpeg);
-        if (p_jpeg->buf_left < 0)
+        /* nothing more to read: "< 0" went round for ever on a marker
+         * longer than its picture (a damaged cover in an Ogg file) */
+        if (p_jpeg->buf_left <= 0)
             return false;
         p_jpeg->buf_left -= count;
         p_jpeg->buf_index += count;
@@ -954,6 +956,10 @@ static bool skip_bytes_seek(struct jpeg* p_jpeg)
 
 static bool skip_bytes(struct jpeg* p_jpeg, int count)
 {
+    /* a segment whose tables ran past its own length (a damaged picture):
+     * stepping back read from before the buffer */
+    if (count < 0)
+        return false;
     p_jpeg->buf_left -= count;
     p_jpeg->buf_index += count;
     return p_jpeg->buf_left >= 0 || p_jpeg->skip_bytes_seek(p_jpeg);
@@ -1323,7 +1329,7 @@ static void default_huff_tbl(struct jpeg* p_jpeg)
 }
 
 /* Compute the derived values for a Huffman table */
-static void fix_huff_tbl(int* htbl, struct derived_tbl* dtbl)
+static bool fix_huff_tbl(int* htbl, struct derived_tbl* dtbl)
 {
     int p, i, l, si;
     int lookbits, ctr;
@@ -1357,6 +1363,12 @@ static void fix_huff_tbl(int* htbl, struct derived_tbl* dtbl)
             huffcode[p++] = code;
             code++;
         }
+        /* One past the last code of this length must still fit in its
+         * bits (none is all ones), as libjpeg asks: a damaged table had the
+         * lookahead fill below write far past its arrays, and the player
+         * crashed on such a cover. */
+        if (code >= (1u << si))
+            return false;
         code <<= 1;
         si++;
     }
@@ -1408,6 +1420,7 @@ static void fix_huff_tbl(int* htbl, struct derived_tbl* dtbl)
             }
         }
     }
+    return true;
 }
 
 
@@ -1492,16 +1505,33 @@ INLINE void fix_headers(struct jpeg* p_jpeg)
     p_jpeg->blocks = total_blocks;
 }
 
-INLINE void fix_huff_tables(struct jpeg *p_jpeg)
+/* A DC symbol is a count of bits to read. Over 16 (a damaged table) took
+ * the bit buffer's count below zero, and the codes read after that indexed
+ * far outside the tables: the player crashed on such a cover. */
+static bool dc_symbols_ok(const int *htbl)
 {
-    fix_huff_tbl(p_jpeg->hufftable[0].huffmancodes_dc,
-        &p_jpeg->dc_derived_tbls[0]);
-    fix_huff_tbl(p_jpeg->hufftable[0].huffmancodes_ac,
-        &p_jpeg->ac_derived_tbls[0]);
-    fix_huff_tbl(p_jpeg->hufftable[1].huffmancodes_dc,
-        &p_jpeg->dc_derived_tbls[1]);
-    fix_huff_tbl(p_jpeg->hufftable[1].huffmancodes_ac,
-        &p_jpeg->ac_derived_tbls[1]);
+    int n = 0, i;
+
+    for (i = 0; i < 16; i++)
+        n += htbl[i];
+    for (i = 0; i < n && 16 + i < DC_LEN; i++)
+        if (htbl[16 + i] > 16)
+            return false;
+    return true;
+}
+
+INLINE bool fix_huff_tables(struct jpeg *p_jpeg)
+{
+    return dc_symbols_ok(p_jpeg->hufftable[0].huffmancodes_dc) &&
+        dc_symbols_ok(p_jpeg->hufftable[1].huffmancodes_dc) &&
+        fix_huff_tbl(p_jpeg->hufftable[0].huffmancodes_dc,
+            &p_jpeg->dc_derived_tbls[0]) &&
+        fix_huff_tbl(p_jpeg->hufftable[0].huffmancodes_ac,
+            &p_jpeg->ac_derived_tbls[0]) &&
+        fix_huff_tbl(p_jpeg->hufftable[1].huffmancodes_dc,
+            &p_jpeg->dc_derived_tbls[1]) &&
+        fix_huff_tbl(p_jpeg->hufftable[1].huffmancodes_ac,
+            &p_jpeg->ac_derived_tbls[1]);
 }
 
 /* Because some of the IDCT routines never multiply by any constants, and
@@ -2254,7 +2284,8 @@ int clip_jpeg_fd(int fd, int flags,
         p_jpeg->block_x[i] *= JPEG_PIX_SZ;
     }
 
-    fix_huff_tables(p_jpeg);
+    if (!fix_huff_tables(p_jpeg))
+        return -1;
 
     p_jpeg->img_buf = (jpeg_pix_t *)buf_start;
     buf_start += decode_buf_size;

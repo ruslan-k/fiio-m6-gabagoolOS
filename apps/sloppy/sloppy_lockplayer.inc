@@ -643,6 +643,6 @@ static void lp_activate(int k)
     else if (k == LP_PLAY) toggle_play();
     else if (k == LP_NEXT) sl_next();
     else return;
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
     lp_refresh();
 }

@@ -3309,6 +3309,22 @@ static void audio_on_codec_complete(int status)
     if (play_status == PLAY_STOPPED)
         return;
 
+#ifdef HAVE_SLOPPY_UI
+    /* A song the decoder gave up on goes on to the next without a word: said in the log, so a report
+     * names the file and where in it (two 24-bit 96 kHz FLACs stopped midway) */
+    if (status == CODEC_ERROR)
+    {
+        extern void sl_log(const char *fmt, ...);
+        struct mp3entry *id3 = id3_get(CODEC_ID3);
+        if (id3)
+            sl_log("play: the decoder gave up on %s at %lu of %lu ms (%lu Hz, %ld kbps, codec %d): on to the next",
+                   id3->path, (unsigned long)id3->elapsed, (unsigned long)id3->length,
+                   (unsigned long)id3->frequency, (long)id3->bitrate, (int)id3->codectype);
+        else
+            sl_log("play: the decoder gave up on a song: on to the next");
+    }
+#endif
+
     /* If it didn't notify us first, don't expect "seek complete" message
        since the codec can't post it now - do things like it would have
        done */

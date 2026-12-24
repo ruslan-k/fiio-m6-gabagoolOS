@@ -40,7 +40,10 @@ bool parse_flac_album_art(unsigned char *buf, int bytes_read, enum mp3_aa_type *
     *picframe_pos = 4; /* skip picture type */
     uint32_t mime_length, description_length;
 
-    if (bytes_read <= *picframe_pos + 4) /* get_long_be expects 4 chars */
+    /* the mime type's length and the description's after it: with fewer
+     * than these 8 bytes the test below went negative, then unsigned and
+     * huge, and any length passed (a 9 to 11 byte picture read wild memory) */
+    if (bytes_read < *picframe_pos + 8)
     {
         logf("flac picture length invalid!");
         return false;

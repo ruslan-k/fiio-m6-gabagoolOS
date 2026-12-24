@@ -212,8 +212,18 @@ static void f_batlog_tests(void) {
         assert(!fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: not sleeping"));
         sl_power_dark_ms += 30000 - 61000; sl_sleep_tick(); assert(test_sleeps == s0);   /* the same stretch, a minute on */
         assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: not sleeping, a cable is in"));
-        test_charging = false; test_sleep_for = -1; sl_sleep_tick();
+        test_charging = false; test_sleep_for = -1; test_sleep_hold_ms = 300; sl_beat_ms = sl_ms() | 1; sl_pass_slept = false;
+        sl_sleep_tick(); test_sleep_hold_ms = 0;
         assert(test_sleeps == s0 + 1 && test_sleep_asked == 10 * 60 - 61);   /* until Auto power off */
+        /* going down and back up (300 ms here, up to a second on the R1) is no freeze: the watchdog's beat is
+         * fresh after it, the pass is not called a stall, and the time is logged as the wake's (GB-3XT2K) */
+        /* the beat is sl_ms() | 1: up to a millisecond ahead of the clock, so its age is read signed, as the watchdog reads it */
+        if (!(sl_pass_slept && sl_beat_ms && (int32_t)(sl_ms() - sl_beat_ms) < 2000 && sl_sleep_down_ms >= 300))
+            printf("sleep pass: slept %d, beat %d ms ago, down and back %u ms\n", sl_pass_slept,
+                   sl_beat_ms ? (int)(sl_ms() - sl_beat_ms) : 0, (unsigned)sl_sleep_down_ms);
+        assert(sl_pass_slept && sl_beat_ms && (int32_t)(sl_ms() - sl_beat_ms) < 2000 && sl_sleep_down_ms >= 300);
+        assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "going down and back up took"));
+        sl_pass_slept = false;
         assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "(the clock)") && sl_sleep_slept_s == 539);
         sl_sleep_tick(); assert(test_sleeps == s0 + 1);   /* awake a while after the clock, the battery looked at */
         assert(poweroffs == off0);
@@ -221,6 +231,21 @@ static void f_batlog_tests(void) {
         sl_sleep_next_ms = sl_ms(); sl_sleep_tick();
         assert(poweroffs == off0 + 1 && test_sleeps == s0 + 1);
         assert(fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: auto power off, dark and silent 10 min (8 of them asleep)"));
+        /* started from /tmp: dark half a minute and silent, it moves to flash, a cable in or not; playing, it waits */
+        test_flash_move_ready = true; test_flash_moved = false; test_charging = true; test_status = AUDIO_STATUS_PLAY;
+        sl_power_dark_ms = sl_ms() - SL_FLASH_MOVE_DARK_MS; sl_sleep_tick(); assert(!test_flash_moved);
+        test_status = AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE; sl_power_dark_ms = sl_ms() - SL_FLASH_MOVE_DARK_MS + 1000;
+        sl_sleep_tick(); assert(!test_flash_moved);
+        sl_power_dark_ms = sl_ms() - SL_FLASH_MOVE_DARK_MS; sl_sleep_tick(); assert(test_flash_moved && !test_flash_move_ready);
+        test_charging = false; test_status = 0;
+        /* paused: awake for half an hour (only Power wakes it asleep), then asleep; Auto power off still comes */
+        global_settings.poweroff = 0; test_status = AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE;
+        sl_power_dark_ms = sl_ms() - 6 * 60000u; sl_sleep_next_ms = sl_ms(); sl_sleep_slept_s = 0; int s1 = test_sleeps;
+        sl_sleep_tick(); assert(test_sleeps == s1 && fake_has(ROCKBOX_DIR "/gabagool/sloppy.log", "sleep: not sleeping, a song is paused"));
+        global_settings.poweroff = 5; int off1 = poweroffs; sl_sleep_tick(); assert(poweroffs == off1 + 1 && test_sleeps == s1);
+        global_settings.poweroff = 0; sl_power_dark_ms = sl_ms() - SL_SLEEP_PAUSED_MS; sl_sleep_next_ms = sl_ms(); test_sleep_for = -1;
+        sl_sleep_tick(); assert(test_sleeps == s1 + 1);
+        test_status = 0; s0++;   /* that sleep counts below */
         /* a key wakes it: the screen lights, the stretch ends */
         global_settings.poweroff = 0; sl_power_dark_ms = sl_ms() - 70000; sl_sleep_next_ms = sl_ms();
         test_sleep_for = 42; sl_sleep_tick();

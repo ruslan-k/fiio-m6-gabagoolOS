@@ -43,6 +43,10 @@ bool sl_lib_keep_apart;
 
 static struct tagcache_search tcs;
 static bool scanning;
+static int scan_names, scan_blank;      /* this read's file names, and those an update blanked */
+static char read_why[96];               /* why the last read failed, for the log */
+const char *sl_lib_read_why(void) { return read_why; }
+int sl_lib_read_names(void) { return scan_names; }
 /* library.bin read in slices (sl_lib_step): the file, its records
  * checked, its kept orders checked, then the library made in one go */
 enum { CL_OFF, CL_READ, CL_CHECK, CL_ORDER };
@@ -1018,6 +1022,8 @@ static int scan_begin(void)
         return SL_LIB_FAILED;
     }
     scanning = true;
+    scan_names = scan_blank = 0;
+    read_why[0] = '\0';
     sl_lib.scan_done = 0;
     sl_lib.scan_total = tagcache_get_stat()->ready ? tcs.entry_count : 0;
     return SL_LIB_LOADING;
@@ -1093,7 +1099,12 @@ int sl_lib_step(int budget)
             /* Keep the database's search lock until the cache is written:
              * its key and records must describe the same commit. */
             int32_t key[6];
-            bool ok = join_compilations() && tagcache_is_usable() && arena_trim() && build_views();
+            bool joined = join_compilations(), usable = joined && tagcache_is_usable();
+            bool trimmed = usable && arena_trim(), ok = trimmed && build_views();
+            if (!ok)
+                snprintf(read_why, sizeof read_why, "%d names, %d blank, %d songs; %s", scan_names, scan_blank, n_rt,
+                         !joined ? "compilations failed" : !usable ? "the database went away" :
+                         !trimmed ? "no memory" : "the views failed");
             if (ok && db_key(key)) cache_save(key);
             tagcache_search_finish(&tcs);
             scanning = false;
@@ -1103,7 +1114,8 @@ int sl_lib_step(int budget)
         }
         /* a song an update took out keeps its place in the file name list,
          * its name blanked: not a song */
-        if (path[0] != '/') continue;
+        scan_names++;
+        if (path[0] != '/') { scan_blank++; continue; }
         if (n_rt >= MAX_TRACKS) goto fail;
         int idx = tcs.idx_id;
         if (n_rt == cap_rt)
@@ -1218,6 +1230,7 @@ int sl_lib_step(int budget)
     return SL_LIB_LOADING;
 fail:
     sl_log("library: scan failed (memory or library size limit); cache not saved");
+    snprintf(read_why, sizeof read_why, "memory or library size limit at %d songs", n_rt);
     sl_lib_free();
     return SL_LIB_FAILED;
 }

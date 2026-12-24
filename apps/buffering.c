@@ -877,7 +877,10 @@ static int load_image(int fd, const char *path,
     if (aa != NULL &&
         (aa->type & AA_CLEAR_FLAGS_MASK) == AA_TYPE_PNG)
     {
-        rc = clip_png_fd(fd, aa->pos, aa->size, bmp, (int)max_size, format);
+        /* in an Ogg comment (an .opus): read through its pages and base64 */
+        rc = aa->type & AA_FLAG_VORBIS_BASE64
+           ? clip_png_ogg_fd(fd, aa->pos, bmp, (int)max_size, format)
+           : clip_png_fd(fd, aa->pos, aa->size, bmp, (int)max_size, format);
     }
     else if (aa == NULL && strlen(path) > 4 &&
              !strcasecmp(path + strlen(path) - 4, ".png"))

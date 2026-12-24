@@ -873,11 +873,14 @@ bool sl_net_clock_shift(long secs)
     return true;
 }
 
+static volatile bool net_clock_heard;    /* the clock was set from the network since the start */
 bool sl_net_ntp(void)
 {
     /* what HiBy's player runs, then keep the hardware clock in step */
-    return net_sh(NULL, 0, 30000, "ntpdate 0.pool.ntp.org time.windows.com >/dev/null 2>&1 &&"
+    bool ok = net_sh(NULL, 0, 30000, "ntpdate 0.pool.ntp.org time.windows.com >/dev/null 2>&1 &&"
                   " hwclock -w --utc >/dev/null 2>&1") == 0;
+    if (ok) net_clock_heard = true;
+    return ok;
 }
 
 /* HiBy's transfer page: thttpd over /usr/share/web, whose CGIs write
@@ -1209,7 +1212,7 @@ static bool dl_fetch(const char *url, const char *base, char *file, size_t filen
         char req[1400];
         int rl = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: GabagoolOS\r\n"
                           "Accept: */*\r\nConnection: close\r\n\r\n", path, host);
-        if (rl <= 0 || rl >= (int)sizeof req || send(s, req, (size_t)rl, 0) != rl) { close(s); return false; }
+        if (rl <= 0 || rl >= (int)sizeof req || send(s, req, (size_t)rl, MSG_NOSIGNAL) != rl) { close(s); return false; }
         /* headers */
         static char head[8192];
         size_t hn = 0;
@@ -1561,8 +1564,7 @@ static void http_send(int c, const char *status, const char *ctype, const char *
     int hl = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
                       "Server: Linux/1.0 UPnP/1.0 GabagoolOS/1.0\r\nConnection: close\r\n%s\r\n",
                       status, ctype, len, extra ? extra : "");
-    send(c, head, (size_t)hl, 0);
-    if (len) send(c, body, len, 0);
+    if (send(c, head, (size_t)hl, MSG_NOSIGNAL) == hl && len) send(c, body, len, MSG_NOSIGNAL);
 }
 
 /* Control points (phone apps, other players) name us by our address and
@@ -1907,6 +1909,8 @@ static struct {
     int (*i2d)(void *, unsigned char **);
     void (*x509_free)(void *);
     unsigned char *(*sha256)(const unsigned char *, size_t, unsigned char *);
+    const void *(*not_after)(const void *);   /* both optional: the last day of a certificate */
+    int (*cmp_now)(const void *);
     bool checks, ca;                     /* the functions are there; the bundle is loaded */
 } tls;
 static pthread_mutex_t tls_lock = PTHREAD_MUTEX_INITIALIZER;   /* the radio and the Audiobookshelf worker both load it */
@@ -1944,6 +1948,8 @@ static bool tls_load_locked(void)
     *(void **)&tls.i2d = dlsym(c, "i2d_X509");
     *(void **)&tls.x509_free = dlsym(c, "X509_free");
     *(void **)&tls.sha256 = dlsym(c, "SHA256");
+    *(void **)&tls.not_after = dlsym(c, "X509_get0_notAfter");
+    *(void **)&tls.cmp_now = dlsym(c, "X509_cmp_current_time");
     int (*load_ca)(void *, const char *, const char *) = (int (*)(void *, const char *, const char *))dlsym(s, "SSL_CTX_load_verify_locations");
     void *(*get0_param)(void *) = (void *(*)(void *))dlsym(s, "SSL_CTX_get0_param");
     int (*set_flags)(void *, unsigned long) = (int (*)(void *, unsigned long))dlsym(c, "X509_VERIFY_PARAM_set_flags");
@@ -1954,7 +1960,7 @@ static bool tls_load_locked(void)
         snprintf(ca, sizeof ca, "%s/.rockbox/certs/ca.pem", net_root());
         tls.ca = load_ca(tls.ctx, ca, NULL) == 1;
         /* the player's clock can be years off until it hears the time: dates
-         * are not what proves a server here (X509_V_FLAG_NO_CHECK_TIME) */
+         * are looked at apart, once it has (tls_over; X509_V_FLAG_NO_CHECK_TIME) */
         if (tls.ca && get0_param && set_flags) set_flags(get0_param(tls.ctx), 0x200000);
     }
     sl_log("tls: %s; servers %s", tls.ok ? "HTTPS through the system's OpenSSL" : "OpenSSL incomplete: HTTPS goes through wget",
@@ -1979,13 +1985,21 @@ static bool tls_home(const char *host)
     }
     return !strchr(host, '.');           /* a bare name: the router's own naming */
 }
+/* its certificate's last day has passed; only a clock set from the network can tell */
+static bool tls_over(void *ssl)
+{
+    void *x = net_clock_heard && tls.not_after && tls.cmp_now ? tls.peer_cert(ssl) : NULL;
+    bool over = x && tls.cmp_now(tls.not_after(x)) < 0;
+    if (x) tls.x509_free(x);
+    return over;
+}
 /* After the handshake: may a secret go to this server? (under no lock:
  * the pins file is read and appended whole each time, rarely) */
 static pthread_mutex_t tls_pin_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool tls_peer_ok(void *ssl, const char *host)
 {
     if (!tls.checks) return false;
-    if (tls.ca && tls.verify_result(ssl) == 0) return true;   /* X509_V_OK: a known authority vouches for this name */
+    if (tls.ca && tls.verify_result(ssl) == 0 && !tls_over(ssl)) return true;   /* X509_V_OK: a known authority vouches for this name */
     if (!tls_home(host)) return false;
     void *x = tls.peer_cert(ssl);
     if (!x) return false;
@@ -4089,13 +4103,6 @@ static int scr_read(const char *name, int *queued, struct sl_listen *l, int max)
 }
 
 /* ---- the network */
-/* The HTTP status of wget's report (-S prints the status line), 0 none */
-static __attribute__((unused)) int scr_status(const char *out)
-{
-    const char *h = strstr(out, "HTTP/1.");
-    return h ? atoi(h + 9) : 0;
-}
-
 #ifndef NET_DEMO
 /* an answer's body into a fixed buffer, the rest dropped */
 struct scr_buf { char *b; size_t cap, len; };
@@ -4111,9 +4118,8 @@ static bool scr_buf_add(void *ctx, const char *data, size_t n)
 }
 static void scr_reason(const char *out, char *r, size_t n);
 #endif
-/* One HTTPS request; body NULL for a GET. Returns the HTTP status, or -1
- * with no answer; out gets wget's report and the answer's body. The token
- * is an argument of the shell, so it never passes through a log. */
+/* One HTTPS request; body NULL for a GET. Returns the HTTP status, -1 with no
+ * answer or SL_NET_UNPROVEN; out gets a status line and the answer's body. */
 static int scr_http_as(const char *url, const char *body, char *out, size_t cap, bool listenbrainz)
 {
     char auth[96] = "";
@@ -4130,9 +4136,7 @@ static int scr_http_as(const char *url, const char *body, char *out, size_t cap,
         status = 200;
     }
 #else
-    /* The system's OpenSSL first: it checks the server (tls_peer_ok) before a
-     * secret goes out. wget checks nothing: only when OpenSSL is missing, never
-     * after a server failed to prove itself. */
+    /* the system's OpenSSL, and nothing else */
     char hdr[112] = "";
     if (auth[0]) snprintf(hdr, sizeof hdr, "%s\r\n", auth);
     struct scr_buf sb = { out, cap, 0 };
@@ -4147,7 +4151,7 @@ static int scr_http_as(const char *url, const char *body, char *out, size_t cap,
     memset(hdr, 0, sizeof hdr);
     if (status > 0)
     {
-        /* scr_status reads the status line, as wget's -S printed it */
+        /* the status line first: scr_reason passes over it */
         char line[24];
         int n = snprintf(line, sizeof line, "  HTTP/1.1 %d\n", status);
         size_t keep = sb.len + (size_t)n < cap ? sb.len : cap - 1 - (size_t)n;
@@ -4158,20 +4162,7 @@ static int scr_http_as(const char *url, const char *body, char *out, size_t cap,
     else if (r.cert_bad)
     {
         scr_say("net: the server could not prove who it is: nothing sent");
-        status = -1;
-    }
-    else if (r.https_failed)
-    {
-        /* no OpenSSL on this player at all: wget */
-        const char *argv[] = { "/bin/sh", "-c", body && auth[0] ?
-            "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --header \"$1\" --post-data \"$2\" \"$3\" 2>&1" : body ?
-            "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --post-data \"$2\" \"$3\" 2>&1" :
-            "exec /usr/bin/wget -q -S -T 20 -U GabagoolOS -O - --header \"$1\" \"$3\" 2>&1",
-            "wget", auth, body ? body : "", url, NULL };
-        net_run(out, cap, 30000, argv);
-        status = scr_status(out);
-        if (!status) status = -1;
-        scr_say("net: no OpenSSL; wget: %d", status);
+        status = SL_NET_UNPROVEN;
     }
     else
     {
@@ -4231,8 +4222,7 @@ int sl_net_http_get(const char *url, const char *ua, char *out, size_t cap, cons
 /* A GET streamed to sink a slice at a time, never kept whole (a feed of
  * megabytes is parsed in 4 KB). sink false, *stop or timeout_ms idle ends it.
  * HTTP status, -1 with no answer. Blocking: a worker thread's. */
-/* The same with a secret in the address (Subsonic): OpenSSL checks the server
- * first; wget only with no OpenSSL at all, never after a failed check. */
+/* The same with a secret in the address (Subsonic): https goes our own way or not at all */
 int sl_net_http_stream_checked(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                                void *ctx, volatile bool *stop)
 {
@@ -4243,7 +4233,7 @@ int sl_net_http_stream_checked(const char *url, const char *ua, int timeout_ms, 
         memset(&r, 0, sizeof r);
         r.method = "GET"; r.url = url; r.ua = ua; r.timeout_ms = timeout_ms; r.stop = stop; r.sink = sink; r.ctx = ctx;
         int status = sl_net_http_req(&r);
-        if (status > 0 || r.cert_bad || !r.https_failed) return status > 0 ? status : -1;
+        return status > 0 ? status : r.cert_bad ? SL_NET_UNPROVEN : -1;
     }
 #endif
     return sl_net_http_stream(url, ua, timeout_ms, sink, ctx, stop);
@@ -4495,8 +4485,6 @@ bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *u
     bool own = !strncasecmp(url, "https://", 8);
 #ifdef NET_DEMO
     own = own && sl_net_req_fake;         /* the tests' fake server; else the fake download */
-#else
-    own = own && tls_load();
 #endif
     if (!own) return sl_net_dl_start(d, url, ua, path);
     return dlc_start(d, url, ua, path, false);
@@ -4951,6 +4939,12 @@ static void scr_reason(const char *out, char *r, size_t n)
     }
 }
 
+/* what to say when nothing came back */
+static const char *net_silent(int status, const char *words)
+{
+    return status == SL_NET_UNPROVEN ? "The server couldn't prove who it is, so nothing was sent." : words;
+}
+
 static void scr_validate(void)
 {
     static char out[2048];
@@ -4970,7 +4964,7 @@ static void scr_validate(void)
     scr.st.test = result;
     snprintf(scr.st.user, sizeof scr.st.user, "%s", user);
     snprintf(scr.st.error, sizeof scr.st.error, "%s", result == SL_SCROB_BAD ? "ListenBrainz did not accept the token" :
-             result == SL_SCROB_NO_ANSWER ? "ListenBrainz did not answer" : "");
+             result == SL_SCROB_NO_ANSWER ? net_silent(status, "ListenBrainz did not answer") : "");
     scr.st.test_seq++;
     pthread_mutex_unlock(&scr_lock);
 }
@@ -5046,7 +5040,7 @@ static void scr_submit(void)
         /* five in a row is over an hour of trying: say so once */
         bool tell = sw.failures >= 5 && !sw.fail_said;
         if (tell) sw.fail_said = true;
-        scr_error(status > 0 ? "ListenBrainz is having trouble" : "ListenBrainz did not answer", tell);
+        scr_error(status > 0 ? "ListenBrainz is having trouble" : net_silent(status, "ListenBrainz did not answer"), tell);
     }
     if (drop)
     {
@@ -5221,7 +5215,7 @@ static void lfm_get_token(void)
     }
     if (err == SL_LFM_E_KEY || err == SL_LFM_E_SUSPENDED) sw.lfm_key_refused = true;
     scr_say("Last.fm: no sign-in token (HTTP %d, error %d)", status, err);
-    lfm_set_auth(SL_LFM_AUTH_FAILED, sw.lfm_key_refused ? "Last.fm turned this player's key away" : "Last.fm did not answer", NULL);
+    lfm_set_auth(SL_LFM_AUTH_FAILED, sw.lfm_key_refused ? "Last.fm turned this player's key away" : net_silent(status, "Last.fm did not answer"), NULL);
 }
 /* has the phone let the player in yet */
 static void lfm_poll_session(void)
@@ -5246,7 +5240,7 @@ static void lfm_password(const char *user, const char *pass)
     if (status == 200 && !err) { lfm_signed_in(out, "with a password"); return; }
     scr_say("Last.fm: password sign-in refused (HTTP %d, error %d)", status, err);
     lfm_set_auth(SL_LFM_AUTH_FAILED, err == SL_LFM_E_AUTH || (!err && status >= 400 && status < 500) ?
-                 "Last.fm did not accept that name and password" : "Last.fm did not answer", NULL);
+                 "Last.fm did not accept that name and password" : net_silent(status, "Last.fm did not answer"), NULL);
 }
 /* a listen's tags as parameters; num keeps its numbers */
 static int lfm_track_params(struct sl_lfm_param *p, const struct sl_listen *l, int i, char num[3][16], bool when)
@@ -5332,7 +5326,7 @@ static void lfm_submit(void)
         scr_say("Last.fm batch failed (HTTP %d, error %d, %u ms), backoff %u s", status, err, ms, (unsigned)wait);
         bool tell = sw.lfm_failures >= 5 && !sw.lfm_fail_said;
         if (tell) sw.lfm_fail_said = true;
-        lfm_error(status > 0 ? "Last.fm is having trouble" : "Last.fm did not answer", tell);
+        lfm_error(status > 0 ? "Last.fm is having trouble" : net_silent(status, "Last.fm did not answer"), tell);
     }
     if (drop)
     {

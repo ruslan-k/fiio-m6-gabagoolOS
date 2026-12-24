@@ -307,7 +307,7 @@ const char b64_codes[] =
 size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
 {
     size_t i = 0;
-    int val = 0;
+    unsigned int val = 0;   /* never reset: as an int, the shift overflowed */
     size_t len = 0;
 
     while (i < in_len)
@@ -327,13 +327,13 @@ size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
             break;
         }
         int index = in[i] - B64_START_CHAR;
-#ifdef SIMULATOR
+        /* on the player too: a picture's last read runs on into the next
+         * comment's length bytes, which indexed outside the table */
         if (index < 0 || index >= (int)ARRAYLEN(b64_codes) || b64_codes[index] < 0)
         {
             DEBUGF("Invalid base64 char: '%c', char code: %i.\n", in[i], in[i]);
             break;
         }
-#endif
         val = (val << 6) | b64_codes[index];
 
         if ((++i & 3) == 0)
@@ -440,7 +440,10 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header
-                const int picframe_pos_b64 = base64_encoded_size(picframe_pos + 4);
+                /* a PNG is read from its first byte (png_load.c): the group
+                 * it starts in, not the one after */
+                const int picframe_pos_b64 = id3->albumart.type == AA_TYPE_PNG
+                    ? (picframe_pos + 4) / 3 * 4 : (int)base64_encoded_size(picframe_pos + 4);
 
                 id3->has_embedded_albumart = true;
                 id3->albumart.type |= AA_FLAG_VORBIS_BASE64;

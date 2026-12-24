@@ -2,6 +2,7 @@
  * rest of the player and the test does not use (PNG covers, pictures inside
  * Ogg and FLAC tags, debug output). Loosely typed: only the names matter. */
 int clip_png_fd() { return -1; }
+int clip_png_ogg_fd() { return -1; }
 int read_png_fd() { return -1; }
 int base64_decode() { return -1; }
 long id3_unsynchronize() { return 0; }

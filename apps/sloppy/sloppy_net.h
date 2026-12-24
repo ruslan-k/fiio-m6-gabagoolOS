@@ -156,8 +156,9 @@ extern int (*sl_net_http_fake)(const char *url, char *out, size_t cap, const cha
 /* A GET read as it comes: sink gets the body a slice at a time (false
  * from it ends the request, as do *stop and timeout_ms of silence). The
  * HTTP status, -1 with no answer. Blocking: a worker thread's. */
+#define SL_NET_UNPROVEN (-2)               /* the server could not prove who it is: nothing was sent */
 int sl_net_http_stream_checked(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
-                               void *ctx, volatile bool *stop);   /* for addresses that carry a secret */
+                               void *ctx, volatile bool *stop);   /* for addresses that carry a secret; or SL_NET_UNPROVEN */
 bool sl_net_tls_checked(void);            /* HTTPS here can tell who a server is */
 int sl_net_http_stream(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                        void *ctx, volatile bool *stop);
@@ -172,7 +173,7 @@ struct sl_net_dl { int pid, fd, status; size_t n; char report[1024], url[512], p
 bool sl_net_dl_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path);
 /* The same for an address that carries a password or token (Subsonic, Jellyfin,
  * Audiobookshelf): HTTPS goes through OpenSSL on a thread of its own, the server
- * proving who it is first; wget only for plain http or a player with no OpenSSL. */
+ * proving who it is first; wget only for plain http. */
 bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *ua, const char *path);
 /* ...and for a podcast's episode: http or https through OpenSSL whenever the
  * player has it, a long chain of trackers' redirects followed to any host */

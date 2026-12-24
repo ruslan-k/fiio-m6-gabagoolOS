@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <malloc/malloc.h>
 #include <stdint.h>
+#include <unistd.h>
 /* the glass reads the panel: here, the harness's copy of it */
 static const uint16_t *sl_test_pixels(void);
 #define SL_SCREEN_PIXELS() sl_test_pixels()
@@ -13,10 +14,11 @@ static const uint16_t *sl_test_pixels(void);
 #define SL_BATTERY_TRIAL
 /* its sleep: here a pretend one that says how long it slept */
 static long test_sleep_for = -1, test_sleep_asked;   /* -1: until the clock */
-static int test_sleeps;
+static int test_sleeps, test_sleep_hold_ms;
 static bool test_sleep_system(long secs, long *slept)
 {
     test_sleeps++; test_sleep_asked = secs;
+    if (test_sleep_hold_ms) usleep(test_sleep_hold_ms * 1000);   /* the kernel's way down and back up */
     *slept = test_sleep_for < 0 ? secs : test_sleep_for;
     return true;
 }
@@ -465,6 +467,9 @@ bool tagcache_set_folder_excluded(const char *path, bool exclude) {
 int sl_lib_begin(void) { test_lib_begins++; return test_lib_begin_state; }   /* the harness fills sl_lib itself */
 static bool test_lib_scanning = true;   /* false: the read is library.bin's (no banner) */
 bool sl_lib_scanning(void) { return test_lib_scanning; }
+static char test_read_why[96]; static int test_read_names;
+const char *sl_lib_read_why(void) { return test_read_why; }
+int sl_lib_read_names(void) { return test_read_names; }
 void sl_lib_free(void) { test_lib_frees++; }   /* the real one closes the tag database (library_test.c) */
 void sl_art_reset(void) {}
 static int test_prefer[64], test_n_prefer;
@@ -5904,7 +5909,9 @@ int main(void) {
     SFX_RESET();sfx_play(SFX_UI_OPEN);assert(sfx_last==SFX_UI_OPEN);
     SFX_RESET();sfx_play(SFX_TAP);sfx_play(SFX_UI_OPEN);assert(sfx_last==SFX_TAP);
     global_settings.sloppy_ui_sounds=0;SFX_RESET();sfx_play(SFX_UI_OPEN);assert(sfx_last==-1);
+    SFX_RESET();assert(!sfx_tap_ui() && sfx_last==-1);   /* the lock screen's, car mode's and the keyboard's taps follow it */
     sfx_play(SFX_TAP);assert(sfx_last==SFX_TAP);global_settings.sloppy_ui_sounds=1;
+    SFX_RESET();assert(sfx_tap_ui() && sfx_last==SFX_TAP);SFX_RESET();
     SFX_RESET();toast("Hello");assert(sfx_last==SFX_UI_NOTIFY);
     SFX_RESET();sl_games_page();frame(50);assert(sfx_last==SFX_UI_OPEN);
     SFX_RESET();page_pop();frame(400);assert(sfx_last==SFX_UI_BACK);
@@ -7843,6 +7850,13 @@ int main(void) {
         assert(quiz.kind!=QUIZ_SONG && !quiz.clip.active && quiz.round==round && quiz.qnum==qnum);
         assert(quiz.question_deadline && !quiz.no_clip);
         page_pop();frame(500);page_pop();frame(500);
+        /* a full queue: no clip goes in, and no Rockbox message holds the screen (GB-N3GUG) */
+        global_settings.max_files_in_playlist=6;
+        quiz_game_page(QUIZ_MODE_MUSIC);frame(200);
+        quiz.round=1;quiz_next();frame(100);
+        assert(!quiz.clip.active && queued==6 && lbf_log_has("quiz: no clip, the queue is full at 6 songs"));
+        global_settings.max_files_in_playlist=0;
+        page_pop();frame(500);page_pop();frame(500);
         queued=fq;started=fs;memcpy(queue_tracks,ft,sizeof ft);memcpy(queue_flags,ff,sizeof ff);
     }
     quiz_game_page(QUIZ_MODE_MUSIC);frame(200);
@@ -9358,6 +9372,21 @@ int main(void) {
             db_auto_poll();assert(db_update_state==DBU_CHECKING && test_updates==ups+1 && test_rebuilds==rb);   /* the check, once it is up */
             tagcache_updates_done++;db_update_poll();assert(db_update_state==DBU_IDLE);
             db_check_quiet=false;test_status=ss;current_tick=st0;
+        }
+        {   /* GB-YDLDK: after USB mode and an update that took 5 songs out, 1704 songs read as 0 every time,
+             * and at the next start too, until a rebuild by hand. A database that is up and gives no songs,
+             * though it held some, is scanned again by itself, once a start; not when memory ran out */
+            int rb=test_rebuilds,ls=lib_state,lr=lib_retries;tc_usable=true;db_update_state=DBU_IDLE;
+            int fd=open(DB_SCAN_NOTE,O_WRONLY|O_CREAT|O_TRUNC,0666);assert(fd>=0);write(fd,"1704\n",5);close(fd);
+            lib_state=SL_LIB_FAILED;lib_retries=2;test_read_names=1704;
+            strlcpy(test_read_why,"memory or library size limit at 900 songs",sizeof test_read_why);
+            lib_failed();assert(test_rebuilds==rb && db_update_state==DBU_IDLE);       /* out of memory: a scan would be too */
+            strlcpy(test_read_why,"1704 names, 1704 blank, 0 songs; the views failed",sizeof test_read_why);
+            lib_failed();assert(test_rebuilds==rb+1 && db_update_state==DBU_POSTED && !db_check_quiet);
+            db_update_state=DBU_IDLE;lib_state=SL_LIB_FAILED;
+            lib_failed();assert(test_rebuilds==rb+1);                                  /* once a start */
+            lib_state=ls;lib_retries=lr;test_read_why[0]='\0';test_read_names=0;sim_remove(DB_SCAN_NOTE);
+            printf("PASS: a database that gives no songs though it held 1704 is scanned again by itself, once, not when memory ran out\n");
         }
         /* Folders to scan: a folder turned off is on the exclude list, and leaving looks for changes */
         global_settings.db_exclude_folders[0]=0;global_settings.db_exclude_audiobooks=true;
@@ -13505,7 +13534,7 @@ int main(void) {
         {int nt=sl_lib.n_tracks,na=sl_lib.n_albums;sl_lib.n_tracks=12345;sl_lib.n_albums=1234;page_pop();frame(500);system_page();frame(500);for(lv_obj_t *o=find_label(pages[npages-1],"GabagoolOS");o;o=lv_obj_get_parent(o))lv_obj_scroll_to_y(o,0,LV_ANIM_OFF);frame(100);shot("settings-hero-big.ppm");sl_lib.n_tracks=nt;sl_lib.n_albums=na;page_pop();frame(500);system_page();frame(500);}
         lv_obj_scroll_to_y(lv_obj_get_child(pages[npages-1],1),4000,LV_ANIM_OFF);frame(300);shot("settings-root-end.ppm");
         assert(!strcmp(sl_update_footer(),"GABAGOOLOS \xc2\xb7 WOKE UP THIS MORNING UPDATE"));
-        assert(find_label(pages[npages-1],"HiBy R1 \xc2\xb7 " SL_UPDATE_NAME) && !strcmp(SL_UPDATE_NAME,"Woke up this morning") && !strcmp(SL_VERSION,"1.6.3"));
+        assert(find_label(pages[npages-1],"HiBy R1 \xc2\xb7 " SL_UPDATE_NAME) && !strcmp(SL_UPDATE_NAME,"Woke up this morning") && !strcmp(SL_VERSION,"1.6.5"));
         assert(find_label(pages[npages-1],sl_update_footer()));page_pop();frame(500);
 
         /* shortcuts: up to 8 of 12, the control centre follows */

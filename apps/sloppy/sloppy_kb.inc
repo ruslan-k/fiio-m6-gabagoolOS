@@ -535,7 +535,7 @@ static void kb_sug_pick(struct kb *kb, int slot)
         kb_put(kb, w);
         if (!kb->sug_glide && kb->kind != KB_SEARCH) kb_put(kb, " ");
     }
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
     kb->sug_glide = kb->sug_letter = false;
     kb_bar_clear(kb);
     kb_changed(kb);
@@ -745,7 +745,7 @@ static void kb_py_pick(struct kb *kb, int i)
     int used = kb->py_used[i];
     memmove(kb->py_buf, kb->py_buf + used, strlen(kb->py_buf + used) + 1);
     kb_put(kb, hz);
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
     kb_py_refresh(kb);
     kb_changed(kb);
 }
@@ -878,7 +878,7 @@ static void t9_pick(struct kb *kb, int i)
     if (!kb->t9_n) return;
     kb->t9_sel = (kb->t9_sel + i) % kb->t9_n;
     t9_show(kb);
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
 }
 static bool t9_type(struct kb *kb, uint32_t c)
 {
@@ -890,7 +890,7 @@ static bool t9_type(struct kb *kb, uint32_t c)
 static void t9_press(struct kb *kb, int d)
 {
     uint32_t now = lv_tick_get();
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
     if (d >= 2 && t9_predictive(kb) && strlen(kb->t9_seq) < ST_WORD_MAX)
     {
         if (!kb->t9_seq[0]) kb->t9_cap = kb->shift != 0;
@@ -928,7 +928,7 @@ static void t9_hold(struct kb *kb, int d)
 {
     t9_commit(kb);
     t9_type(kb, '0' + d);
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
     kb_changed(kb);
 }
 /* Delete, the keypad's way: in a word being spelt, its last key */
@@ -1320,12 +1320,12 @@ static void kb_type_cp(struct kb *kb, uint32_t c)
     {
         size_t n = strlen(kb->py_buf);
         if (n + 1 < sizeof kb->py_buf) { kb->py_buf[n] = (char)c; kb->py_buf[n + 1] = '\0'; }
-        sfx_play(SFX_TAP);
+        sfx_tap_ui();
         kb_py_refresh(kb);
         return;
     }
     kb_put(kb, s);
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
     if (kb->shift == 1) kb_set_shift(kb, 0);
     kb->sug_glide = kb->sug_letter = false;
     kb_changed(kb);
@@ -1365,7 +1365,7 @@ static void kb_space(struct kb *kb)
         return;
     }
     kb_put(kb, " ");
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
     kb->sug_glide = kb->sug_letter = false;
     kb_changed(kb);
 }
@@ -1395,7 +1395,7 @@ static void kb_press_key(struct kb *kb, int i)
         t9_commit(kb);
         global_settings.sloppy_kb_t9 = !global_settings.sloppy_kb_t9;
         t9_mode_label(kb);
-        sfx_play(SFX_TAP);
+        sfx_tap_ui();
         settings_save();
         break;
     case KA_SPACE: kb_space(kb); break;
@@ -1422,7 +1422,7 @@ static void kb_press_key(struct kb *kb, int i)
     case KA_GLOBE:
         kb_py_flush(kb);
         kb_switch(kb, kb->lay == kb_chosen(0) ? kb_chosen(1) : kb_chosen(0));
-        sfx_play(SFX_TAP);
+        sfx_tap_ui();
         break;
     case KA_ENTER:
         t9_commit(kb);
@@ -1538,7 +1538,7 @@ static void kb_keys_cb(lv_event_t *e)
             {
                 uint32_t c = kb->acc_cp[kb->acc_sel];
                 if (c) kb_type_cp(kb, c);
-                else { kb_put(kb, "\xd7\x92'"); sfx_play(SFX_TAP); kb_changed(kb); }
+                else { kb_put(kb, "\xd7\x92'"); sfx_tap_ui(); kb_changed(kb); }
             }
         }
         else if (kb->gliding) { if (!lost) kb_glide_done(kb); }

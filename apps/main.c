@@ -22,8 +22,9 @@
 #if defined(HIBY_R1) && !defined(SIMULATOR) && !defined(BOOTLOADER)
 #include <unistd.h>
 #include "flash-run.h"
-#include "sloppy/sloppy_cardmove.h"   /* before file.h and dir.h: the C library's own calls, absolute paths */
+#include "sloppy/sloppy_savebackup.h"   /* and sloppy_cardmove.h: before file.h and dir.h, the C library's own calls, absolute paths */
 struct sl_cardmove sl_cardmove_done;
+struct sl_savebackup sl_savebackup_done;
 #endif
 #ifdef HAVE_SLOPPY_UI
 #include "sloppy/sloppy.h"
@@ -195,6 +196,8 @@ int main(void)
 #endif
 #if defined(HIBY_R1) && !defined(SIMULATOR) && !defined(BOOTLOADER)
     /* the card's .rockbox/gabagool becomes .rockbox/gabagool, saves and all, before anything opens it */
+    /* a new build's first start: a copy of the saves as they were before it, before anything opens them */
+    sl_savebackup("/data/mnt/sd_0/.rockbox", rbversion, &sl_savebackup_done);
     sl_cardmove("/data/mnt/sd_0/.rockbox", &sl_cardmove_done);
     /* before anything is opened: carry on from the R1's flash when this
      * build's copy is there, and give /tmp's 13 MB of RAM back (flash-run.c).
