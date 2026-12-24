@@ -71,7 +71,7 @@ static void car_btn_cb(lv_event_t *e)
         statusbar_update();
         break;
     }
-    sfx_play(SFX_TAP);
+    sfx_tap_ui();
     car_refresh(false);
 }
 /* a round button of the big screen: the play button white, the rest on the card */

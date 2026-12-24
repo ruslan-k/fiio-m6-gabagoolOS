@@ -294,6 +294,14 @@ static bool quiz_clip_begin(void)
     }
     if (!was_playing && original_amount == 0 && playlist_create(NULL, NULL) < 0)
     { toast_warn("Could not start the song clip"); return false; }
+    /* the clip goes in the queue: a full one put up Rockbox's message, the screen held 2 s (GB-N3GUG) */
+    if (global_settings.max_files_in_playlist > 0 && original_amount >= global_settings.max_files_in_playlist)
+    {
+        static uint32_t told;
+        if (!told || sl_ms() - told > 60000) { toast_warn("The queue is full, so songs can't play here."); told = sl_ms(); }
+        sl_log("quiz: no clip, the queue is full at %d songs", original_amount);
+        return false;
+    }
     /* A clip taken out while stopped leaves Rockbox's playing index on the
      * gap, at the end of a one-song list: "after the playing song" was then
      * past the end. In the list, and the clip after it, by number. */

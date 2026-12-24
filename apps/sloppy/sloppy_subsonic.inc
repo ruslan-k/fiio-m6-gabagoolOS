@@ -16,6 +16,7 @@ static const char *sub_err_words(int err)
     switch (err)
     {
         case SL_SUB_E_NET: return "The server didn't answer. Check the address, and that it is on and reachable from this network.";
+        case SL_SUB_E_UNPROVEN: return "The server couldn't prove who it is, so nothing was sent.";
         case SL_SUB_E_AUTH: return "Wrong user name or password.";
         case SL_SUB_E_NOTSUB: return "Something answers there, but not a music server we know. Check the port and the path.";
         case SL_SUB_E_TOKEN: return "This server needs the password itself. Use its https:// address to sign in.";
@@ -1595,8 +1596,8 @@ static void sub_edit_page(uint32_t id)
     set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Test connection", NULL, sub_test_cb, NULL);
     if (id && id != sl_sub_active()) set_action(g, LV_SYMBOL_PLAY, SUB_TINT, "Use this server", NULL, sub_use_cb, NULL);
     if (id) set_danger(g, LV_SYMBOL_TRASH, "Remove this server", sub_remove_cb, NULL);
-    opt_note(body, id && !jf ? "The password stays on the player. Each request sends a one-time token made from it, never the password. Over https the server's certificate isn't checked." :
-                   "Jellyfin and Emby see the password once, to sign in, and the player keeps only the key they give back. Subsonic servers get a one-time token made from it on each request. Over https the server's certificate isn't checked.");
+    opt_note(body, id && !jf ? "The password stays on the player. Each request sends a one-time token made from it, never the password. Over https the player checks who the server is." :
+                   "Jellyfin and Emby see the password once, to sign in, and the player keeps only the key they give back. Subsonic servers get a one-time token made from it on each request. Over https the player checks who the server is.");
     wf_kb_build(p, sub_url_ta, KB_PASSWORD, sub_save_cb, id ? "Save" : "Sign in");
     sub_edit_focus(id ? sub_pass_ta : sub_url_ta);
     /* each hint whole in its field (a smaller size when the one in use is too wide: "אפשר להקליד כדי להתחבר שוב"

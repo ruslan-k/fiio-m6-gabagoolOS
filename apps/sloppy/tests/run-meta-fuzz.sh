@@ -26,21 +26,37 @@ B="$work/build"
 (cd "$B" && "$repo/tools/configure" --target=hibyr1 --type=d >configure.log 2>&1 && make -j8 >make.log 2>&1) || true
 # struct mp3entry's size follows MEMORYSIZE: the tool's own, so the year fields read back where the readers put them
 mem=$(sed -n 's/^export MEMORYSIZE=//p' "$B/Makefile")
-clang $san -O1 -w -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -std=gnu99 \
-    -DROCKBOX -DMEMORYSIZE=${mem:-8} -DHIBY_R1 -DTARGET_ID=124 '-DTARGET_NAME="hibyr1"' -DAPPLICATION -D__PCTOOL__ -DDBTOOL -DDEBUG \
-    -I"$B" -I"$B/lang" -I"$repo/firmware/target/hosted/sdl/database" -I"$repo/firmware/target/hosted/sdl" \
-    -I"$repo/firmware/target/hosted" -I"$repo/lib/fixedpoint" -I"$repo/apps/gui" -I"$repo/firmware/kernel/include" \
-    -I"$repo/firmware/export" -I"$repo/firmware/include" -I"$repo/apps" -I"$repo/apps/recorder" -I"$repo/lib/rbcodec" \
-    -I"$repo/lib/rbcodec/metadata" -I"$repo/lib/rbcodec/dsp" -I"$repo/tools/database" -I"$repo/lib/skin_parser" \
-    -I"$repo/apps/sloppy" -I"$repo/lib/lvgl" -I"$repo/uisimulator/sdl" \
-    -c "$test_dir/meta_fuzz.c" -o "$B/meta_fuzz.o"
+cc() {
+    clang -O1 -w -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -std=gnu99 \
+        -DROCKBOX -DMEMORYSIZE=${mem:-8} -DHIBY_R1 -DTARGET_ID=124 '-DTARGET_NAME="hibyr1"' -DAPPLICATION -D__PCTOOL__ -DDBTOOL -DDEBUG \
+        -I"$B" -I"$B/lang" -I"$repo/firmware/target/hosted/sdl/database" -I"$repo/firmware/target/hosted/sdl" \
+        -I"$repo/firmware/target/hosted" -I"$repo/lib/fixedpoint" -I"$repo/apps/gui" -I"$repo/firmware/kernel/include" \
+        -I"$repo/firmware/export" -I"$repo/firmware/include" -I"$repo/apps" -I"$repo/apps/recorder" -I"$repo/lib/rbcodec" \
+        -I"$repo/lib/rbcodec/metadata" -I"$repo/lib/rbcodec/dsp" -I"$repo/tools/database" -I"$repo/lib/skin_parser" \
+        -I"$repo/apps/sloppy" -I"$repo/lib/lvgl" -I"$repo/uisimulator/sdl" "$@"
+}
+cc $san -c "$test_dir/meta_fuzz.c" -o "$B/meta_fuzz.o"
 objs=$(cd "$B" && find apps firmware lib -name '*.o' ! -path 'lib/fixedpoint/*' ! -name database.o ! -name main.o | sed "s|^|$B/|")
 clang $san -o "$B/meta-fuzz" "$B/meta_fuzz.o" $objs "$B/lib/libfixedpoint.a"
+# A cover in an Ogg comment, through the tags and then the picture decoders (ogg_cover_test.c).
+# The JPEG decoder, the scaler and inflate shift into the sign bit on purpose: ASan only for them.
+mkdir -p "$B/cover"
+cc $san -c "$test_dir/ogg_cover_test.c" -o "$B/cover/test.o"
+cc $san -c "$repo/apps/recorder/png_load.c" -o "$B/cover/png_load.o"
+cc $san -c "$repo/firmware/common/adler32.c" -o "$B/cover/adler32.o"
+for f in apps/recorder/jpeg_load apps/recorder/resize firmware/common/inflate; do
+    cc -fsanitize=address -g -c "$repo/$f.c" -o "$B/cover/$(basename $f).o"
+done
+clang $san -o "$B/ogg-cover-test" "$B"/cover/*.o $objs "$B/lib/libfixedpoint.a"
 
 # the seeds: one file of each kind
 S="$work/seeds"
 python3 -I "$test_dir/gen_dsd.py" "$work/gen" >/dev/null
 python3 -I "$test_dir/gen_midi.py" "$work/gen" >/dev/null
+mkdir -p "$work/cover"
+python3 -I "$test_dir/gen_ogg_cover.py" "$work/cover" "$test_dir/../art/gabagool.jpg"
+cp "$work/cover/png64-d2.opus" "$S/png-cover.opus"
+cp "$work/cover/jpg-d2.opus" "$S/jpg-cover.opus"
 cp "$work/gen/tone64.dsf" "$work/gen/arp.mid" "$work/gen/tone440.rmi" "$test_dir/tone.flac" "$test_dir/tone-flac.ogg" \
    "$test_dir/tone-opus.ogg" "$test_dir/wvdsd/tone64-fast.wv" "$test_dir/wvdsd/mono64-fast.wv" "$S/"
 python3 -I - "$test_dir" "$S" <<'PY'
@@ -114,6 +130,17 @@ for s in pic.flac pic-long.flac; do
     if "$B/meta-fuzz" 0 "$S/$s" 2>"$work/err" | grep -q "picture at [0-9]*, 413 bytes$"; then echo "ok  $s: its picture found"
     else echo "FAIL $s: picture not found where it is"; "$B/meta-fuzz" 0 "$S/$s"; cat "$work/err"; status=1; fi
 done
+# Opus covers: found by the tags, decoded where they lie, a PNG as its plain file; damaged copies read
+if (cd "$work/cover" && "$B/ogg-cover-test" "${1:-4000}" png64-*.opus jpg-*.opus) >"$work/out" 2>"$work/err"
+then echo "ok  $(grep -c '^ok' "$work/out") Opus files with a PNG or JPEG cover: decoded, ${1:-4000} damaged copies of each read"
+else echo "FAIL: Opus covers"; grep FAIL "$work/out" || true; grep -a -m8 -E 'ERROR: AddressSanitizer|runtime error|HANG|SUMMARY|ogg-cover-test ' "$work/err" || true; status=1; fi
+for f in "$test_dir"/meta/*.opus; do cp "$f" "$work/cover/once-$(basename "$f")"; done
+if (cd "$work/cover" && "$B/ogg-cover-test" -1 once-*.opus) >"$work/out" 2>"$work/err"
+then echo "ok  $(grep -c '^ok' "$work/out") Opus files whose cover once crashed or hung the player: read"
+else echo "FAIL: an Opus file in meta/"; grep -a -m6 -E 'ERROR: AddressSanitizer|runtime error|HANG|SUMMARY|ogg-cover-test ' "$work/err" || true; status=1; fi
+if (cd "$work/cover" && "$B/ogg-cover-test" 0 png700-*.opus) >"$work/out" 2>"$work/err"
+then echo "ok  $(grep -c '^ok' "$work/out") Opus files with a 700 px PNG cover over several pages: decoded"
+else echo "FAIL: large Opus PNG covers"; grep FAIL "$work/out" || true; tail -3 "$work/err"; status=1; fi
 for s in "$S"/*; do
     if "$B/meta-fuzz" "${1:-4000}" "$s" >/dev/null 2>"$work/err"; then echo "ok  $(basename "$s"): ${1:-4000} damaged copies read"
     else echo "FAIL $(basename "$s"):"; grep -m3 -E 'ERROR: AddressSanitizer|runtime error|HANG|SUMMARY|PICTURE OUT' "$work/err"; status=1; fi

@@ -42,7 +42,7 @@ extern char sl_sub_folder[64];
 /* what went wrong, in a word the pages turn into a sentence */
 enum { SL_SUB_OK, SL_SUB_E_NET, SL_SUB_E_AUTH, SL_SUB_E_NOTSUB, SL_SUB_E_TOKEN, SL_SUB_E_SERVER,
        SL_SUB_E_NOTFOUND, SL_SUB_E_NOMEM, SL_SUB_E_OFFLINE, SL_SUB_E_HOLD, SL_SUB_E_NOSERVER, SL_SUB_E_FULL,
-       SL_SUB_E_ADDRESS };
+       SL_SUB_E_ADDRESS, SL_SUB_E_UNPROVEN };
 
 enum { SL_SUB_SUBSONIC, SL_SUB_JELLYFIN, SL_SUB_EMBY };
 struct sl_sub_server {

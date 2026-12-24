@@ -281,7 +281,7 @@ cat > "$STAGE/PROVENANCE.json" <<EOF
   "build_timestamp_utc": "$BUILD_TS",
   "source_commit": "$COMMIT",
   "git_dirty": $([ "$DIRTY_COUNT" = "0" ] && echo "false" || echo "true"),
-  "upstream_base": "SmallGaps/gabagoolOS v1.6.3 (GabagoolOS-1.6.3-source.tar.gz)",
+  "upstream_base": "SmallGaps/gabagoolOS v1.6.5 (GabagoolOS-1.6.5-source.tar.gz)",
   "device": {
     "model": "FiiO M6",
     "board": "smdk7270",
@@ -328,7 +328,7 @@ stable_gate: $GATE
 build_timestamp_utc: $BUILD_TS
 source_commit: $COMMIT
 git_dirty: $([ "$DIRTY_COUNT" = "0" ] && echo "false" || echo "true")
-upstream_base: SmallGaps/gabagoolOS v1.6.3 (GabagoolOS-1.6.3-source.tar.gz)
+upstream_base: SmallGaps/gabagoolOS v1.6.5 (GabagoolOS-1.6.5-source.tar.gz)
 device: FiiO M6 (smdk7270, rooted stock Android 7.0 + Magisk)
 toolchain: $CC_VER ($CC_MACHINE)
 build_config: MODELNAME=$BUILD_MODEL TARGET=$BUILD_TARGET MEMORYSIZE=$BUILD_MEM

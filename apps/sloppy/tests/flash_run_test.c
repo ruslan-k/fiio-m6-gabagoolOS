@@ -3,6 +3,7 @@
  * a whole and true copy runs, and a flash start that fails isn't tried again for that build. */
 #include <assert.h>
 #include <setjmp.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,12 +22,30 @@ static int fake_execv(const char *path, char *const argv[])
     longjmp(ran, 1);                     /* the real one does not come back */
 }
 static unsigned long long fake_free = ~0ull;
+static bool fake_packs;                  /* the flash compresses: what is on it costs half its size */
+static char fake_dir[256];
+static long fake_on_flash(const char *name)
+{
+    char p[300]; struct stat st;
+    snprintf(p, sizeof p, "%s/%s", fake_dir, name);
+    return stat(p, &st) ? 0 : (long)st.st_size;
+}
 static int fake_statvfs(const char *path, struct statvfs *v)
 {
     int r = statvfs(path, v);
-    if (!r && fake_free != ~0ull) { v->f_frsize = 1024; v->f_bavail = (fsblkcnt_t)(fake_free / 1024); }
+    if (!r && fake_free != ~0ull)
+    {
+        unsigned long long f = fake_free;
+        if (fake_packs)
+        {
+            unsigned long long used = (unsigned long long)(fake_on_flash("rockbox.r1") + fake_on_flash("rockbox.r1.new")) / 2;
+            f = f > used ? f - used : 0;
+        }
+        v->f_frsize = 1024; v->f_bavail = (fsblkcnt_t)(f / 1024);
+    }
     return r;
 }
+#define FR_KEEP_KB 256                   /* a test-sized room for the stock player */
 #define execv fake_execv
 #define statvfs(p, v) fake_statvfs(p, v)
 #include "flash-run.c"
@@ -78,12 +97,9 @@ int main(void)
     /* no player in /tmp at all: nothing happens */
     assert(!start() && flash_run_state() == FLASH_RUN_OFF && flash_run_copy(src, dir) == 1);
 
-    /* a new build's first start: from /tmp as ever, and the copy is made for the next one */
+    /* a new build's first start makes the copy at once and runs it, marked as being tried */
     put(src, "build-one", big);
-    assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY && access(dst, F_OK));
-    assert(flash_run_copy(src, dir) == 0 && same(src, dst) && access(mark, F_OK));
-    /* its second start runs the copy, marked as being tried */
-    assert(start() && !strcmp(ran_path, dst) && !access(mark, F_OK) && !access(src, F_OK));
+    assert(start() && !strcmp(ran_path, dst) && same(src, dst) && !access(mark, F_OK) && !access(src, F_OK));
     /* the copy comes up: the mark goes, and so does the one in RAM */
     flash_start(true);
     assert(access(mark, F_OK) && access(src, F_OK) && flash_run_copy(src, dir) == 1);
@@ -99,16 +115,18 @@ int main(void)
 
     /* another build is a fresh try */
     put(src, "build-two", big + 777);
-    assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY && flash_run_copy(src, dir) == 0 && same(src, dst));
-    assert(start());
+    assert(start() && same(src, dst));
     flash_start(true);
     /* a copy that is not this build's (an update put a new player in /tmp) is not run: it is replaced */
     put(src, "build-three", big);
-    assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY && !same(src, dst));
-    assert(flash_run_copy(src, dir) == 0 && same(src, dst));
-    /* a copy cut short on the flash (its size is wrong) is not run either */
+    assert(!same(src, dst) && start() && same(src, dst));
+    flash_start(true);
+    /* a copy cut short on the flash (its size is wrong) is not run either: it is made again */
+    put(src, "build-three", big);
     assert(truncate(dst, 1000) == 0);
-    assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY && flash_run_copy(src, dir) == 0 && same(src, dst));
+    assert(start() && same(src, dst));
+    flash_start(true);
+    put(src, "build-three", big);
 
     /* the flash copy will not run at all: carry on in /tmp, and never again for this build */
     exec_fails = 1;
@@ -116,10 +134,11 @@ int main(void)
     exec_fails = 0;
     assert(!start() && flash_run_state() == FLASH_RUN_BAD);
 
-    /* too little room on the flash: nothing is written, the stock player's space is left alone */
+    /* too little room on the flash: nothing is written, the stock player's space is left alone,
+     * and the start carries on from /tmp */
     put(src, "build-four", big);
-    assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY);
-    fake_free = big + 4096;
+    fake_free = FR_KEEP_KB * 1024ull - 4096;   /* less than the stock player's room */
+    assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY && access(dst, F_OK));
     assert(flash_run_copy(src, dir) == 4 && access(dst, F_OK) && size_of(dst) < 0);
     fake_free = ~0ull;
     assert(flash_run_copy(src, dir) == 0 && same(src, dst));
@@ -148,16 +167,39 @@ int main(void)
     assert(flash_run_prepare(prog, dir) == 7 && access(dst, F_OK));
     /* no room: nothing is written, and the new build starts from /tmp as before */
     put(prog, "build-seven", big);
-    fake_free = big + 4096;
+    fake_free = FR_KEEP_KB * 1024ull - 4096;   /* less than the stock player's room */
     assert(flash_run_prepare(prog, dir) == 4 && access(dst, F_OK));
-    fake_free = ~0ull;
     put(src, "build-seven", big);
     assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY);
+    fake_free = ~0ull;
+    /* GB-37G5X: the flash compresses, so a player needing more than the room left before (its size
+     * plus the stock player's room) still fits: made, and the room left after is checked */
+    fake_packs = true; snprintf(fake_dir, sizeof fake_dir, "%s", dir);
+    put(src, "build-eight", big);
+    fake_free = big / 2 + FR_KEEP_KB * 1024ull + 64 * 1024;   /* less than big + the room: refused before */
+    assert(start() && same(src, dst));
+    flash_start(true);
+    /* a copy that would leave the stock player too little: written, measured, taken away, and noted
+     * so the next start doesn't write it again; the start carries on from /tmp */
+    put(src, "build-nine", big + 999);
+    fake_free = FR_KEEP_KB * 1024ull + 64 * 1024;   /* without our copies; build eight's goes first */
+    assert(!start() && flash_run_state() == FLASH_RUN_NO_COPY && access(dst, F_OK));
+    char room[300]; snprintf(room, sizeof room, "%s/room", dir);
+    assert(!access(room, F_OK));
+    struct stat r1; assert(!stat(room, &r1));
+    sleep(1);
+    assert(flash_run_copy(src, dir) == 4 && access(dst, F_OK));
+    struct stat r2; assert(!stat(room, &r2) && r1.st_mtime == r2.st_mtime);   /* not tried again: the note stands */
+    /* the owner makes room: tried again, and made */
+    fake_free += big + 2048 * 1024ull;
+    assert(flash_run_copy(src, dir) == 0 && same(src, dst) && access(room, F_OK));
+    fake_packs = false; fake_free = ~0ull;
+
     /* no player on the card at all: nothing happens */
     unlink(prog);
     assert(flash_run_prepare(prog, dir) == 2);
 
     char cmd[300]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); if (system(cmd)) {}
-    printf("PASS: the player runs from the flash only as a whole, true copy of the build in /tmp; a start that fails is not tried again; an update's new player is copied before its restart, so its first start runs from the flash.\n");
+    printf("PASS: the player runs from the flash only as a whole, true copy of the build in /tmp; a start that fails is not tried again; a new build's first start makes the copy and runs it; an update's new player is copied before its restart.\n");
     return 0;
 }

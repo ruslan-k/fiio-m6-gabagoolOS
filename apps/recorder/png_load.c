@@ -54,6 +54,8 @@
 #include "resize.h"
 #include "inflate.h"
 #include "kernel.h"
+#include "metadata.h"
+#include "metadata_common.h"
 #include "png_load.h"
 
 #define PNG_MAX_DIM 4096
@@ -73,6 +75,9 @@ struct png_ctx
     off_t    limit;         /* one past the last byte we may read         */
     uint32_t chunk_left;    /* bytes left in the IDAT being read          */
     bool     ended;         /* IEND seen, or no more IDATs                */
+    struct ogg_file *ogg;   /* the picture is base64 text in an Ogg comment */
+    unsigned char b64[192]; /* its bytes, decoded and not yet handed out  */
+    int      b64_n, b64_at;
 
     /* ---- the image --------------------------------------------------- */
     int  width, height;
@@ -98,11 +103,86 @@ struct png_ctx
 
 /* ------------------------------------------------------------------ file */
 
+static int b64_value(unsigned char c)
+{
+    return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 :
+           c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+}
+
+/* The next bytes of the picture. From an Ogg comment they come 256 letters
+ * at a time, across page headers; '=' or the comment's end stops it. */
+static ssize_t src_read(struct png_ctx *p, void *buf, size_t n)
+{
+    unsigned char *out = buf;
+    size_t got = 0;
+
+    if (!p->ogg)
+        return read(p->fd, buf, n);
+
+    while (got < n)
+    {
+        size_t take;
+
+        if (p->b64_at == p->b64_n)
+        {
+            unsigned char in[256];
+            ssize_t r = ogg_file_read(p->ogg, in, sizeof(in));
+            ssize_t i;
+
+            p->b64_n = p->b64_at = 0;
+            for (i = 0; i + 4 <= r; i += 4)
+            {
+                int a = b64_value(in[i]), b = b64_value(in[i + 1]),
+                    c = b64_value(in[i + 2]), d = b64_value(in[i + 3]);
+
+                if (a < 0 || b < 0)
+                    break;
+                p->b64[p->b64_n++] = (unsigned char)(a << 2 | b >> 4);
+                if (c < 0)
+                    break;
+                p->b64[p->b64_n++] = (unsigned char)(b << 4 | c >> 2);
+                if (d < 0)
+                    break;
+                p->b64[p->b64_n++] = (unsigned char)(c << 6 | d);
+            }
+            if (p->b64_n == 0)
+                break;
+        }
+
+        take = n - got;
+        if (take > (size_t)(p->b64_n - p->b64_at))
+            take = p->b64_n - p->b64_at;
+        memcpy(out + got, p->b64 + p->b64_at, take);
+        p->b64_at += take;
+        got += take;
+    }
+
+    return got;
+}
+
+static bool src_skip(struct png_ctx *p, uint32_t n)
+{
+    unsigned char drop[64];
+
+    if (!p->ogg)
+        return lseek(p->fd, n, SEEK_CUR) >= 0;
+
+    while (n > 0)
+    {
+        size_t want = n > sizeof(drop) ? sizeof(drop) : n;
+
+        if (src_read(p, drop, want) != (ssize_t)want)
+            return false;
+        n -= want;
+    }
+    return true;
+}
+
 static bool rd_exact(struct png_ctx *p, void *buf, size_t n)
 {
-    if (p->limit > 0 && lseek(p->fd, 0, SEEK_CUR) + (off_t)n > p->limit)
+    if (!p->ogg && p->limit > 0 && lseek(p->fd, 0, SEEK_CUR) + (off_t)n > p->limit)
         return false;
-    return read(p->fd, buf, n) == (ssize_t)n;
+    return src_read(p, buf, n) == (ssize_t)n;
 }
 
 static bool rd_u32(struct png_ctx *p, uint32_t *out)
@@ -135,9 +215,7 @@ static bool skip_chunk(struct png_ctx *p, uint32_t len)
 {
     /* +4 for the CRC, which we do not check: a corrupt cover shows as a
      * corrupt cover, and the alternative is buffering the whole chunk. */
-    if (lseek(p->fd, len + 4, SEEK_CUR) < 0)
-        return false;
-    return true;
+    return src_skip(p, len) && src_skip(p, 4);
 }
 
 /* The reader inflate pulls from: the concatenation of every IDAT. */
@@ -159,7 +237,7 @@ static uint32_t png_reader(void *block, uint32_t block_size, void *ctx)
                 break;
 
             /* step over the finished chunk's CRC */
-            if (lseek(p->fd, 4, SEEK_CUR) < 0)
+            if (!src_skip(p, 4))
                 break;
 
             for (;;)
@@ -195,7 +273,7 @@ static uint32_t png_reader(void *block, uint32_t block_size, void *ctx)
         if ((uint32_t)n > p->chunk_left)
             n = p->chunk_left;
 
-        n = read(p->fd, (unsigned char *)block + got, n);
+        n = src_read(p, (unsigned char *)block + got, n);
         if (n <= 0)
         {
             p->ended = true;
@@ -475,8 +553,8 @@ static uint32_t png_writer(const void *block, uint32_t block_size, void *ctx)
 
 /* ------------------------------------------------------------------ entry */
 
-static int png_decode(int fd, off_t limit, struct bitmap *bm, int maxsize,
-                      int format)
+static int png_decode(int fd, off_t limit, struct ogg_file *ogg,
+                      struct bitmap *bm, int maxsize, int format)
 {
     struct png_ctx p;
     unsigned char sig[8];
@@ -491,9 +569,28 @@ static int png_decode(int fd, off_t limit, struct bitmap *bm, int maxsize,
     memset(&p, 0, sizeof(p));
     p.fd = fd;
     p.limit = limit;
+    p.ogg = ogg;
 
-    if (!rd_exact(&p, sig, 8) ||
-        memcmp(sig, "\x89PNG\r\n\x1a\n", 8))
+    if (ogg)
+    {
+        /* the tags give the place as a base64 group: the picture starts
+         * in its first three bytes */
+        int lead = 0;
+
+        do
+        {
+            if (!rd_exact(&p, sig, 1))
+                return -1;
+        }
+        while (sig[0] != 0x89 && ++lead < 3);
+
+        if (!rd_exact(&p, sig + 1, 7))
+            return -1;
+    }
+    else if (!rd_exact(&p, sig, 8))
+        return -1;
+
+    if (memcmp(sig, "\x89PNG\r\n\x1a\n", 8))
         return -1;
 
     /* ---- the header chunks, up to the first IDAT --------------------- */
@@ -509,8 +606,8 @@ static int png_decode(int fd, off_t limit, struct bitmap *bm, int maxsize,
             if (len < 13 || !rd_exact(&p, h, 13))
                 return -1;
 
-            p.width  = (h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
-            p.height = (h[4] << 24) | (h[5] << 16) | (h[6] << 8) | h[7];
+            p.width  = (int)(((uint32_t)h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]);
+            p.height = (int)(((uint32_t)h[4] << 24) | (h[5] << 16) | (h[6] << 8) | h[7]);
             p.depth  = h[8];
             p.colour = h[9];
             /* h[10] compression, h[11] filter, h[12] interlace */
@@ -522,9 +619,9 @@ static int png_decode(int fd, off_t limit, struct bitmap *bm, int maxsize,
                 p.width > PNG_MAX_DIM || p.height > PNG_MAX_DIM)
                 return -1;
 
-            if (len > 13 && lseek(fd, len - 13, SEEK_CUR) < 0)
+            if (len > 13 && !src_skip(&p, len - 13))
                 return -1;
-            if (lseek(fd, 4, SEEK_CUR) < 0)     /* CRC */
+            if (!src_skip(&p, 4))               /* CRC */
                 return -1;
             got_ihdr = true;
             continue;
@@ -540,9 +637,9 @@ static int png_decode(int fd, off_t limit, struct bitmap *bm, int maxsize,
             if (!rd_exact(&p, p.palette, n))
                 return -1;
             p.palette_n = n / 3;
-            if (len > n && lseek(fd, len - n, SEEK_CUR) < 0)
+            if (len > n && !src_skip(&p, len - n))
                 return -1;
-            if (lseek(fd, 4, SEEK_CUR) < 0)
+            if (!src_skip(&p, 4))
                 return -1;
             continue;
         }
@@ -685,7 +782,7 @@ static int png_decode(int fd, off_t limit, struct bitmap *bm, int maxsize,
 
 int read_png_fd(int fd, struct bitmap *bm, int maxsize, int format)
 {
-    return png_decode(fd, 0, bm, maxsize, format);
+    return png_decode(fd, 0, NULL, bm, maxsize, format);
 }
 
 int clip_png_fd(int fd, int pos, int size, struct bitmap *bm, int maxsize,
@@ -694,8 +791,40 @@ int clip_png_fd(int fd, int pos, int size, struct bitmap *bm, int maxsize,
     if (lseek(fd, pos, SEEK_SET) < 0)
         return -1;
 
-    return png_decode(fd, size > 0 ? (off_t)pos + size : 0, bm, maxsize,
+    return png_decode(fd, size > 0 ? (off_t)pos + size : 0, NULL, bm, maxsize,
                       format);
+}
+
+/* A PNG kept as base64 in an Ogg comment (METADATA_BLOCK_PICTURE: an .opus
+ * or .ogg with a PNG cover), read where it lies. Only stb_image could take
+ * these, whole in memory at 9 bytes a pixel, so a large one was never shown
+ * (2048 px wants 41 MB; an R1 has 25 free). */
+int clip_png_ogg_fd(int fd, int pos, struct bitmap *bm, int maxsize,
+                    int format)
+{
+    struct ogg_file ogg;
+    unsigned char head[92];
+    int type = get_ogg_format_and_move_to_comments(fd, head);
+
+    if (type == AFMT_UNKNOWN || !ogg_file_init(&ogg, fd, type, 0))
+        return -1;
+
+    /* on through the comment packet, page by page, to the picture */
+    for (;;)
+    {
+        long ahead = (long)pos - (long)lseek(fd, 0, SEEK_CUR);
+        bool found = ahead <= ogg.packet_remaining;
+
+        if (ahead < 0 ||
+            ogg_file_read(&ogg, NULL, found ? ahead : ogg.packet_remaining) < 0)
+            return -1;
+        if (found)
+            break;
+        if (ogg.packet_ended && ogg.packet_remaining <= 0)
+            return -1;          /* the packet ended before the place */
+    }
+
+    return png_decode(fd, 0, &ogg, bm, maxsize, format);
 }
 
 #endif /* HAVE_PNG */

@@ -10,9 +10,9 @@
  * the pages in use and reads the others back when they are wanted.
  *
  * Nothing here may ever keep the player from starting:
- *  - the copy is made later, on a thread of its own, while the player
- *    runs from /tmp as before, and is read back and compared before it is
- *    trusted; the next start is the first to use it
+ *  - a new build's first start makes the copy before anything opens (4 to
+ *    6 s, once), reads it back and compares it before it is trusted; if it
+ *    can't be made, the player runs from /tmp and a thread tries again later
  *  - a start from the flash leaves a mark that the player takes away once
  *    its screen is up. A mark still there at the next start means that
  *    start never got that far: the copy goes, that build is not tried
@@ -36,7 +36,15 @@
 #define ST_NOEXEC 0                  /* not everywhere the test is built */
 #endif
 #define FR_ENV      "GABAGOOL_FROM_FLASH"
-#define FR_KEEP_KB  8192                 /* left free on the flash for the stock player's own files */
+/* Left free on the flash for the stock player's own files, measured after the copy is written: the
+ * flash (ubifs) compresses, so the 14 MB player takes about half that, and a check against its whole
+ * size plus 8 MB refused every start on players with 15 MB free (GB-37G5X and seven more reports from
+ * one owner, GB-4XJVT: "no flash copy made (4)" each start, every session in /tmp, 2 to 8 MB free, then
+ * freezes and resets) */
+#ifndef FR_KEEP_KB
+#define FR_KEEP_KB  6144
+#endif
+#define FR_ROOM_NOTE "room"               /* a copy that didn't leave room: free KiB then, and the size */
 
 static int fr_state = FLASH_RUN_OFF;
 int flash_run_state(void) { return fr_state; }
@@ -110,6 +118,8 @@ static void fr_forget(const char *dir)
     fr_path(p, sizeof p, dir, "sum"); unlink(p);
 }
 
+static int fr_make(const char *src, const char *dir, bool gentle);
+
 /* At the very start, before anything is opened. Returns only when the
  * player is to carry on where it is. */
 void flash_run_boot(const char *src, const char *dir)
@@ -136,8 +146,8 @@ void flash_run_boot(const char *src, const char *dir)
     struct stat st;
     if (!fr_note_is(dir, "sum", size, sum) || stat(dst, &st) || (unsigned long)st.st_size != size)
     {
-        fr_state = FLASH_RUN_NO_COPY;
-        return;
+        /* made now, not later: run from /tmp, a whole first session had 13 MB less and froze on it */
+        if (fr_make(src, dir, false)) { fr_state = FLASH_RUN_NO_COPY; return; }
     }
     int fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) { fr_state = FLASH_RUN_NO_COPY; return; }
@@ -179,7 +189,24 @@ static int fr_make(const char *src, const char *dir, bool gentle)
     fr_forget(dir);                      /* another build's: its room is ours */
     struct statvfs v;
     if (statvfs(dir, &v) || (v.f_flag & (ST_RDONLY | ST_NOEXEC))) return 3;
-    if ((unsigned long long)v.f_bavail * v.f_frsize < (unsigned long long)size + FR_KEEP_KB * 1024ull) return 4;
+    unsigned long long free_kb = (unsigned long long)v.f_bavail * v.f_frsize / 1024;
+    if (free_kb < FR_KEEP_KB) return 4;
+    /* tried with no more room than then, and no smaller a player: not written again (14 MB a start) */
+    {
+        char p[256], b[64] = "";
+        fr_path(p, sizeof p, dir, FR_ROOM_NOTE);
+        int fd = open(p, O_RDONLY);
+        if (fd >= 0)
+        {
+            ssize_t n = read(fd, b, sizeof b - 1);
+            close(fd);
+            unsigned long long was_kb = 0;
+            unsigned long was_size = 0;
+            if (n > 0 && sscanf(b, "%llu %lu", &was_kb, &was_size) == 2 &&
+                free_kb < was_kb + 1024 && size >= was_size)
+                return 4;
+        }
+    }
     int in = open(src, O_RDONLY), out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0755);
     bool ok = in >= 0 && out >= 0;
     static unsigned char buf[32768];
@@ -194,7 +221,30 @@ static int fr_make(const char *src, const char *dir, bool gentle)
     if (out >= 0) { if (fsync(out)) ok = false; if (close(out)) ok = false; }
     /* read back from the flash and compared: only a whole, true copy is kept */
     if (ok) ok = fr_sum(tmp, &back, &sum_back) && back == size && sum_back == sum;
-    if (!ok || rename(tmp, dst)) { unlink(tmp); return 5; }
+    if (!ok) { unlink(tmp); return 5; }
+    /* what it really took: the room left must still be the stock player's */
+    if (!statvfs(dir, &v) && (unsigned long long)v.f_bavail * v.f_frsize / 1024 < FR_KEEP_KB)
+    {
+        unlink(tmp);
+        char p[256], t[260], b[64];
+        fr_path(p, sizeof p, dir, FR_ROOM_NOTE);
+        snprintf(t, sizeof t, "%s.new", p);
+        int len = snprintf(b, sizeof b, "%llu %lu\n", free_kb, size);
+        int fd = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0)
+        {
+            bool w = write(fd, b, (size_t)len) == len;
+            close(fd);
+            if (!w || rename(t, p)) unlink(t);
+        }
+        return 4;
+    }
+    if (rename(tmp, dst)) { unlink(tmp); return 5; }
+    {
+        char p[256];
+        fr_path(p, sizeof p, dir, FR_ROOM_NOTE);
+        unlink(p);
+    }
     if (!fr_note_write(dir, "sum", size, sum)) { fr_forget(dir); return 6; }
     return 0;
 }

@@ -839,6 +839,7 @@ static lv_draw_buf_t *sl_rgb565a8_from(const lv_draw_buf_t *argb)
 }
 
 static void periodic_ui(void);
+static void per_mark(const char *name);
 static void home_music_poll(void);
 static void sl_card_error_note(void);
 static void sl_power_redraw(lv_timer_t *t)
@@ -2910,7 +2911,9 @@ static lv_obj_t *header_button(lv_obj_t *page, const char *sym, lv_event_cb_t cb
 
 /* toast */
 #include "sloppy_notify.inc"
-/* a read that failed: tried twice more, 10 s apart, then said */
+static bool db_rebuild_unreadable(void);   /* sloppy_dbupdate.inc */
+/* a read that failed: tried twice more, 10 s apart, then the database scanned
+ * again if it held songs and gave none, or said */
 static void lib_failed(void)
 {
     if (lib_retries < 2)
@@ -2919,7 +2922,8 @@ static void lib_failed(void)
         lib_retry_ms = (sl_ms() + 10000) | 1;
         sl_log("library: read again in 10 s (%d of 2)", lib_retries);
     }
-    else notify_ex(NS_LIBRARY, NOTE_WARN, 0, NA_NONE, "library", "Library could not load. Check card space and restart.");
+    else if (!db_rebuild_unreadable())
+        notify_ex(NS_LIBRARY, NOTE_WARN, 0, NA_NONE, "library", "Library could not load. Check card space and restart.");
 }
 static void sl_keys_note(const char *msg) { notify_ex(NS_SYSTEM, NOTE_INFO, 0, NA_NONE, "keylock", msg); }
 
@@ -4210,6 +4214,7 @@ static void np_update(bool force)
     np_last_tags = tags;
     if (changed)
     {
+        uint32_t c0 = sl_ms(), c1 = 0, c2 = 0, c3 = 0;
         strlcpy(np_last_path, id3->path, sizeof np_last_path);
         int was = np_love_track;
         np_love_track = cue >= 0 ? cue : sl_lib_find_path(id3->path);
@@ -4227,20 +4232,26 @@ static void np_update(bool force)
             lv_obj_set_style_text_font(np_zn, sl_zune_font(a, &ss_regular_60), 0);
             label_if_changed(np_zn, a);
         }
+        c1 = c2 = c3 = sl_ms();
         if (song)
         {
             uint32_t a0 = sl_ms();
             if (path_changed || np_img_provisional || np_art_stale() ||
                 lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN)) np_set_art(id3);
-            uint32_t a1 = sl_ms();
+            uint32_t a1 = c2 = sl_ms();
             lyr_track(id3->path);
             np_art_ms = a1 - a0; np_lyr_ms = sl_ms() - a1;
+            c3 = sl_ms();
             np_book_buttons(audiobooks_is_book(id3->path) || sl_pod_is_episode(id3->path));
             vnl_track_changed();
             tape_track_changed();
             if (global_settings.repeat_mode == REPEAT_AB) np_ab_place();   /* a cue sheet's bar: the markers on it */
             if (path_changed) { nps_pending(); nps_track_changed(); }   /* the song a slide showed, checked */
         }
+        /* a song change held the screen 125 to 400 ms on R1s (GB-8JG2T, GB-KHVEH): which part */
+        if (sl_ms() - c0 >= 100)
+            sl_log("np: the new song took %u ms on screen (words %u, cover %u, lyrics %u, the rest %u)", (unsigned)(sl_ms() - c0),
+                   (unsigned)(c1 - c0), (unsigned)(c2 - c1), (unsigned)(c3 - c2), (unsigned)(sl_ms() - c3));
     }
     else if (np_img_provisional || np_art_stale() || lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN))
     {
@@ -9349,6 +9360,8 @@ static void next_key(long btn)
 }
 static void bye_cancel(void);
 static volatile uint32_t sl_beat_ms;   /* the watchdog's heartbeat; 0 holds it */
+static bool sl_pass_slept;              /* this loop pass put the player to sleep and woke it: no stall */
+static uint32_t sl_sleep_down_ms;       /* what going down and back up took, the sleep itself not counted */
 /* Where the interface was when USB mode came, for the USB trace: the top
  * page by its title (its first label that is not the back arrow). */
 static const char *sl_label_in(lv_obj_t *o, int depth)
@@ -10821,6 +10834,20 @@ static void *flash_copy_thread(void *arg)
     uint32_t t0 = sl_ms();
     int why = flash_run_copy(FLASH_RUN_SRC, FLASH_RUN_DIR);
     if (!why) sl_log("start: the flash copy of this build is made (%lu ms): the next start runs from it", (unsigned long)(sl_ms() - t0));
+    else if (why == 4)
+    {
+        /* the stock player's room would be gone: say what fills the flash, for the report */
+        char line[160], all[400] = "";
+        FILE *fp = popen("du -sk /usr/data/* 2>/dev/null | sort -rn | head -5", "r");
+        while (fp && fgets(line, sizeof line, fp))
+        {
+            line[strcspn(line, "\n")] = '\0';
+            for (char *c = line; *c; c++) if (*c == '\t') *c = ' ';
+            if (strlen(all) + strlen(line) + 3 < sizeof all) { if (all[0]) strcat(all, "; "); strcat(all, line); }
+        }
+        if (fp) pclose(fp);
+        sl_log("start: no flash copy made: too little room on the flash once it's written (KiB: %s)", all[0] ? all : "not read");
+    }
     else sl_log("start: no flash copy made (%d)", why);
     flash_copy_made = !why;
     flash_copy_going = 2;
@@ -10873,8 +10900,17 @@ static void log_start_facts(void)
     sl_log("start: the player runs %s", flash_run_says());
     extern struct sl_cardmove { int moved, replaced, dropped, left; } sl_cardmove_done;   /* main.c */
     if (sl_cardmove_done.moved || sl_cardmove_done.dropped || sl_cardmove_done.left)
-        sl_log("start: .rockbox/sloppy moved to .rockbox/gabagool: %d moved, %d newer copies kept, %d older dropped, %d left behind",
+        sl_log("start: .rockbox/sloppy moved to .rockbox/gabagool: %d moved or joined, %d newer copies in place, %d older ones kept aside or the same, %d left behind",
                sl_cardmove_done.moved, sl_cardmove_done.replaced, sl_cardmove_done.dropped, sl_cardmove_done.left);
+    extern struct sl_savebackup { int files, skipped, why; long bytes; char name[64], first_skipped[64]; } sl_savebackup_done;   /* main.c */
+    if (sl_savebackup_done.why == 0)
+        sl_log("start: the saves from before this build are copied to .gabagool-backups/%s (%d files, %ld KiB%s%s)",
+               sl_savebackup_done.name, sl_savebackup_done.files, sl_savebackup_done.bytes / 1024,
+               sl_savebackup_done.skipped ? "; too big to copy: " : "", sl_savebackup_done.skipped ? sl_savebackup_done.first_skipped : "");
+    if (sl_savebackup_done.skipped > 1)
+        sl_log("start: and %d more files too big to copy", sl_savebackup_done.skipped - 1);
+    else if (sl_savebackup_done.why > 2)
+        sl_log("start: no copy of the saves made for this build (%d)", sl_savebackup_done.why);
     if (flash_run_state() == FLASH_RUN_NO_COPY) lv_timer_create(flash_copy_tick, 30000, NULL);
     lv_timer_set_repeat_count(lv_timer_create(cable_wake_tick, 4000, NULL), 1);
     static const char *const at[] = { "/usr/data", "/tmp", "/" };
@@ -11035,15 +11071,18 @@ static void periodic_ui(void)
     statusbar_update();
     mini_update();
     lp_refresh();
+    per_mark("status bar, mini player and lock screen");
     if (np_open)
     {
         if (audio_status() & AUDIO_STATUS_PLAY) np_update(false);
         else np_hide(0);
     }
     else if (audio_status() & AUDIO_STATUS_PLAY) np_follow_track();
+    per_mark("Now Playing");
     if (uq_open && !(audio_status() & AUDIO_STATUS_PLAY)) uq_close();
     if (qp_open) qp_refresh();
     if (uq_open) uq_refresh_if_changed();
+    per_mark("panel and queue");
     set_live_refresh();                  /* Settings' values, as they are now */
 }
 
@@ -11413,6 +11452,8 @@ static int bl_extra(char *b, int n)
 #define SL_SLEEP_LOWBAT_MS 60000         /* Low Battery Mode: a minute */
 #define SL_SLEEP_MAX_S 600               /* the clock wakes it at least this often */
 #define SL_SLEEP_AGAIN_MS 10000          /* awake this long after the clock woke it */
+#define SL_SLEEP_PAUSED_MS (30u * 60000u) /* a paused song keeps it awake this long: asleep, only Power wakes it */
+#define SL_FLASH_MOVE_DARK_MS 30000      /* started from /tmp: dark and silent this long, it moves to flash */
 /* Asleep: panel powered down, sound device closed (DAC, headphone amp), USB gadget lets go of the
  * controller (the kernel leaves its clock running). Panel alone drains 2.2 %/h asleep; all three 0.3 %/h. */
 struct sl_sleep_why { uint32_t dark_ms; bool off, cable, playing, wifi, bt, busy; };
@@ -11512,7 +11553,7 @@ static int sl_sleep_n;
 static int sl_sleep_pct0, sl_sleep_mv0;  /* the battery when this dark stretch first slept */
 static uint32_t sl_sleep_next_ms;        /* not before this */
 /* Started from /tmp after an update (13 MB of RAM never given back): once this build's flash copy
- * exists, the first time the player would sleep it restarts from flash instead, quietly
+ * exists, the screen half a minute dark and nothing playing, it restarts from flash, quietly
  * (sl_quiet_start), with the paused song where it was. */
 #if defined(HIBY_R1) && !defined(SIMULATOR)
 static bool flash_move_tried;
@@ -11564,6 +11605,10 @@ static void sl_sleep_tick(void)
 #endif
     if (!wallpaper_screen_dark) { told = NULL; return; }
     if (sl_sleep_dark_ms != (sl_power_dark_ms | 1)) { sl_sleep_dark_ms = sl_power_dark_ms | 1; sl_sleep_slept_s = 0; }
+    bool playing = is_playing() || sl_btrx_active || ap_active || st_active;
+    bool busy = log_held || bat_empty_ms || sl_ota_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY;
+    /* the 13 MB in /tmp ran a long start out of memory (GB-8KDUC); a cable in, it never slept to move */
+    if (flash_move_ready() && now - sl_power_dark_ms >= SL_FLASH_MOVE_DARK_MS && !playing && !busy) { flash_move(); return; }
     if (refused || (int32_t)(now - sl_sleep_next_ms) < 0) return;
 #if CONFIG_CHARGING
     bool charger = charger_inserted();
@@ -11574,10 +11619,10 @@ static void sl_sleep_tick(void)
         .dark_ms = now - sl_power_dark_ms,
         .off = !global_settings.sloppy_deep_sleep,
         .cable = charger || usb_inserted(),
-        .playing = is_playing() || sl_btrx_active || ap_active || st_active,
+        .playing = playing,
         .wifi = global_settings.sloppy_wifi && !wf_resting,
         .bt = sl_bt_state.enabled || sl_bt_busy,   /* resting, it is off: the player may sleep */
-        .busy = log_held || bat_empty_ms || sl_ota_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY,
+        .busy = busy,
     };
     const char *why = sl_sleep_blocker(&w);
     if (why)
@@ -11587,17 +11632,24 @@ static void sl_sleep_tick(void)
         if (why != told && w.dark_ms >= SL_SLEEP_AFTER_MS && !w.off) { sl_log("sleep: not sleeping, %s", why); told = why; }
         return;
     }
-    told = NULL;
     long dark_s = (long)(w.dark_ms / 1000) + sl_sleep_slept_s;
     long secs = sl_sleep_secs(global_settings.poweroff, dark_s);
     if (!secs)
     {
+        told = NULL;
         sl_log("sleep: auto power off, dark and silent %ld min (%ld of them asleep)", dark_s / 60, sl_sleep_slept_s / 60);
         sl_sleep_next_ms = now + 60000;           /* a refused power off is not asked for every second */
         sl_poweroff();
         return;
     }
-    if (!sl_sleep_slept_s && flash_move_ready()) { flash_move(); return; }
+    /* Play and the volume keys can't wake it, so a paused song keeps it awake a while */
+    static const char *const paused = "a song is paused";
+    if ((audio_status() & AUDIO_STATUS_PAUSE) && w.dark_ms < SL_SLEEP_PAUSED_MS)
+    {
+        if (told != paused) { sl_log("sleep: not sleeping, %s", paused); told = paused; }
+        return;
+    }
+    told = NULL;
     /* test builds say every sleep; a release its first of a dark stretch and what ended it */
 #ifdef SL_BATTERY_TRIAL
     bool say = true;
@@ -11624,12 +11676,21 @@ static void sl_sleep_tick(void)
 #endif
     if (!sleep_test_irqs(irq_was, sizeof irq_was)) sl_log("sleep: /proc/interrupts not read");
     long slept = 0;
+    /* Going down and coming back is this pass's (the kernel's suspend and resume, the sound device and USB):
+     * up to a second of the loop's clock that is no freeze, and the watchdog called it one ("main loop stuck
+     * for 1009 ms ... back from Cover Flow", only the last thing done before the screen went dark, GB-3XT2K).
+     * Held here; the time is logged as the wake's own. */
+    uint32_t down_at = sl_ms();
+    sl_beat_ms = 0;
     bool ok = SL_SLEEP_SYSTEM(secs, &slept);
     int err = errno;
 #if defined(HIBY_R1) && !defined(SIMULATOR)
     if (closed) pcm_alsa_sleep(false);   /* opened again before anything can play */
     if (unbound) usb_sleep_unbind(false);
 #endif
+    sl_sleep_down_ms = sl_ms() - down_at;
+    sl_pass_slept = true;
+    sl_beat_ms = sl_ms() | 1;
     sl_sleep_n++;
     if (!ok)
     {
@@ -11647,6 +11708,7 @@ static void sl_sleep_tick(void)
                sl_sleep_pct0, sl_sleep_mv0);
         sleep_test_irqs(irq_now, sizeof irq_now);
         sleep_test_woke_by(irq_was, irq_now);
+        sl_log("sleep %d: going down and back up took %u ms of the player's clock", sl_sleep_n, (unsigned)sl_sleep_down_ms);
     }
     sl_sleep_next_ms = sl_ms() + SL_SLEEP_AGAIN_MS;
 #if defined(HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT) && !defined(SIMULATOR)
@@ -11769,8 +11831,21 @@ static void sl_splash_tick(void)
     lv_obj_invalidate(lv_layer_top());
 }
 
+/* the slowest step of a periodic pass, for its log line: "slowest timer periodic" alone (170 to 370 ms
+ * while playing, GB-8JG2T and GB-KHVEH) didn't say which */
+static uint32_t per_at, per_worst_ms;
+static const char *per_worst;
+static void per_mark(const char *name)
+{
+    uint32_t now = sl_ms();
+    if (now - per_at > per_worst_ms) { per_worst_ms = now - per_at; per_worst = name; }
+    per_at = now;
+}
 static void periodic(lv_timer_t *t)
 {
+    uint32_t per_start = per_at = sl_ms();
+    per_worst_ms = 0;
+    per_worst = "nothing";
     /* dark, nobody sees the labels: once a second keeps play counts,
      * album chaining and the battery warning on time */
     if (t) lv_timer_set_period(t, wallpaper_screen_dark ? 1000 : 250);
@@ -11780,17 +11855,20 @@ static void periodic(lv_timer_t *t)
     sl_torture_poll();                   /* a run asked for on the card (sloppy_torture.inc) */
     sl_sleep_tick();                     /* sleep when dark */
     sl_poweroff_late();
+    per_mark("sleep");
     if (sl_trouble_start && is_playing())   /* music the user started: car mode plays by itself again */
     {
         sl_trouble_start = false;
         sl_log("trouble: music plays, so car mode may play by itself again");
     }
     home_music_poll();
+    per_mark("home music");
 #if defined(HIBY_R1) && !defined(SIMULATOR)
     usb_trace_flush();                   /* a plug that did not become USB mode, say: onto the card */
 #endif
     rs_tick();                           /* a crash report waiting for Wi-Fi, or one on its way */
     sl_saved_song_note();                /* the playing song's words, for after a restart */
+    per_mark("reports and saved song");
 #if CONFIG_CHARGING
     power_sounds(battery_level(), charger_inserted());
     sl_battery_empty(battery_level(), charger_inserted());
@@ -11810,18 +11888,23 @@ static void periodic(lv_timer_t *t)
     sl_battery_empty(battery_level(), false);
     lowbat_tick(battery_level(), false);
 #endif
+    per_mark("battery");
     if (!wallpaper_screen_dark)
     {
         periodic_ui();
     }
+    per_mark("Settings rows");
     /* dark, the panel is only looked at for taps: nothing redraws, so
      * nothing is presented, and the main loop can let the CPU rest between
      * its own passes instead of spinning at the refresh rate. The wait stays
      * at the pass below this one, where a pass with a frame clears it. */
     if (wallpaper_screen_dark) sl_idle_rest = 1;
     sl_mem_watch();                      /* dark too: the music plays on */
+    per_mark("memory");
     q_poll();
+    per_mark("queue");
     wv_poll();                           /* the waveform hears the song with the screen dark too */
+    per_mark("waveform");
     np_ab_poll();                        /* an A-B loop whose song has gone */
     sl_paused_poll();
     sleep_end_poll(wallpaper_screen_dark ? 1000 : 250);
@@ -11830,21 +11913,37 @@ static void periodic(lv_timer_t *t)
     still_poll();
     dry_poll();
     sl_hold_watch();
+    per_mark("playback watch");
     if (db_update_state != DBU_IDLE) db_update_poll();
+    per_mark("library update");
     pet_tick();
+    per_mark("pet");
     hist_poll();
+    per_mark("history");
     scr_poll();
     rx_poll();
     lb_poll();
+    per_mark("scrobbles");
     pod_poll();
     sub_poll();
+    per_mark("podcasts");
     abs_poll();
     up_poll();
+    per_mark("updates");
     album_chain_poll();
     sr_poll();
     db_auto_poll();
+    per_mark("albums and library");
     vnl_needle_poll();
     cf_art_trim();
+    per_mark("covers");
+    static uint32_t per_told;
+    uint32_t per_ms = sl_ms() - per_start;
+    if (per_ms >= 100 && (!per_told || sl_ms() - per_told > 10000))
+    {
+        per_told = sl_ms();
+        sl_log("periodic: %u ms, most in %s (%u ms)", (unsigned)per_ms, per_worst, (unsigned)per_worst_ms);
+    }
 }
 
 /* An LVGL timer reads the touch panel every frame; idle a second (no finger, coasting or motion) it
@@ -12157,7 +12256,9 @@ static void *sl_watchdog(void *arg)
         sl_card_sync(now);
         static bool snapped;
         static int snaps;
-        if (!beat || now - beat < 1000) { told = 0; snapped = false; continue; }
+        /* signed: the beat set on waking (sl_ms() | 1) can read a millisecond ahead of the clock read here,
+         * and the difference, unsigned, would be 49 days */
+        if (!beat || (int32_t)(now - beat) < 1000) { told = 0; snapped = false; continue; }
         if (told && now - told < 2000) continue;
         told = now;
         /* Rockbox's threads share one OS thread: name the one holding
@@ -12336,6 +12437,7 @@ static void sloppy_run(void)
     if (!watching)
     {
         watching = true;
+        signal(SIGPIPE, SIG_IGN);        /* a closed connection is an error to read, as it is on every other socket */
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
         sigfillset(&sa.sa_mask);
@@ -12505,9 +12607,11 @@ static void sloppy_run(void)
             if (lib_state != SL_LIB_LOADING)
             {
                 lib_epoch++;
-                sl_log("library read finished: %d songs, %d albums in %u ms from %s, its longest step %u ms",
+                sl_log("library read finished: %d songs, %d albums in %u ms from %s, its longest step %u ms%s%s",
                        sl_lib.n_tracks, sl_lib.n_albums, (unsigned)(sl_ms() - lib_read_at),
-                       lib_read_db ? "the database" : "library.bin", (unsigned)(lib_step_max_us / 1000));
+                       lib_read_db ? "the database" : "library.bin", (unsigned)(lib_step_max_us / 1000),
+                       lib_state == SL_LIB_FAILED && sl_lib_read_why()[0] ? "; failed: " : "",
+                       lib_state == SL_LIB_FAILED ? sl_lib_read_why() : "");
                 sl_art_reset();
                 cf_art_flush();
                 /* the library's one entry: "Updating your library" done, or failed */
@@ -12633,7 +12737,8 @@ static void sloppy_run(void)
         {
             int worst = 0;
             for (int i = 1; i < 5; i++) if (lap_us[i] > lap_us[worst]) worst = i;
-            if (lap_at - lap_start >= 500000 && stall_lines < 30)
+            if (sl_pass_slept) sl_pass_slept = false;   /* the sleep's own time: logged by it */
+            else if (lap_at - lap_start >= 500000 && stall_lines < 30)
             {
                 stall_lines++;
                 sl_log("stall: loop pass %u ms, mostly %s (%u ms); slowest timer %p (%u ms)", (unsigned)((lap_at - lap_start) / 1000),

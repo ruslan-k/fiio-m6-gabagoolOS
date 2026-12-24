@@ -40,8 +40,9 @@ bool parse_flac_album_art(unsigned char *buf, int bytes_read, enum mp3_aa_type *
     int pos = 4;
 
     /* Every length comes from the file: compare by subtraction so a hostile
-     * or truncated block can neither read past the buffer nor overflow. */
-    if (bytes_read < pos + 4) /* get_long_be expects 4 chars */
+     * or truncated block can neither read past the buffer nor overflow.
+     * Need both mime_length and description_length (8 bytes after type). */
+    if (bytes_read < pos + 8)
     {
         logf("flac picture length invalid!");
         return false;

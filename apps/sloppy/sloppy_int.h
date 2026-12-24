@@ -150,6 +150,8 @@ static inline int sl_sort_cmp(const char *a, const char *b)
 enum { SL_LIB_READY, SL_LIB_LOADING, SL_LIB_NO_DB, SL_LIB_FAILED };
 int  sl_lib_begin(void);          /* LOADING (library.bin or the database, in steps), NO_DB or FAILED */
 int  sl_lib_step(int budget);     /* library.bin: a few ms of it; the database: up to budget tracks */
+const char *sl_lib_read_why(void);  /* why the last database read failed ("" if it did not) */
+int sl_lib_read_names(void);        /* file names the last database read saw */
 bool sl_lib_scanning(void);       /* the database is being read (long: the banner shows it), not library.bin */
 void sl_lib_free(void);
 int  sl_lib_find_path(const char *path);   /* track index or -1 */

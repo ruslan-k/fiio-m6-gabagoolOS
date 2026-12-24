@@ -344,7 +344,7 @@ static const signed char b64_codes[] =
 size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
 {
     size_t i = 0;
-    unsigned int val = 0;   /* four sextets: a signed shift here is undefined */
+    unsigned int val = 0;   /* four sextets / never reset: a signed shift here is undefined */
     size_t len = 0;
 
     while (i < in_len)
@@ -364,7 +364,8 @@ size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
             break;
         }
         /* Every target needs the bounds check, not just the simulator: a
-         * code below '+' wraps unsigned and would index past the table. */
+         * code below '+' wraps unsigned and would index past the table.
+         * Also a picture's last read runs into the next comment's length bytes. */
         int index = (unsigned char)in[i] - B64_START_CHAR;
         if (index < 0 || index >= (int)ARRAYLEN(b64_codes) || b64_codes[index] < 0)
         {
@@ -503,7 +504,10 @@ long read_vorbis_tags(int fd, struct mp3entry *id3,
             {
                 //NOTE: This is not exact location due to padding in base64 (up to 3 chars)!!
                 // But it's OK with our jpeg decoder if we add or miss few bytes in jpeg header
-                const int picframe_pos_b64 = base64_encoded_size(picframe_pos + 4);
+                /* a PNG is read from its first byte (png_load.c): the group
+                 * it starts in, not the one after */
+                const int picframe_pos_b64 = id3->albumart.type == AA_TYPE_PNG
+                    ? (picframe_pos + 4) / 3 * 4 : (int)base64_encoded_size(picframe_pos + 4);
                 if (before_block_pos + picframe_pos_b64 < after_block_pos)
                 {
                     id3->has_embedded_albumart = true;

@@ -697,6 +697,10 @@ static bool sfx_play_ex(enum sfx_id id, int pitch_pct, int vol_pct)
 }
 
 static bool sfx_play(enum sfx_id id) { return sfx_play_ex(id, 100, 100); }
+/* The tap of a control outside a game (the lock screen's and car mode's music keys, the keyboard): it
+ * follows Settings > Sounds > Interface sounds like the other interface sounds. SFX_TAP itself stays a
+ * game sound; played bare here it chirped with the setting off. */
+static bool sfx_tap_ui(void) { return global_settings.sloppy_ui_sounds && sfx_play(SFX_TAP); }
 
 /* A little variety for sounds that repeat a lot (taps, bounces). */
 static void sfx_play_vary(enum sfx_id id)

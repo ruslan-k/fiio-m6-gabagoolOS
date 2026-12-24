@@ -3505,6 +3505,7 @@ static void time_power_page(void)
     opt_chips(c, off_names, ARRAYLEN(tp_off_minutes), sel, tp_poweroff);
     opt_switch(c, "Sleep when the screen is off", global_settings.sloppy_deep_sleep != 0, tp_sleep);
     opt_note(body, "Dark and silent for five minutes, the player sleeps and uses far less battery. The power key wakes it, a tap does not.");
+    opt_note(body, "A paused song keeps it awake for half an hour, so Play still works.");
 
     c = set_group(body, "In the car");
     set_link(c, LV_SYMBOL_CHARGE, 0x2d7ff0, "Car mode", set_v_car(), tp_car_cb, NULL);

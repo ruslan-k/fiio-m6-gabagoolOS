@@ -929,7 +929,7 @@ static int sj_jf_call(const struct sj_srv *s, const char *method, const char *pa
     memset(url, 0, sizeof url);
     if (m->j.in_lit) sj_lit_end(&m->j, NULL);
     int err = status >= 200 && status < 300 ? SL_SUB_OK : status == 401 || status == 403 ? SL_SUB_E_AUTH :
-              status == 404 ? SL_SUB_E_NOTFOUND : status < 0 ? SL_SUB_E_NET : SL_SUB_E_SERVER;
+              status == 404 ? SL_SUB_E_NOTFOUND : r.cert_bad ? SL_SUB_E_UNPROVEN : status < 0 ? SL_SUB_E_NET : SL_SUB_E_SERVER;
     if (why && wn)
     {
         /* a line of plain words, not a page or JSON, cut back to a whole letter */
@@ -960,7 +960,7 @@ static bool sj_jf_probe(struct sj_srv *t, int *err)
         memset(&b, 0, sizeof b);
         b.mode = SJF_INFO;
         *err = sj_jf_call(t, "GET", pass ? "/emby/System/Info/Public" : "/System/Info/Public", NULL, false, &b, NULL, 0);
-        if (*err == SL_SUB_E_NET) return false;
+        if (*err == SL_SUB_E_NET || *err == SL_SUB_E_UNPROVEN) return false;
         if (*err || !b.version[0] || !b.id[0]) continue;
         size_t ul = strlen(t->pub.url);
         if (pass && snprintf(t->pub.url + ul, sizeof t->pub.url - ul, "/emby") >= (int)(sizeof t->pub.url - ul)) { *err = SL_SUB_E_ADDRESS; return false; }
@@ -1362,43 +1362,37 @@ static void sj_dl_start_next(void)
     sj.st.queued = sj.n_q - 1;
     sj.st.seq++;
 }
-/* a file off the card (in /tmp), whole, if it is at most cap bytes */
-static char *sj_tmp_read(const char *path, size_t cap, size_t *n)
+/* a picture into memory: one larger than there is room for ends the request, and that isn't an error to it */
+struct sj_pic { struct pj_mem m; bool over; };
+static bool sj_pic_sink(void *ctx, const char *data, size_t n)
 {
-    struct stat st;
-    int fd = open(path, O_RDONLY);
-    char *b = fd >= 0 && !fstat(fd, &st) && st.st_size > 0 && (size_t)st.st_size <= cap ? malloc((size_t)st.st_size) : NULL;
-    *n = b && read(fd, b, (size_t)st.st_size) == (ssize_t)st.st_size ? (size_t)st.st_size : 0;
-    if (fd >= 0) close(fd);
-    if (!*n) { free(b); b = NULL; }
-    return b;
+    struct sj_pic *p = ctx;
+    p->over = p->over || !pj_mem_sink(&p->m, data, n);
+    return !p->over;
 }
 /* the album's cover beside its songs, for Now Playing and Files: once, small, never in the way */
 static void sj_folder_cover(const struct sj_srv *s, const char *rel, const char *cover)
 {
     if (!cover[0]) return;
-    char rb[600], real[700], tmp[720], url[1024];
+    char rb[600], real[700], url[1024];
     snprintf(rb, sizeof rb, "%s/%s", sl_sub_folder, rel);
     char *sl = strrchr(rb, '/');
     if (!sl) return;
     snprintf(sl, sizeof rb - (size_t)(sl - rb), "/cover.jpg");
     struct stat st;
     if (!pj_real(real, sizeof real, rb) || !stat(real, &st)) return;
-    /* into memory (wget writes where it is told, past the card's guard), then onto the card
-     * while it is ours: USB mode can start at any time during the download */
-    snprintf(tmp, sizeof tmp, "/tmp/sloppy-sub-cover.part");
+    /* into memory, then onto the card while it is ours: USB mode can start at any time during the download */
     if (!sj_art_url(url, sizeof url, s, cover, 500)) return;
+    sj.stop_job = sj.hold;
     pthread_mutex_unlock(&sj_lock);
-    int status = sl_net_http_get(url, SL_SUB_UA, NULL, 0, tmp, 15000);
-    size_t n = 0;
-    char *data = status == 200 ? sj_tmp_read(tmp, 2u << 20, &n) : NULL;
-    unlink(tmp);
+    struct sj_pic p = { { malloc(SJ_ART_CAP), 0, SJ_ART_CAP }, false };
+    int status = p.m.b ? sl_net_http_stream_checked(url, SL_SUB_UA, 15000, sj_pic_sink, &p, &sj.stop_job) : -1;
     pthread_mutex_lock(&sj_lock);
     memset(url, 0, sizeof url);
-    /* a picture, not an error answer (a server says "not found" with a 200 and some JSON) */
-    bool pic = data && n > 100 && (((unsigned char)data[0] == 0xff && (unsigned char)data[1] == 0xd8) || !memcmp(data, "\x89PNG", 4));
-    if (pic && !sj.hold) pj_write(rb, data, n);
-    free(data);
+    /* a picture, all of it, and not an error answer (a server says "not found" with a 200 and some JSON) */
+    bool pic = status == 200 && !p.over && p.m.n > 100 && ((p.m.b[0] == 0xff && p.m.b[1] == 0xd8) || !memcmp(p.m.b, "\x89PNG", 4));
+    if (pic && !sj.hold) pj_write(rb, (char *)p.m.b, p.m.n);
+    free(p.m.b);
 }
 /* the file a download made is Subsonic's error answer, not audio */
 static bool sj_is_answer(const char *path)
@@ -1526,6 +1520,7 @@ static int sj_call(const struct sj_srv *s, const char *method, const char *param
     int err;
     if (status == 401 || status == 403) err = SL_SUB_E_AUTH;
     else if (status == 404) err = SL_SUB_E_NOTSUB;
+    else if (status == SL_NET_UNPROVEN) err = SL_SUB_E_UNPROVEN;
     else if (status < 0) err = SL_SUB_E_NET;
     else if (status != 200) err = m->b.resp ? SL_SUB_E_SERVER : SL_SUB_E_NOTSUB;
     else if (!m->b.resp) err = SL_SUB_E_NOTSUB;
@@ -1864,16 +1859,17 @@ static void sj_list(struct sj_job *j)
     if (paged) l.err = sj_jf_list(&s, j, &l);
     else l.err = method ? sj_call(&s, method, p, false, &l, NULL) : SL_SUB_E_SERVER;
     memset(&s, 0, sizeof s);
-    if (l.err == SL_SUB_E_NET && (j->what == SL_SUB_Q_ALBUM || j->what == SL_SUB_Q_PLAYLIST))
+    if ((l.err == SL_SUB_E_NET || l.err == SL_SUB_E_UNPROVEN) && (j->what == SL_SUB_Q_ALBUM || j->what == SL_SUB_Q_PLAYLIST))
     {
         /* the server is gone: what of it is on the card */
+        int gone = l.err;
         sl_sub_list_free(&l);
         l.req = j->req; l.what = j->what;
         pthread_mutex_lock(&sj_lock);
         l.server = sj.active;
         int e = sj_from_cache(j->what, j->arg, &l);
         pthread_mutex_unlock(&sj_lock);
-        l.err = e ? SL_SUB_E_NET : SL_SUB_OK;
+        l.err = e ? gone : SL_SUB_OK;
     }
     if (!l.err && j->what == SL_SUB_Q_ALBUMS && !paged) l.more = l.n >= SL_SUB_PAGE_N;
 done:
@@ -2001,7 +1997,7 @@ static bool sj_scrob_send(void)
     int err = !s.pub.family ? sj_call(&s, "scrobble", p, false, NULL, NULL) : c.sub ? sj_jf_played(&s, c.id, c.when) : SL_SUB_OK;
     memset(&s, 0, sizeof s);
     pthread_mutex_lock(&sj_lock);
-    if (err == SL_SUB_E_NET) { sj.scrob_retry_at = sj_ms() + 60000; return false; }
+    if (err == SL_SUB_E_NET || err == SL_SUB_E_UNPROVEN) { sj.scrob_retry_at = sj_ms() + 60000; return false; }
     /* told, or refused for good: either way, not again */
     for (int i = 0; i < sj.n_scrob; i++)
         if (sj.scrob[i].when == c.when && !strcmp(sj.scrob[i].id, c.id) && sj.scrob[i].sub == c.sub)

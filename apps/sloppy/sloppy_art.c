@@ -1344,8 +1344,9 @@ static bool decode_art(struct art_job *j, struct bitmap *bm, int size, unsigned 
         if (meta && id3.has_embedded_albumart)
         {
             struct mp3_albumart *aa = &id3.albumart;
-            if ((aa->type & AA_CLEAR_FLAGS_MASK) == AA_TYPE_PNG && !(aa->type & AA_FLAG_VORBIS_BASE64))
-                rc = clip_png_fd(fd, aa->pos, aa->size, bm, (int)work_size, format);
+            if ((aa->type & AA_CLEAR_FLAGS_MASK) == AA_TYPE_PNG)
+                rc = aa->type & AA_FLAG_VORBIS_BASE64 ? clip_png_ogg_fd(fd, aa->pos, bm, (int)work_size, format)
+                                                      : clip_png_fd(fd, aa->pos, aa->size, bm, (int)work_size, format);
             else if ((aa->type & AA_CLEAR_FLAGS_MASK) == AA_TYPE_JPG)
             {
                 lseek(fd, aa->pos, SEEK_SET);

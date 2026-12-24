@@ -1234,7 +1234,7 @@ static void abs_edit_page(void)
     set_action(g, LV_SYMBOL_OK, 0x3aa856, have ? "Save" : "Sign in", NULL, abs_save_cb, NULL);
     set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Test connection", NULL, abs_test_cb, NULL);
     if (have) set_danger(g, LV_SYMBOL_TRASH, "Remove this server", abs_forget_cb, NULL);
-    opt_note(body, "The password stays on the player, only to sign in again when the server asks. An API token (Settings > API Keys on the server) works instead. Over https the server's certificate isn't checked.");
+    opt_note(body, "The password stays on the player, only to sign in again when the server asks. An API token (Settings > API Keys on the server) works instead. Over https the player checks who the server is.");
     wf_kb_build(p, abs_url_ta, KB_PASSWORD, abs_save_cb, have ? "Save" : "Sign in");
     abs_edit_focus(have ? abs_pass_ta : abs_url_ta);
     page_push(p);

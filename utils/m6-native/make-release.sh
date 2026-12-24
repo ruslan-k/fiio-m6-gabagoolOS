@@ -88,7 +88,7 @@ sha256: $sha
 repo_commit_at_packaging: $commit
 provenance: $prov_status
 upstream_base: v1.5 6b6db49326069b4c8f53fd8b6005b12a90f0dc4c
-upstream_target: v1.6.3 (GabagoolOS-1.6.3-source.tar.gz)
+upstream_target: v1.6.5 (GabagoolOS-1.6.5-source.tar.gz)
 device: FiiO M6 only
 status: stable; caller asserted M6_STABLE_GATE=verified
 EOF

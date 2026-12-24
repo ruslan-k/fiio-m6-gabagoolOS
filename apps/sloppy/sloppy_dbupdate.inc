@@ -356,6 +356,35 @@ static void db_update_begin(bool show)
 }
 static void db_update_start(void) { db_update_begin(true); }
 
+/* The database is up but gives no songs, though it held some (its names all
+ * blanked, or a read that fails every time): after USB mode and an update
+ * that took 5 songs out, a library of 1704 read as 0 until a rebuild by hand,
+ * and again at the next start (GB-YDLDK). Nothing is lost by scanning again,
+ * so it does, once a start, with the banner and a note. Not for a read that
+ * ran out of memory: a scan would too. */
+static bool db_rebuild_unreadable(void)
+{
+    static bool tried;
+    if (tried || db_update_state != DBU_IDLE || !tagcache_is_usable() || lib_state != SL_LIB_FAILED) return false;
+    if (!strncmp(sl_lib_read_why(), "memory", 6) || strstr(sl_lib_read_why(), "no memory")) return false;
+    int fd = open(DB_SCAN_NOTE, O_RDONLY);
+    char note[16] = "";
+    if (fd >= 0) { read(fd, note, sizeof note - 1); close(fd); }
+    int held = atoi(note);
+    if (held <= 0 && sl_lib_read_names() <= 0) return false;
+    tried = true;
+    sl_log("library: the database gives no songs (%s; the last scan had %d): scanning it again",
+           sl_lib_read_why()[0] ? sl_lib_read_why() : "no reason given", held);
+    tagcache_rebuild();                  /* only queues the job */
+    db_update_state = DBU_POSTED;
+    db_update_since = db_progress_at = current_tick;
+    db_last_entries = db_last_commit = -1;
+    db_update_expect = held;
+    db_check_quiet = false;
+    notify_ex(NS_LIBRARY, NOTE_INFO, 0, NA_NONE, "library", "Your library couldn't be read, so it's being scanned again. Keep listening.");
+    return true;
+}
+
 static bool db_update_home_idle(void)
 {
     int pos;

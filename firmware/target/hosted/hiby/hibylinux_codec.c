@@ -40,6 +40,7 @@
 
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/socket.h>
@@ -138,7 +139,125 @@ out:
     return rc;
 }
 
+/* Speakers and earbuds without AVRCP absolute volume take no level from us: ABSVOL is answered OK and
+ * nothing changes, so the volume keys did nothing (seen on a speaker and on TWS earbuds).
+ * BlueZ lists Volume on a device's MediaTransport1 only when the device has it. Without it, BlueALSA
+ * scales the sound itself (its SoftVolume) and the level goes to BlueALSA instead. Checked again while
+ * a device still looks like it has none, since the device says what it has a moment after it connects. */
+void hiby_debug_log(const char *format, ...);
+#define BT_VOL_UNKNOWN (-1)
+#define BT_VOL_SOFT 0
+#define BT_VOL_NATIVE 1
+int hiby_bt_volume_kind_parse(FILE *fp, const char *dev)   /* not static: the harness reads it */
+{
+    char line[256];
+    bool in_transport = false, in_iface = false, found = false, volume = false;
+    while (fgets(line, sizeof(line), fp))
+    {
+        const char *t = line;
+        while (*t == ' ' || *t == '\t')
+            t++;
+        if (!strncmp(t, "object path \"", 13))   /* an object's own path, not a property naming one */
+        {
+            in_transport = strstr(line, dev) && strstr(line, "/fd");
+            in_iface = false;
+            continue;
+        }
+        if (!in_transport)
+            continue;
+        if (strstr(line, "string \"org."))   /* an interface name starts its properties */
+            in_iface = strstr(line, "string \"org.bluez.MediaTransport1\"") != NULL;
+        if (in_iface)
+        {
+            found = true;
+            if (strstr(line, "string \"Volume\""))
+                volume = true;
+        }
+    }
+    return !found ? BT_VOL_UNKNOWN : volume ? BT_VOL_NATIVE : BT_VOL_SOFT;
+}
+static int hiby_bt_volume_kind(const char *mac_u)
+{
+    char dev[32], cmd[192];
+    snprintf(dev, sizeof(dev), "/dev_%s/", mac_u);
+    for (char *c = dev; *c; c++)
+        if (*c == ':')
+            *c = '_';
+    snprintf(cmd, sizeof(cmd), "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.bluez / "
+                               "org.freedesktop.DBus.ObjectManager.GetManagedObjects 2>/dev/null");
+    FILE *fp = popen(cmd, "r");
+    if (!fp)
+        return BT_VOL_UNKNOWN;
+    int kind = hiby_bt_volume_kind_parse(fp, dev);
+    pclose(fp);
+    return kind;
+}
+static bool hiby_send_bt_softvol(const char *mac_u, int step, bool first)
+{
+    char pcm[96], cmd[192];
+    snprintf(pcm, sizeof(pcm), "/org/bluealsa/hci0/dev_%s/a2dpsrc/sink", mac_u);
+    for (char *c = pcm + strlen("/org/bluealsa/hci0/dev_"); *c && *c != '/'; c++)
+        if (*c == ':')
+            *c = '_';
+    if (first)
+    {
+        snprintf(cmd, sizeof(cmd), "bluealsa-cli soft-volume '%s' on >/dev/null 2>&1", pcm);
+        if (system(cmd) != 0)
+            return false;
+    }
+    snprintf(cmd, sizeof(cmd), "bluealsa-cli volume '%s' %d %d >/dev/null 2>&1", pcm, step, step);
+    return system(cmd) == 0;
+}
+
+static bool hiby_send_bt_absvol_native(const char *mac_u, int step);
 static bool hiby_send_bt_absvol(const char *mac_u, int step)
+{
+    static char kind_mac[18];
+    static int kind = BT_VOL_UNKNOWN;
+    static bool soft_on;
+    static struct timespec kind_at;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    bool other = strcmp(kind_mac, mac_u) != 0;
+    if (other || (kind != BT_VOL_NATIVE && now.tv_sec - kind_at.tv_sec >= 3))
+    {
+        int was = other ? BT_VOL_UNKNOWN : kind;
+        kind = hiby_bt_volume_kind(mac_u);
+        kind_at = now;
+        if (other)
+        {
+            snprintf(kind_mac, sizeof(kind_mac), "%s", mac_u);
+            soft_on = false;
+        }
+        if (kind != was)
+            hiby_debug_log(kind == BT_VOL_SOFT ? "volume: %s has no volume of its own: the player sets the level"
+                         : kind == BT_VOL_NATIVE ? "volume: %s takes its level from the player (absolute volume)"
+                         : "volume: %s: could not tell how it takes its level; absolute volume", mac_u);
+        if (kind == BT_VOL_NATIVE && soft_on)
+        {
+            /* it said late that it has one: BlueALSA stops scaling, the device takes the level */
+            hiby_send_bt_softvol(mac_u, HIBY_ABSVOL_MAX, false);
+            char pcm[96], cmd[192];
+            snprintf(pcm, sizeof(pcm), "/org/bluealsa/hci0/dev_%s/a2dpsrc/sink", mac_u);
+            for (char *c = pcm + strlen("/org/bluealsa/hci0/dev_"); *c && *c != '/'; c++)
+                if (*c == ':')
+                    *c = '_';
+            snprintf(cmd, sizeof(cmd), "bluealsa-cli soft-volume '%s' off >/dev/null 2>&1", pcm);
+            system(cmd);
+            soft_on = false;
+        }
+    }
+    if (kind == BT_VOL_SOFT)
+    {
+        bool ok = hiby_send_bt_softvol(mac_u, step, !soft_on);
+        if (ok)
+            soft_on = true;
+        return ok;
+    }
+    return hiby_send_bt_absvol_native(mac_u, step);
+}
+
+static bool hiby_send_bt_absvol_native(const char *mac_u, int step)
 {
     char cmd[96];
     char reply[128];
