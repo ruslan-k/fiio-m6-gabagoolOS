@@ -21,7 +21,7 @@ enum { TL_MUSIC, TL_CLOCK, TL_PLAYLISTS, TL_PLAYROOM, TL_BLUETOOTH, TL_UPNEXT, T
        TL_QUIZ, TL_RAGDOLL, TL_SPOON, TL_COIN, TL_MAGIC,
        /* added later: new ids go last so saved layouts keep their meaning */
        TL_NOWPLAYING, TL_FILES, TL_LIBRARY, TL_EQ, TL_PLAYBACK, TL_CUSTOMIZE, TL_LOCK,
-       TL_GABAGOOL, TL_SPECTRUM, TL_CLICKER, TL_COUNT };
+       TL_GABAGOOL, TL_SPECTRUM, TL_CLICKER, TL_NOISE, TL_COUNT };
 /* tile actions that are pages rather than ACT_ codes */
 enum { MT_OPEN_NP = 0x30001, MT_OPEN_LOCK, MT_OPEN_EQ, MT_OPEN_PLAYBACK, MT_OPEN_CUSTOMIZE };
 static void spa_open(void);
@@ -57,6 +57,7 @@ static const struct { const char *name, *sym; int action; bool live; uint8_t ico
     [TL_GABAGOOL]  = { "Gabagool", LV_SYMBOL_PLAY, 0, false, IC_GABAGOOL },
     [TL_SPECTRUM]  = { "Spectrum", LV_SYMBOL_BARS, ACT_SPECTRUM, true, IC_SPECTRUM },
     [TL_CLICKER]   = { "Clicker", LV_SYMBOL_PLUS, ACT_CLICKER, true, IC_CLICKER },
+    [TL_NOISE]     = { "Noise Wall", LV_SYMBOL_AUDIO, ACT_NOISE, false, IC_NOISE },
 };
 /* Playroom is "Apps" while the apps are in one folder (Home layout) */
 static const char *mt_name(int id) { return id == TL_PLAYROOM && global_settings.sloppy_apps_folder ? "Apps" : mt_defs[id].name; }
@@ -64,7 +65,7 @@ static const char *mt_name(int id) { return id == TL_PLAYROOM && global_settings
 static const uint8_t mt_group_music[] = { TL_MUSIC, TL_NOWPLAYING, TL_UPNEXT, TL_PLAYLISTS, TL_COVERFLOW,
     TL_ALBUMS, TL_ARTISTS, TL_SONGS, TL_SHUFFLE, TL_FILES, TL_LIBRARY, TL_SPECTRUM };
 static const uint8_t mt_group_apps[] = { TL_PLAYROOM, TL_PET, TL_CHESS, TL_COIN, TL_SPOON, TL_MAGIC,
-    TL_QUIZ, TL_RAGDOLL, TL_SNAKE, TL_RADIO, TL_CLICKER, TL_GABAGOOL };
+    TL_QUIZ, TL_RAGDOLL, TL_SNAKE, TL_RADIO, TL_CLICKER, TL_NOISE, TL_GABAGOOL };
 static const uint8_t mt_group_system[] = { TL_CLOCK, TL_BLUETOOTH, TL_SETTINGS, TL_EQ, TL_PLAYBACK,
     TL_CUSTOMIZE, TL_LOCK };
 

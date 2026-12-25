@@ -308,6 +308,8 @@ static bool sl_idle_rest;
 static void radio_flush(void);
 static void hist_flush(void);
 static void clicker_flush(void);
+static void nw_flush(void);
+static void nw_stop(const char *why);
 static void rd_flush(void);          /* sloppy_reader.inc: where a book was left */
 static void rd_open(const char *path);
 static bool search_hides_mini(void);
@@ -987,6 +989,11 @@ static void about_page(void);
 static void artist_long_cb(lv_event_t *e);
 static void play_menu_button(lv_obj_t *page, int kind);
 static bool st_on(void);
+static bool nw_active;
+static bool nw_on_top(void);
+static void nw_toggle(void);
+static void nw_apply_preset(int p);
+static void nw_poll(void);
 static void eq_page(void);
 static void play_settings_page(void);
 /* Settings home, its vocabulary and its pages: sloppy_settings.inc */
@@ -2347,6 +2354,8 @@ static void sl_resume(void)
 }
 static void toggle_play(void)
 {
+    if (nw_active) { nw_stop(NULL); return; }
+    if (nw_on_top()) { nw_toggle(); return; }
     int st = audio_status();
     sl_bt_resume_due = false;                 /* the user decides now */
     if (!(st & AUDIO_STATUS_PLAY))
@@ -4766,7 +4775,7 @@ static bool page_needs_mini_area(void)
 static bool mini_held_off(void)
 {
     return page_needs_mini_area() || fm_dest_on_top() || quiz_active || quiz_menu_shown() || search_hides_mini() || kb_on_top() || coin_on_top() || snake_on_top() || sel_on() ||
-           st_on() || spoon_on_top() || chess_on_top() || clicker_on_top() || spacey_on_top() || arc_on_top() ||
+           st_on() || nw_active || nw_on_top() || spoon_on_top() || chess_on_top() || clicker_on_top() || spacey_on_top() || arc_on_top() ||
            t48_on_top() || sdk_on_top() || pt_on_top() || fl_on_top() || gl_on_top();
 }
 /* the lane at x, w wide, and the titles in it */
@@ -5094,8 +5103,8 @@ static void statusbar_update(void)
     /* what the player is linked to, left of the battery; Bluetooth only when
      * the volume beside the clock is not already saying so */
     bool bt = sb_bt_linked() && global_status.sloppy_volume_on_bt != 1;
-    /* and whether a song plays or waits, first */
-    const char *pp = !audio_current_track() ? "" : is_playing() ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE;
+    /* and whether a song or ambient noise plays or waits, first */
+    const char *pp = nw_active ? LV_SYMBOL_PLAY : !audio_current_track() ? "" : is_playing() ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE;
     snprintf(b, sizeof b, "%s%s%s", pp, pp[0] && (wf_online() || bt) ? "  " : "", wf_online() ? LV_SYMBOL_WIFI : "");
     if (strcmp(lv_label_get_text(sb_radio), b))
     {
@@ -6310,7 +6319,7 @@ static lv_obj_t *sl_pager(lv_obj_t *body)
     lv_obj_set_size(bar, lv_pct(100), 64);
     return bar;
 }
-enum { ACT_MUSIC = 1, ACT_ALL, ACT_ALBUMS, ACT_ARTISTS, ACT_SOON, ACT_CLASSIC, ACT_SYSTEM, ACT_REBUILD, ACT_BLUETOOTH, ACT_PET, ACT_RAGDOLL, ACT_PLAYLISTS, ACT_FILES, ACT_GAMES, ACT_LIBRARY, ACT_SHUFFLE, ACT_NOW, ACT_SNAKE, ACT_RADIO, ACT_SPOON, ACT_QUIZ, ACT_COIN, ACT_MAGIC, ACT_CHESS, ACT_COVERFLOW, ACT_FORYOU, ACT_SEARCH, ACT_SPECTRUM, ACT_LOVED, ACT_VISUALIZER, ACT_CLICKER, ACT_ARCADE, ACT_DOOM, ACT_MARIO, ACT_GENRES, ACT_YEARS, ACT_METRONOME, ACT_BOOKS, ACT_WEBRADIO, ACT_OFFLINERADIO, ACT_SPACEY, ACT_2048, ACT_SUDOKU, ACT_POINTS, ACT_FLAPPY, ACT_ALBUMARTISTS, ACT_FAVALBUMS, ACT_RECENTALBUMS, ACT_PODCASTS, ACT_EBOOKS, ACT_SUBSONIC, ACT_ARRANGE, ACT_THEMES };
+enum { ACT_MUSIC = 1, ACT_ALL, ACT_ALBUMS, ACT_ARTISTS, ACT_SOON, ACT_CLASSIC, ACT_SYSTEM, ACT_REBUILD, ACT_BLUETOOTH, ACT_PET, ACT_RAGDOLL, ACT_PLAYLISTS, ACT_FILES, ACT_GAMES, ACT_LIBRARY, ACT_SHUFFLE, ACT_NOW, ACT_SNAKE, ACT_RADIO, ACT_SPOON, ACT_QUIZ, ACT_COIN, ACT_MAGIC, ACT_CHESS, ACT_COVERFLOW, ACT_FORYOU, ACT_SEARCH, ACT_SPECTRUM, ACT_LOVED, ACT_VISUALIZER, ACT_CLICKER, ACT_ARCADE, ACT_DOOM, ACT_MARIO, ACT_GENRES, ACT_YEARS, ACT_METRONOME, ACT_BOOKS, ACT_WEBRADIO, ACT_OFFLINERADIO, ACT_SPACEY, ACT_2048, ACT_SUDOKU, ACT_POINTS, ACT_FLAPPY, ACT_ALBUMARTISTS, ACT_FAVALBUMS, ACT_RECENTALBUMS, ACT_PODCASTS, ACT_EBOOKS, ACT_SUBSONIC, ACT_ARRANGE, ACT_THEMES, ACT_NOISE };
 /* An empty library says what to do about it, and offers to do it */
 static lv_obj_t *card_row(lv_obj_t *parent, const char *t1, const char *t2, intptr_t ud);
 /* The one empty state: icon, what is missing, what to do, centred; the caller may add an action.
@@ -7769,6 +7778,7 @@ static void magic_page(void);
 static void chess_page(void);
 static void clicker_page(void);
 static void metronome_page(void);
+static void nw_page(void);
 static void spacey_page(void);
 static void t48_page(void);
 static void sudoku_page(void);
@@ -7819,6 +7829,7 @@ static void action(int k)
         case ACT_RECENTALBUMS: group_page(0x70000); break;
         case ACT_GENRES:  genres_page(); break;
         case ACT_METRONOME: metronome_page(); break;
+        case ACT_NOISE:   nw_page(); break;
         case ACT_SPACEY:  spacey_page(); break;
         case ACT_2048:    t48_page(); break;
         case ACT_SUDOKU:  sudoku_page(); break;
@@ -8212,7 +8223,7 @@ static void appearance_reload_soon(int settings_only);
  * in the order the user put them (Arrange apps and games), kept in apps.txt
  * as their places in ha_defs; one added since comes at the end. */
 #define HA_FILE ROCKBOX_DIR "/gabagool/apps.txt"
-#define HA_N 23
+#define HA_N 24
 static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha_defs[HA_N] = {
     { "Files", "Every folder on the card", ACT_FILES, IC_FILES, 0xa88a5c },
     { "Tamagotchi", "A little friend, always growing", ACT_PET, IC_PET, 0xb57c8f },
@@ -8237,6 +8248,7 @@ static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha
     { "Audiobooks", "Pick up where you left off", ACT_BOOKS, IC_LIBRARY, 0x5b7fa6 },
     { "Podcasts", "Your shows and their new episodes", ACT_PODCASTS, IC_PODCAST, 0x8a5fb0 },
     { "Themes", "How everything looks, in one tap", ACT_THEMES, IC_THEMES, 0x9b5de5 },
+    { "Noise Wall", "White, pink, brown and red noise", ACT_NOISE, IC_NOISE, 0x5c7fa8 },
 };
 /* Music's own places, there to be put on the home too (Audiobooks
  * one tap away): off it until shown in Arrange apps and games */
@@ -9552,6 +9564,7 @@ static void handle_button(long btn)
         hist_flush();
     notes_flush();
         clicker_flush();
+        nw_flush();
         rd_flush();                     /* where a book was left */
         /* Hold the watchdog: a log line now would land on a card the computer has mounted (left dirty,
          * the Mac refused it). The loop's next pass starts the heartbeat again. */
@@ -9867,6 +9880,10 @@ static void m6_cmd_run(char *w)
     }
     else if (!strcmp(w, "wifi")) sl_wifi_page();
     else if (!strcmp(w, "bluetooth")) sl_bt_page();
+    else if (!strcmp(w, "playroom")) sl_games_page();
+    else if (!strcmp(w, "noise")) nw_page();
+    else if (!strcmp(w, "noise toggle")) nw_toggle();
+    else if (!strncmp(w, "noise preset ", 13)) nw_apply_preset(atoi(w + 13));
 #if defined(FIIO_M6_LINUX)
     /* Same entry points as the UI controls, so a command exercises the shipped
      * path. Gated by M6_CMD like every other verb here: a diagnostics channel,
@@ -11139,6 +11156,7 @@ static void sl_perf_memory(const char *where)
 #include "sloppy_shot.inc"
 #include "sloppy_files.inc"
 #include "sloppy_arcade.inc"
+#include "sloppy_noise.inc"
 #include "sloppy_2048.inc"
 #include "sloppy_sudoku.inc"
 #include "sloppy_points.inc"
@@ -11703,7 +11721,7 @@ static void flash_move(void)
     status_save(true);
     playlist_shutdown();
     settings_save();
-    radio_flush(); hist_flush(); notes_flush(); clicker_flush(); rd_flush();
+    radio_flush(); hist_flush(); notes_flush(); clicker_flush(); nw_flush(); rd_flush();
     sl_log_flush();
     sync();
     for (int fd = 3; fd < 1024; fd++) close(fd);   /* the sound device, the screen's input: the new start opens them */
@@ -11735,11 +11753,11 @@ static void sl_sleep_tick(void)
 #endif
 #ifdef HAVE_HIBY_BLUETOOTH
     /* Bluetooth rests through a dark stretch with nothing on it, and wakes with the screen */
-    sl_bt_rest_tick(wallpaper_screen_dark, now - sl_power_dark_ms, is_playing() || sl_btrx_active || ap_active || st_active);
+    sl_bt_rest_tick(wallpaper_screen_dark, now - sl_power_dark_ms, is_playing() || sl_btrx_active || ap_active || st_active || nw_active);
 #endif
     if (!wallpaper_screen_dark) { told = NULL; return; }
     if (sl_sleep_dark_ms != (sl_power_dark_ms | 1)) { sl_sleep_dark_ms = sl_power_dark_ms | 1; sl_sleep_slept_s = 0; }
-    bool playing = is_playing() || sl_btrx_active || ap_active || st_active;
+    bool playing = is_playing() || sl_btrx_active || ap_active || st_active || nw_active;
     bool busy = log_held || bat_empty_ms || sl_ota_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY;
     /* the 13 MB in /tmp ran a long start out of memory (GB-8KDUC); a cable in, it never slept to move */
     if (flash_move_ready() && now - sl_power_dark_ms >= SL_FLASH_MOVE_DARK_MS && !playing && !busy) { flash_move(); return; }
@@ -11796,7 +11814,7 @@ static void sl_sleep_tick(void)
         sl_log("sleep %d: sleeping up to %ld s, %d%% (gauge %ld) %d mV, audio %d, dark %ld s", sl_sleep_n + 1, secs, pct,
                gauge, mv, audio_status(), dark_s);
     if (!sl_sleep_slept_s) { sl_sleep_pct0 = pct; sl_sleep_mv0 = mv; }
-    radio_flush(); hist_flush(); notes_flush(); clicker_flush(); rd_flush();
+    radio_flush(); hist_flush(); notes_flush(); clicker_flush(); nw_flush(); rd_flush();
     bool closed = false, unbound = false;
 #if defined(HIBY_R1) && !defined(SIMULATOR)
     extern bool pcm_alsa_sleep(bool sleeping);
@@ -11878,14 +11896,14 @@ static void sl_poweroff_late(void)
 #else
     int charger = 0;
 #endif
-    bool held = charger || usb_inserted() || sl_btrx_active || ap_active || st_active;   /* a cable, or music from elsewhere */
+    bool held = charger || usb_inserted() || sl_btrx_active || ap_active || st_active || nw_active;   /* a cable, or music from elsewhere */
     if (told_for != (sl_power_dark_ms | 1))
     {
         told_for = sl_power_dark_ms | 1;
         sl_log("auto power off is late: set to %d min, dark and silent %u min, its timer last put back %ld s ago; "
-               "audio %d, charger %d, usb %d, bluetooth receive %d, airplay %d, radio %d, sleep timer %d",
+               "audio %d, charger %d, usb %d, bluetooth receive %d, airplay %d, radio %d, noise %d, sleep timer %d",
                global_settings.poweroff, dark / 60000u, poweroff_idle_ticks() / HZ, audio_status(), charger,
-               usb_inserted(), sl_btrx_active, ap_active, st_active, get_sleep_timer_active());
+               usb_inserted(), sl_btrx_active, ap_active, st_active, nw_active, get_sleep_timer_active());
     }
     if (held || dark < 2 * limit) return;
     sl_log("auto power off: turning off anyway, dark and silent %u min, twice the %d min set", dark / 60000u,
@@ -11926,6 +11944,7 @@ static void sl_battery_empty(int level, bool charging)
     hist_flush();
     notes_flush();
     clicker_flush();
+    nw_flush();
     rd_flush();
     sys_poweroff();                      /* its goodbye says "Battery empty" (sloppy_shutdown_screen) */
     bat_empty_ms = 0;                    /* not off (the database was busy): count again */
@@ -12088,6 +12107,7 @@ static void periodic(lv_timer_t *t)
     np_ab_poll();                        /* an A-B loop whose song has gone */
     sl_paused_poll();
     sleep_end_poll(wallpaper_screen_dark ? 1000 : 250);
+    nw_poll();
     sl_audio_watch();
     sl_bad_track_watch();
     still_poll();
@@ -13111,8 +13131,10 @@ static void sloppy_run(void)
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     hiby_bt_volume_by_ui = false;
 #endif
+    nw_stop(NULL);
     hist_flush();
     notes_flush();
+    nw_flush();
     sl_log("leaving for classic Rockbox");
     /* hand the screen back to Rockbox */
     touchscreen_set_mode(global_settings.touch_mode);

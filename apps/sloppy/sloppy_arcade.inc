@@ -1392,6 +1392,7 @@ static void arc_play(int k)
     if (np_open) np_hide(0);
     /* one sound at a time: the song waits, a station stops */
     if (st_on()) st_end(NULL);
+    if (nw_active) nw_stop(NULL);
     if (audio_status() & AUDIO_STATUS_PLAY && !(audio_status() & AUDIO_STATUS_PAUSE)) audio_pause();
     strlcpy(arc_last, r->path, sizeof arc_last);
     arc_cfg_save();

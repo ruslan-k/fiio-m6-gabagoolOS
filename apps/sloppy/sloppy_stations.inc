@@ -283,10 +283,11 @@ static void st_end(const char *why)
 }
 /* The sleep timer's minutes are up: the radio and AirPlay stop too.
  * AirPlay waits for the phone to pause before it may play again. */
-static bool sleep_streams_on(void) { return st_active || ap_active; }
+static bool sleep_streams_on(void) { return st_active || ap_active || nw_active; }
 static void sleep_stop_streams(void)
 {
     if (st_on()) st_end(NULL);
+    if (nw_active) nw_stop(NULL);
     if (ap_active)
     {
         mixer_channel_stop(PCM_MIXER_CHAN_VOICE);
@@ -336,6 +337,7 @@ static void st_tick(lv_timer_t *t)
     if (s == SL_RADIO_PLAYING && !st_active && rate && sl_net_radio_buffered() >= rate / 2)
     {
         if (ap_active) { mixer_channel_stop(PCM_MIXER_CHAN_VOICE); ap_active = false; }   /* one stream at a time */
+        if (nw_active) nw_stop(NULL);
         uint32_t fs = mixer_get_frequency();
         if (fs < 8000) fs = 44100;
         st_step = (uint32_t)(((uint64_t)rate << 16) / fs);
@@ -370,6 +372,7 @@ static void st_start(const struct st_station *s)
 {
     char url[256];
     if (st_active) { mixer_channel_stop(PCM_MIXER_CHAN_VOICE); st_active = false; }
+    if (nw_active) nw_stop(NULL);
     if (is_playing()) audio_pause();      /* the radio takes over from the music */
     st_now = *s;
     st_try = 0;

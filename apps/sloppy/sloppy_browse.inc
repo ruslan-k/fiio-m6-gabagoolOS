@@ -717,6 +717,7 @@ static void sl_games_page(void)
     if (!ha_act_hidden(ACT_CHESS)) sl_app_row(body, "Chess", "Play the computer or a friend", ACT_CHESS, IC_CHESS, 0x8a6a4a);
     if (!ha_act_hidden(ACT_CLICKER)) sl_app_row(body, "Clicker", "Count anything, one tap at a time", ACT_CLICKER, IC_CLICKER, 0x4e9e8f);
     if (!ha_act_hidden(ACT_METRONOME)) sl_app_row(body, "Metronome", "Keep time, 30 to 250 beats a minute", ACT_METRONOME, IC_METRONOME, 0xc4794a);
+    if (!ha_act_hidden(ACT_NOISE)) sl_app_row(body, "Noise Wall", "White, pink, brown and red noise", ACT_NOISE, IC_NOISE, 0x5c7fa8);
     if (!ha_act_hidden(ACT_ARCADE)) sl_app_row(body, "Arcade", "Game Boy and NES games from your card, and Doom", ACT_ARCADE, IC_CARTRIDGE, 0x7a5bd6);
     if (!ha_act_hidden(ACT_SPECTRUM)) sl_app_row(body, "Spectrum", "Full screen, sideways", ACT_SPECTRUM, IC_SPECTRUM, 0x8a4fc9);
     if (!ha_act_hidden(ACT_VISUALIZER)) sl_app_row(body, "Visualizer", "Your music, painting the screen", ACT_VISUALIZER, IC_VISUALIZER, 0x4b6fd6);

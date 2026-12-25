@@ -8,7 +8,7 @@ enum sl_icon_id {
     IC_COVERFLOW, IC_LIBRARY, IC_CUSTOMIZE, IC_UPNEXT, IC_PLAYLISTS, IC_GABAGOOL, IC_SPECTRUM, IC_FILES, IC_HEART, IC_VISUALIZER, IC_CLICKER, IC_SUN, IC_METRONOME, IC_SPACEY,
     IC_FORYOU, IC_SONGS, IC_WIFI, IC_BLUETOOTH, IC_SCREENSHOT, IC_STAR,
     IC_SHIFT, IC_SHIFT_ON, IC_CAPS, IC_GLOBE,
-    IC_CARTRIDGE, IC_2048, IC_SUDOKU, IC_POINTS, IC_FLAPPY, IC_GRAVE, IC_HEADPHONES, IC_PODCAST, IC_SERVER, IC_OFFRADIO, IC_ONRADIO,
+    IC_CARTRIDGE, IC_2048, IC_SUDOKU, IC_POINTS, IC_FLAPPY, IC_GRAVE, IC_HEADPHONES, IC_PODCAST, IC_SERVER, IC_OFFRADIO, IC_ONRADIO, IC_NOISE,
     /* Settings' tiles */
     IC_SOUND, IC_BELL, IC_PLAYBACK, IC_SCROBBLE, IC_BUTTONS, IC_NOTES, IC_POWER, IC_UPDATE, IC_COG, IC_ABOUT, IC_MOON, IC_THEMES,
     /* symbols: the glyphs labels draw beside words (sl_sym_<px>), at the
@@ -586,6 +586,13 @@ static void ic_paint(const struct ic_pen *p, int id)
         ic_line(p, 24, 23, 32, 42, 3.7f, false);
         ic_line(p, 19, 35.5f, 29, 35.5f, 3.2f, false);
         break;
+    case IC_NOISE:        /* Noise Wall: centered rounded sound-wave wall */
+    {
+        static const float nh[5] = { 13, 27, 38, 23, 15 };
+        for (int i = 0; i < 5; i++)
+            ic_rect(p, 5.2f + i * 8.2f, 24 - nh[i] / 2, 4.8f, nh[i], 2.4f, false);
+        break;
+    }
 
     case IC_SOUND:        /* a speaker and its sound going out */
         ic_rect(p, 5, 18, 10, 12, 2, false);

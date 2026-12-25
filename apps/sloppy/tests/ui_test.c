@@ -2995,7 +2995,7 @@ static void dt_probe(void)
             pod_downloads_page, pod_find_page, pod_opml_page, pod_url_page, ragdoll_page, rd_contents_page, scr_page,
             scr_token_page, settings_search_page, sl_btrx_page, snake_page, sp_page, spacey_page, spoon_page,
             sub_find_page, sub_offline_page, sub_servers_page, sudoku_page, t48_page, tartists_page, tone_page, tz_page,
-            wf_other_page, abs_edit_page, taste_reset_page, up_revert_page, reset_all_settings_page };
+            wf_other_page, abs_edit_page, taste_reset_page, up_revert_page, reset_all_settings_page, nw_page };
         int theme=global_settings.sloppy_theme,style=global_settings.sloppy_home_style,found=0,taps=0;
         int only=getenv("SLOPPY_DTAP_ONLY")?atoi(getenv("SLOPPY_DTAP_ONLY")):-1;
         /* SLOPPY_DTAP_LIB=0: an empty library; =1: one song on one album */
@@ -5296,6 +5296,43 @@ int main(void) {
         assert(mn_beats==3 && lv_obj_get_child_count(mn_dots_row)==3);
         mn_set_bpm(1000);assert(mn_bpm==250);mn_set_bpm(1);assert(mn_bpm==30);mn_set_bpm(120);mn_beats=4;
         page_pop();frame(500);assert(!mn_timer && !mn_page_obj);
+    }
+    {   /* Noise Wall: four real-time channels, presets, timer, voice-channel synthesis,
+         * background persistence across page_pop, and clean preemption by music */
+        int st0 = test_status;
+        test_status = 0;
+        nw_page(); frame(400);
+        assert(nw_page_obj && find_label(pages[npages - 1], "Noise channels") &&
+               find_label(pages[npages - 1], "White noise") && find_label(pages[npages - 1], "Pink noise") &&
+               find_label(pages[npages - 1], "Brown noise") && find_label(pages[npages - 1], "Red noise"));
+        shot("noise-wall.ppm");
+        /* Start synthesis: claims PCM_MIXER_CHAN_VOICE and generates live non-zero stereo PCM */
+        lv_obj_send_event(nw_go_btn, LV_EVENT_CLICKED, NULL); frame(200);
+        assert(nw_active && test_voice_more == nw_get_more);
+        const void *pbuf = NULL; size_t psize = 0;
+        for (int k = 0; k < 12; k++) test_voice_more(&pbuf, &psize);
+        assert(pbuf && psize == NW_OUT * 4);
+        int peak = 0;
+        const int16_t *sp = pbuf;
+        for (size_t i = 0; i < psize / 2; i++) { int v = abs(sp[i]); if (v > peak) peak = v; }
+        assert(peak > 500);
+        /* Preset selection updates all four channels + tone atomically */
+        lv_obj_send_event(nw_preset_btns[2], LV_EVENT_CLICKED, NULL); frame(100);
+        assert(nw_cfg_match_preset(&nw_cfg) == 2 && nw_cfg.ch[NW_CH_RED] == 75);
+        /* Cycle sleep timer -> 15 min active */
+        lv_obj_send_event(nw_timer_btn, LV_EVENT_CLICKED, NULL); frame(100);
+        assert(nw_cfg.timer == 1 && nw_timer_end_ms != 0);
+        shot("noise-wall-playing.ppm");
+        /* Leaving the page keeps Noise Wall running in the background */
+        page_pop(); frame(400);
+        assert(!nw_page_obj && nw_active && test_voice_more == nw_get_more);
+        /* Music starting preempts Noise Wall cleanly */
+        test_status = AUDIO_STATUS_PLAY;
+        nw_poll(); frame(100);
+        assert(!nw_active && !test_voice_more);
+        /* Reset config to defaults and restore audio state */
+        nw_cfg_defaults(&nw_cfg); nw_dirty = true; nw_flush();
+        test_status = st0; mini_update();
     }
     {   /* Flip a Coin's faces are painted in slices while home sits idle (all at
                   * once on open stalls the R1 for over a second), and come out the same */

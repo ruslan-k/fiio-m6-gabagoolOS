@@ -358,6 +358,7 @@ static void ap_poll(void)
     if (!ap_active && idle < 500 && !ap_held_off && !sl_btrx_active)   /* a phone over Bluetooth has the channel */
     {
         if (is_playing()) audio_pause();          /* the phone takes over */
+        if (nw_active) nw_stop(NULL);
         uint32_t fs = mixer_get_frequency();
         if (fs < 8000) fs = 44100;
         ap_step = (uint32_t)((44100ull << 16) / fs);

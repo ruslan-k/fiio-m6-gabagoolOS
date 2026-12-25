@@ -462,10 +462,12 @@ static void notes_flush(void);
 static void sl_log_flush(void);
 static void sl_poweroff(void)
 {
+    nw_stop(NULL);
     radio_flush();
     hist_flush();
     notes_flush();
     clicker_flush();
+    nw_flush();
     rd_flush();
     bye_play(sfx_play(SFX_SYS_SHUTDOWN));
     sys_poweroff();
@@ -473,10 +475,12 @@ static void sl_poweroff(void)
 
 static void sl_reboot(void)
 {
+    nw_stop(NULL);
     radio_flush();
     hist_flush();
     notes_flush();
     clicker_flush();
+    nw_flush();
     rd_flush();
     settings_save();
     sl_log_flush();

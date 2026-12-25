@@ -1836,6 +1836,7 @@ static void sl_btrx_stream(void)
     if (!sl_btrx_active && connected && idle < 500 && sl_btrx_buffered() >= 2048 && !sl_btrx_held_off && !ap_active)
     {
         if (is_playing()) audio_pause();          /* the phone takes over */
+        if (nw_active) nw_stop(NULL);
         uint32_t fs = mixer_get_frequency();
         if (fs < 8000) fs = 44100;
         int rate = sl_btrx.rate >= 8000 ? sl_btrx.rate : 44100;

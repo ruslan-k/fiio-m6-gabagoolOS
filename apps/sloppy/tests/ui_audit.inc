@@ -1525,6 +1525,7 @@ static void au_themes_page(void)
     X("chess", chess_page()) \
     X("clicker", clicker_page()) \
     X("metronome", metronome_page()) \
+    X("noise-wall", nw_page()) \
     X("spacey-lines", spacey_page()) \
     X("arcade", arcade_page()) \
     X("arcade-empty", (b9_arcade_card(false), arcade_page())) \
