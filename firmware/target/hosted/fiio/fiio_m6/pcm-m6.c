@@ -560,6 +560,19 @@ static void m6_release_audio_locked(void)
     fprintf(stderr, "M6 pcm: idle release (ES9018 shutdown)\n");
 }
 
+bool m6_pcm_sleep_close(void)
+{
+    pcm_play_lock();
+    bool closed = false;
+    if (!active && !draining && dsp_fd >= 0)
+    {
+        m6_release_audio_locked();
+        closed = true;
+    }
+    pcm_play_unlock();
+    return closed;
+}
+
 static void *writer_thread(void *arg)
 {
     pthread_setname_np(pthread_self(), "m6pcm");   /* /proc/<tid>/comm, for attribution */

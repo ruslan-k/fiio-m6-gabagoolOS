@@ -352,6 +352,11 @@ static void bl_card(lv_obj_t *body)
     {
         const struct bl_pt *last = &g->pt[n - 1];
         int run_s = 0, drop = 0, rate = bl_rate_x10(g->pt, n, &run_s, &drop);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        if ((last->flags & BL_CHARGING) && !m6_power_charge_enabled() && global_settings.sloppy_charge_limit > 0)
+            snprintf(b, sizeof b, "Held at %d%% limit · %d%% now", global_settings.sloppy_charge_limit, last->level);
+        else
+#endif
         if (last->flags & BL_CHARGING) snprintf(b, sizeof b, sl_tr("Charging, %d%% now"), last->level);
         else if (!rate) snprintf(b, sizeof b, sl_tr("%d%% now; not long enough off the charger to say how fast it drains"), last->level);
         else

@@ -45,6 +45,12 @@ m6_stop_player() {
     if [ -e "/proc/$only/cmdline" ]; then kill -KILL "$only" 2>/dev/null || true; fi
     return 0
 }
+m6_restore_hw_power() {
+    [ -w /sys/power/cpuhotplug/max_online_cpu ] && echo 2 > /sys/power/cpuhotplug/max_online_cpu 2>/dev/null || :
+    [ -w /sys/class/power_supply/battery/siop_level ] && echo 100 > /sys/class/power_supply/battery/siop_level 2>/dev/null || :
+    [ -w /sys/class/power_supply/battery/chg_on ] && echo 1 > /sys/class/power_supply/battery/chg_on 2>/dev/null || :
+    [ -w /sys/class/rtc/rtc0/wakealarm ] && echo 0 > /sys/class/rtc/rtc0/wakealarm 2>/dev/null || :
+}
 # wait(1) cannot notice the deploy stop file.  Poll the launcher instead, and
 # ask it to finish as soon as a deployment starts.  The caller still reaps it.
 m6_wait_player() {
@@ -55,6 +61,7 @@ m6_wait_player() {
         if wait "$pid"; then rc=0; else rc=$?; fi
         kill -TERM "$wpid" 2>/dev/null || :
         wait "$wpid" 2>/dev/null || :
+        m6_restore_hw_power
         return "$rc"
     fi
     while kill -0 "$pid" 2>/dev/null; do
@@ -69,6 +76,7 @@ m6_wait_player() {
         sleep 1
     done
     if wait "$pid"; then rc=0; else rc=$?; fi
+    m6_restore_hw_power
     return "$rc"
 }
 # An armed power latch (exit 80/81) keeps respawn from restarting the player
@@ -134,7 +142,13 @@ if [ -e /.m6-gabagool-smoke-mode ]; then
     fi
     echo GABA_NATIVE_SMOKE_ARMED
 fi
-[ -e "$DEPLOY_STOP" ] && { m6_stop_player; m6_deploy_hold; }
+[ -e "$DEPLOY_STOP" ] && { m6_stop_player; m6_restore_hw_power; m6_deploy_hold; }
+# Stop 115200-baud ttySAC2 UART spinlocks on unimplemented musl time64 probes
+# (123 ms CPU stall per syscall 403) and periodic battery/Wi-Fi debug printks;
+# all messages still stay in the kernel ring buffer (dmesg).
+echo 0 > /proc/sys/debug/exception-trace 2>/dev/null || :
+echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || :
+m6_restore_hw_power
 # Tune Exynos 7270 interactive cpufreq governor: keep dark-screen audio decode
 # on 137-273 MHz instead of spiking to 1014 MHz on short bursts, while still
 # ramping through 757 -> 1014 MHz within one frame on active UI touch/scroll.

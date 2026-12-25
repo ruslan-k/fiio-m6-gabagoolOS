@@ -22,6 +22,9 @@ if [ -z "${M6_WIFI_BROKER_SHELL:-}" ] &&
     for _bin in /usr/sbin/m6-wifi-broker /data/local/br/usr/sbin/m6-wifi-broker; do
         if [ -x "$_bin" ]; then
             export M6_WIFI_IPC_DIR="$B"
+            if [ -x /usr/sbin/m6-seccomp-wrap ]; then
+                exec /usr/sbin/m6-seccomp-wrap "$_bin"
+            fi
             exec "$_bin"
         fi
     done
@@ -212,7 +215,7 @@ while :; do
         rm -rf "$claim"
         valid=1
         case "$op" in
-            status|scan|scan_results|list_networks|disconnect|reconnect|save_config|add_network|dhcp)
+            status|scan|scan_results|list_networks|disconnect|reconnect|save_config|add_network|dhcp|radio_off|radio_on)
                 set -- "$op" ;;
             select_network|remove_network)
                 case "$a2" in ''|*[!0-9]*) valid=0 ;; *) set -- "$op" "$a2" ;; esac ;;
@@ -235,6 +238,27 @@ while :; do
         case "$op" in
             dhcp)
                 dhcp_kick | reply_write "$id" ;;
+            radio_off)
+                if supp_ok; then wpa_cmd disconnect >/dev/null 2>&1 || true; fi
+                if [ -z "${TEST_LOG:-}" ] && [ -d /sys/class/net/wlan0 ]; then
+                    killall -KILL udhcpc 2>/dev/null || true
+                    ip addr flush dev wlan0 2>/dev/null || true
+                    ip link set wlan0 down 2>/dev/null || /sbin/ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null || true
+                fi
+                printf 'OK\n' | reply_write "$id" ;;
+            radio_on)
+                if [ -z "${TEST_LOG:-}" ] && [ -d /sys/class/net/wlan0 ]; then
+                    ip link set wlan0 up 2>/dev/null || /sbin/ip link set wlan0 up 2>/dev/null || ifconfig wlan0 up 2>/dev/null || true
+                    sleep_short
+                fi
+                if supp_ok; then
+                    wpa_cmd enable_network all >/dev/null 2>&1 || true
+                    wpa_cmd reconnect >/dev/null 2>&1 || true
+                    dhcp_kick >/dev/null 2>&1 || true
+                    printf 'OK\n' | reply_write "$id"
+                else
+                    printf 'FAIL\n' | reply_write "$id"
+                fi ;;
             status)
                 if supp_ok; then wpa_cmd "$@" | reply_write "$id"
                 else fw_state | reply_write "$id"; fi ;;

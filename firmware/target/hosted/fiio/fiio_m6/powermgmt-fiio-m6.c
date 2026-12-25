@@ -7,6 +7,10 @@
  * voltage for the two safety thresholds below, so they are millivolts.
  * No M3K curve is applied to this cell: the gauge is the source.
  ****************************************************************************/
+#include <stdbool.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include "powermgmt.h"
 #include "power.h"
 
@@ -27,3 +31,97 @@ unsigned short percent_to_volt_charge[11] =
 {
     3485, 3650, 3750, 3830, 3880, 3930, 3986, 4062, 4158, 4185, 4196
 };
+
+/* Pre-opened write-only sysfs descriptors inherited from m6-gaba-launch:
+ *   73 -> /sys/class/power_supply/battery/chg_on      ("1" on, "0" off; keeps usb/online=1)
+ *   74 -> /sys/class/power_supply/battery/siop_level  ("50" = 250 mA gentle, "100" = 400 mA)
+ *   75 -> /sys/power/cpuhotplug/max_online_cpu        ("1" dark single-core, "2" lit dual-core)
+ */
+#define M6_CHG_ON_FD  73
+#define M6_SIOP_FD    74
+#define M6_CPUMAX_FD  75
+#define M6_CHG_HYST   5
+
+static bool g_chg_enabled = true;
+static int  g_applied_chg = -1;
+static int  g_applied_gentle = -1;
+static int  g_applied_dark = -1;
+
+#ifndef SIMULATOR
+static bool m6_sysfs_fd_put(int fd, const char *s)
+{
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0 || (fl & O_ACCMODE) != O_WRONLY)
+        return false;
+    size_t n = strlen(s);
+    (void)lseek(fd, 0, SEEK_SET);
+    return write(fd, s, n) == (ssize_t)n;
+}
+#else
+static bool m6_sysfs_fd_put(int fd, const char *s)
+{
+    (void)fd;
+    (void)s;
+    return true;
+}
+#endif
+
+/* Pure hysteresis transition:
+ * - Unplugged, Full (limit<=0), or unknown gauge (soc<=0): keep charger switch armed (true)
+ *   so plugging in below the threshold starts charging immediately.
+ * - Charging active: cut off once soc >= limit_pct.
+ * - Charging cut off: stay off until soc <= limit_pct - 5% to avoid micro-cycling at float V. */
+bool m6_charge_should_enable(int limit_pct, int soc_pct, bool cable_in, bool currently_enabled)
+{
+    if (!cable_in || limit_pct <= 0 || soc_pct <= 0)
+        return true;
+    if (currently_enabled)
+        return soc_pct < limit_pct;
+    return soc_pct <= (limit_pct - M6_CHG_HYST);
+}
+
+bool m6_power_charge_enabled(void)
+{
+    return g_chg_enabled;
+}
+
+/* Returns true whenever the charger hardware gate flipped (for caller logging). */
+bool m6_power_charge_tick(int limit_pct, int gentle_on, int soc_pct, bool cable_in, bool force)
+{
+    int want_gentle = gentle_on ? 1 : 0;
+    if (force || want_gentle != g_applied_gentle)
+    {
+        if (m6_sysfs_fd_put(M6_SIOP_FD, want_gentle ? "50\n" : "100\n"))
+            g_applied_gentle = want_gentle;
+    }
+
+    bool want_chg = m6_charge_should_enable(limit_pct, soc_pct, cable_in, g_chg_enabled);
+    bool flipped = (g_applied_chg >= 0 && (want_chg ? 1 : 0) != g_applied_chg);
+    g_chg_enabled = want_chg;
+    if (force || (want_chg ? 1 : 0) != g_applied_chg)
+    {
+        if (m6_sysfs_fd_put(M6_CHG_ON_FD, want_chg ? "1\n" : "0\n"))
+            g_applied_chg = want_chg ? 1 : 0;
+    }
+    return flipped;
+}
+
+void m6_power_set_dark(bool dark)
+{
+    int want = dark ? 1 : 0;
+    if (want == g_applied_dark)
+        return;
+    if (m6_sysfs_fd_put(M6_CPUMAX_FD, dark ? "1\n" : "2\n"))
+        g_applied_dark = want;
+}
+
+void m6_power_restore_all(void)
+{
+    (void)m6_sysfs_fd_put(M6_CPUMAX_FD, "2\n");
+    (void)m6_sysfs_fd_put(M6_SIOP_FD, "100\n");
+    (void)m6_sysfs_fd_put(M6_CHG_ON_FD, "1\n");
+    g_chg_enabled = true;
+    g_applied_chg = 1;
+    g_applied_gentle = 0;
+    g_applied_dark = 0;
+}

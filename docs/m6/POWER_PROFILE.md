@@ -1,6 +1,23 @@
 # Power profiling on the FiiO M6
 
-Status: **unplugged playback + Wi-Fi power optimizations, SSH-aware Wi-Fi auto-rest, and tap-to-wake default OFF verified on hardware (`b5ae76ad`, 2026-12-20), alongside earlier mid-SOC discharge matrix and 51-minute soak (`8263f254`, 2026-12-11/12); fine (<10 mA) comparative feature ranking remains NOT VALIDATED without an inline ammeter (`M6-B1b`).**
+Status: **Battery Care charge limit (`Full / 90% / 85% / 80%` + `250 mA` Gentle charging), Exynos `mem` Suspend-to-RAM (`Sleep when the screen is off`), dark-screen `CPU1` hotplug offline, full `SCSC mx140` `wlan0` hardware power-down (60 s battery auto-rest), and `ttySAC2` 115200-baud `exception-trace` UART spinlock elimination verified on hardware (2026-12-25), building on unplugged playback + Wi-Fi optimizations (`b5ae76ad`, 2026-12-20) and earlier mid-SOC discharge matrix (`8263f254`, 2026-12-11/12); fine (<10 mA) comparative feature ranking remains NOT VALIDATED without an inline ammeter (`M6-B1b`).**
+
+## 2026-12-25 — Battery Care (Charge Limit & Gentle Charging) + Deep Power Optimizations
+
+Verified live on FiiO M6 hardware (`Exynos 7270`, `s2mpw01` PMIC + `RT9526` charger + `sec-battery`):
+
+1. **Battery Care charge limit (`Full / 90% / 85% / 80%`, `5%` hysteresis) & Gentle charging (`250 mA`):**
+   - `m6-gaba-launch` pre-opens write-only `fd 73` (`/sys/class/power_supply/battery/chg_on`) and `fd 74` (`/sys/class/power_supply/battery/siop_level`) before remounting `/sys` `MS_RDONLY` and dropping capabilities (`CapEff=0`).
+   - Unlike `batt_slate_mode` (which forces `usb/online=0` and triggers USB disconnect/chime loops), writing `0` to `chg_on` opens the hardware PMIC charger switch (`battery/status=Discharging`, `sec-charger/status=Discharging`) while keeping `usb/online=1` intact. Charging pauses at `soc >= limit` and resumes only at `soc <= limit - 5%`, hiding the statusbar bolt and showing `Held at N% limit` in `Battery history`.
+   - `Gentle charging` writes `50` to `siop_level`, verified on hardware to reduce `sec-charger/current_now` from `400 mA` (`~0.33C`) to `250 mA` (`~0.21C` on the 1200 mAh Li-Po cell). Both `system-fiio-m6.c` (`power_off` / `system_reboot`) and `m6-gabagool.sh` (`m6_wait_player`) restore `chg_on=1`, `siop_level=100`, and `max_online_cpu=2` on exit.
+2. **Exynos 7270 Suspend-to-RAM (`Sleep when the screen is off`):**
+   - Pre-opened write-only `fd 76` (`/sys/class/rtc/rtc0/wakealarm` on `s2mp-rtc`) and `fd 77` (`/sys/power/state` `mem`) in `m6-gaba-launch`, paired with `m6_pcm_sleep_close()` to release the `audiolink` wakelock when idle. Verified zero kernel `capable()` blockers in `rtc_sysfs_set_wakealarm` and `state_store`, and zero active wakelocks when unplugged with Wi-Fi resting.
+3. **Dark-screen `CPU1` hotplug offline & log-sync pacing:**
+   - Pre-opened write-only `fd 75` (`/sys/power/cpuhotplug/max_online_cpu`). Entering `SL_POWER_DARK` writes `1`, verified on hardware to park `CPU1` offline (`cpu/online=0`, eliminating `CPU1` leakage, `mct_tick1`, and cross-core `IPI0` wakeups while `CPU0` decodes audio at `137 MHz`); waking writes `2` (`cpu/online=0-1`) before panel unblank. `m6_log_sync_worker` slows from `4 Hz` to `0.5 Hz` while dark. (Note: kernel `tpd_fb_state_change` already places the `ftall_ts` FocalTech touch IC into `0xA5=0x02` hardware sleep on `FB_BLANK_POWERDOWN`, and `10550000.adc`'s 40 IRQ/s is `switch_devices` headset/USB-CC detection and is intentionally preserved.)
+4. **Full `SCSC mx140` Wi-Fi radio power-down (`wlan0 down`) & 60 s battery rest:**
+   - Added `radio_off` / `radio_on` in `m6-wifi-broker` (terminating `udhcpc` cleanly before `ip link set wlan0 down` so BusyBox `ifconfig wlan0 0.0.0.0` never re-asserts `IFF_UP`), zero-fork `carrier=down` handling in `m6-dhcp-service.sh`, boot-time `wlan0` power-down when Wi-Fi is saved Off, and a `60 s` battery auto-rest delay (`30 s` in Low Battery Mode). Verified `flags=0x1002`, `scsc_wlbt` `0.00/s` while off/resting, and automatic `0x1003` + `COMPLETED` + IPv4 restoration on wake.
+5. **Eliminated 123 ms kernel `ttySAC2` UART `exception-trace` spinlocks:**
+   - Set `/proc/sys/debug/exception-trace=0` and `/proc/sys/kernel/printk="1 4 1 7"` in `m6-gabagool.sh`, and wrapped `m6-wpa_supplicant` and `m6-wifi-broker` with `m6-seccomp-wrap` (`Seccomp: 2`), eliminating 25-line 115200-baud UART register dumps on musl `*_time64` probes across all background services.
 
 ## 2026-12-20 — Unplugged Playback + Wi-Fi Battery Benchmark & Optimizations (`08ef1b24` → `b5ae76ad`)
 
@@ -216,8 +233,10 @@ arithmetic, and that missing nodes stay empty. It runs in
   kernel, so the profiler gates accumulated energy on
   `battery/status=Discharging`, not on `ac/online`. A row can still have a
   valid mW sample while charging; it adds no mWh.
-- Suspend does not exist on M6 yet; screen-off numbers are with the CPU
-  running, so they are an upper bound.
+- `Sleep when the screen is off` uses Exynos `mem` suspend via `fd 76`
+  (`s2mp-rtc` `wakealarm`) and `fd 77` (`/sys/power/state`) when dark, silent,
+  unplugged, and with Wi-Fi/BT resting; active playback numbers below are with
+  `CPU0` running (`CPU1` hotplugged offline while dark).
 
 ## Baseline table
 

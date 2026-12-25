@@ -556,6 +556,8 @@ struct user_settings
     int sloppy_lowbat;           /* Low Battery Mode: 0 (default) off, 1 on, 2 on by itself at 20 % (off again past 80 % on the cable) */
     int sloppy_lowbat_auto;      /* Low Battery Mode turns on by itself at this %: 0 never, 10, 20 (default), 30 */
     int sloppy_charge_light;     /* the light shows charging (red) and full (blue) with a cable in: 1 (default) on, 0 off */
+    int sloppy_charge_limit;     /* FiiO M6 charge stop %: 0 (default) Full, 90, 85, 80 (5% hysteresis) */
+    int sloppy_gentle_charge;    /* FiiO M6 gentle 250 mA charge via siop_level=50: 0 (default) off, 1 on */
     int sloppy_round_corners;    /* the screen's corners masked round: 0 (default) off, 1 on */
     int sloppy_clock_pos;        /* the status bar's clock: 0 (default) left, 1 centre, 2 right */
     int sloppy_np_album;         /* Now Playing: 0 (default) title and artist, 1 title, artist and album */

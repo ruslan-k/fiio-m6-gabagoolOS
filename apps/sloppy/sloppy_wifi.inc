@@ -447,7 +447,11 @@ static void dl_poll(void)
 /* The 2.4 GHz radio is a big draw on a 1150 mAh battery: with the screen dark
  * a while and nothing using the network, it powers down until the screen wakes.
  * The Wi-Fi setting itself never changes. */
+#ifdef FIIO_M6_LINUX
+#define WF_REST_AFTER_MS (60u * 1000u)
+#else
 #define WF_REST_AFTER_MS (3u * 60u * 1000u)
+#endif
 #define WF_REST_LOWBAT_MS 30000u        /* Low Battery Mode: so it can sleep after its minute */
 static uint32_t wf_dark_since;
 static bool dl_is_current(void);
@@ -1127,6 +1131,14 @@ static void wifi_startup(void)
             wf_power_retry_at = sl_ms() + 5000;
         }
     }
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    else {
+        /* m6-early-boot brings wlan0 up unconditionally; power down SCSC mx140
+         * when the user's saved Wi-Fi setting is Off. */
+        wf_arg_on = false;
+        (void)wf_begin(WF_JOB_POWER);
+    }
+#endif
 }
 
 /* the Settings row */

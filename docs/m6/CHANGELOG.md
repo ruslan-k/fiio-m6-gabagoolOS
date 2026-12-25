@@ -68,6 +68,44 @@ Changed:
       for startup `tagcache` checks, and off-thread `fsync()` in
       `m6_log_sync_worker` for `sloppy.log` and `last-song` (eliminating 130 ms
       track-change `fsync` hitches).
+- **Battery degradation protection & extended runtime optimizations:**
+  - **Battery Care charge limit & Gentle charging (`powermgmt-fiio-m6.c`,
+    `sloppy_settings.inc`, `sloppy_batlog.inc`, `sloppy.c`, `m6_gaba_launch.c`):**
+    Added `Charge to` (`Full` / `90%` / `85%` / `80%`) with a `5%` hysteresis
+    band controlling `/sys/class/power_supply/battery/chg_on` (`fd 73`) so
+    charging pauses cleanly (`battery/status=Discharging`, statusbar bolt
+    hidden, `Held at N% limit` in Battery history) while keeping `usb/online=1`
+    (no USB/ADB disconnect or unplug chimes), plus `Gentle charging` (`fd 74`
+    `/sys/class/power_supply/battery/siop_level=50`, lowering charge current
+    from `400 mA` to `250 mA` ~0.2C) and automatic hardware restoration on
+    shutdown/reboot/supervisor stop.
+  - **Suspend-to-RAM (`Sleep when the screen is off`) on FiiO M6 (`sloppy.c`,
+    `pcm-m6.c`, `m6_gaba_launch.c`):** Preserved write-only `fd 76`
+    (`/sys/class/rtc/rtc0/wakealarm` on `s2mp-rtc`) and `fd 77`
+    (`/sys/power/state` `mem`) across the `sys=ro` sandbox and released the
+    ES9018Q2C ALSA `audiolink` wakelock via `m6_pcm_sleep_close()` before
+    entering Exynos `mem` suspend when dark and silent on battery.
+  - **Dark-screen `CPU1` hotplug offline & log-worker throttle
+    (`powermgmt-fiio-m6.c`, `sloppy_power.inc`, `sloppy.c`):** Parks `CPU1`
+    offline via `/sys/power/cpuhotplug/max_online_cpu=1` (`fd 75`) whenever the
+    screen enters `SL_POWER_DARK` (eliminating `CPU1` leakage, `mct_tick1`, and
+    cross-core `IPI0` interrupts during dark audio decode on `CPU0` at 137 MHz)
+    and brings `CPU1` back online (`max_online_cpu=2`) before unblanking on wake;
+    relaxes `m6_log_sync_worker` from `4 Hz` to `0.5 Hz` while dark.
+  - **Full `SCSC mx140` Wi-Fi radio power-down & 60 s battery rest
+    (`m6-wifi-broker.c`, `m6-wifi-broker.sh`, `m6-dhcp-service.sh`,
+    `sloppy_net.c`, `sloppy_wifi.inc`):** Added `radio_off` / `radio_on` broker
+    actions that terminate `udhcpc` without triggering BusyBox `ifconfig 0.0.0.0`
+    `IFF_UP` re-wake, drop `wlan0` (`IFF_UP=0`, `0.00/s` `scsc_wlbt` IRQs, zero
+    `m6-dhcp-service.sh` forks), and shorten battery Wi-Fi auto-rest from
+    `180 s` to `60 s` (`30 s` in Low Battery Mode), while also powering down
+    `wlan0` at boot if Wi-Fi was saved Off.
+  - **Eliminated 123 ms kernel `ttySAC2` UART spinlocks (`m6-gabagool.sh`,
+    `m6-wifi-service.sh`, `m6-wifi-broker.sh`):** Disabled stock kernel
+    `/proc/sys/debug/exception-trace` (`0`), lowered serial console printk
+    threshold (`1 4 1 7`), wrapped `m6-wpa_supplicant` and `m6-wifi-broker`
+    with `m6-seccomp-wrap` (`Seccomp: 2`), and removed the stale `m6-link-up`
+    pre-supplicant wait in `m6-wifi-service.sh`.
 
 ## v1.6.3-m6 (2026-12-20 — upstream 1.6.3 sync, HTTPS/AID_INET, playback & Wi-Fi battery optimizations)
 

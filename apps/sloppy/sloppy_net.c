@@ -1039,16 +1039,20 @@ bool sl_net_wifi_power(bool on)
 #ifdef FIIO_M6_LINUX
     wifi_last_error = NULL;
     if (!on) {
-        if (!wpa_ok("disconnect", NULL, NULL, NULL)) {
-            wifi_last_error = "Wi-Fi disconnect failed";
+        if (!wpa_ok("radio_off", NULL, NULL, NULL) &&
+            !wpa_ok("disconnect", NULL, NULL, NULL)) {
+            wifi_last_error = "Wi-Fi radio off failed";
             return false;
         }
         return true;
     }
-    /* Re-enable saved networks and ask supplicant to reconnect if any exist;
-     * succeed whenever the supplicant answers so scan works even with 0 saved APs. */
-    (void)wpa_ok("enable_network", "all", NULL, NULL);
-    (void)wpa_ok("reconnect", NULL, NULL, NULL);
+    /* Power wlan0 back up via the root broker, re-enable saved networks, and
+     * ask supplicant to reconnect if any exist; succeed whenever the supplicant
+     * answers so scan works even with 0 saved APs. */
+    if (!wpa_ok("radio_on", NULL, NULL, NULL)) {
+        (void)wpa_ok("enable_network", "all", NULL, NULL);
+        (void)wpa_ok("reconnect", NULL, NULL, NULL);
+    }
     if (!wpa_ready()) {
         wifi_last_error = "wpa_supplicant did not answer";
         return false;
@@ -1186,9 +1190,25 @@ static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
     if (state) state[0] = '\0';
 #if defined(FIIO_M6_LINUX)
     /* One line saying which early exit fired: "unavailable" on the page cannot
-     * tell a missing interface from a supplicant that never answered. */
+     * tell a missing interface from a supplicant that never answered.
+     * Check IFF_UP (bit 0 of /sys/class/net/wlan0/flags) first so a resting or
+     * switched-off radio reports s->on=false without waking wpa_supplicant. */
     {
         int have_net = access("/sys/class/net/wlan0", F_OK) == 0;
+        if (have_net)
+        {
+            FILE *ff = fopen("/sys/class/net/wlan0/flags", "r");
+            if (ff)
+            {
+                unsigned int fl = 1;
+                if (fscanf(ff, "%x", &fl) == 1 && !(fl & 1u))
+                {
+                    fclose(ff);
+                    return;
+                }
+                fclose(ff);
+            }
+        }
         int rc = have_net ? wpa(out, sizeof out, "status", NULL, NULL, NULL) : -1;
         sl_log("wifi status: netsys=%d rc=%d state=%d", have_net, rc,
                strstr(out, "wpa_state=") != NULL);

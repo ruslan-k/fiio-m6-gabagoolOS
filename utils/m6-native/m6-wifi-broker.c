@@ -220,6 +220,48 @@ static int wpa_talk(const char *cmd, char *out, size_t cap)
     return 0;
 }
 
+static void wlan_link_set(bool up)
+{
+    /* Skip privileged netdev mutation when running under host mock socket tests */
+    const char *mock = getenv("M6_WPA_SOCK");
+    if ((mock && mock[0]) || access("/sys/class/net/wlan0", F_OK) != 0)
+        return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) { dup2(devnull, 0); dup2(devnull, 1); dup2(devnull, 2); if (devnull > 2) close(devnull); }
+        if (!up) {
+            /* Terminate udhcpc first without racing its async `ifconfig wlan0 0.0.0.0`
+             * deconfig script (BusyBox `ifconfig <if> 0.0.0.0` implicitly sets IFF_UP
+             * and would re-power the SCSC Maxwell radio right after `link set down`). */
+            execl("/bin/sh", "sh", "-c",
+                  "killall -KILL udhcpc 2>/dev/null || true; "
+                  "ip addr flush dev wlan0 2>/dev/null || true; "
+                  "ip link set wlan0 down 2>/dev/null || /sbin/ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null || true",
+                  (char *)NULL);
+        } else {
+            execl("/bin/sh", "sh", "-c",
+                  "ip link set wlan0 up 2>/dev/null || /sbin/ip link set wlan0 up 2>/dev/null || ifconfig wlan0 up 2>/dev/null || true",
+                  (char *)NULL);
+        }
+        _exit(127);
+    } else if (pid > 0) {
+        int st = 0;
+        waitpid(pid, &st, 0);
+    }
+    if (up) {
+        for (int i = 0; i < 30; i++) {
+            FILE *ff = fopen("/sys/class/net/wlan0/flags", "r");
+            unsigned int fl = 0;
+            bool ok = ff && fscanf(ff, "%x", &fl) == 1 && (fl & 1u);
+            if (ff) fclose(ff);
+            if (ok) break;
+            struct timespec ts = { 0, 50000000L };
+            nanosleep(&ts, NULL);
+        }
+    }
+}
+
 static void dhcp_kick(void)
 {
     if (access("/data/misc/wifi/sockets/wlan0", F_OK) == 0 &&
@@ -292,11 +334,15 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
     char cmd[1024];
     cmd[0] = '\0';
     bool valid = ok2 && ok3 && ok4;
-    bool is_dhcp = false;
+    bool is_dhcp = false, is_radio_off = false, is_radio_on = false;
 
     if (valid) {
         if (!strcmp(op, "dhcp")) {
             is_dhcp = true;
+        } else if (!strcmp(op, "radio_off")) {
+            is_radio_off = true;
+        } else if (!strcmp(op, "radio_on")) {
+            is_radio_on = true;
         } else if (!strcmp(op, "status") || !strcmp(op, "scan") || !strcmp(op, "scan_results") ||
                    !strcmp(op, "list_networks") || !strcmp(op, "disconnect") || !strcmp(op, "reconnect") ||
                    !strcmp(op, "save_config") || !strcmp(op, "add_network")) {
@@ -335,6 +381,25 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
     if (is_dhcp) {
         dhcp_kick();
         write_reply(base, id, "OK\n");
+        return true;
+    }
+
+    if (is_radio_off) {
+        char out[256];
+        (void)wpa_talk("DISCONNECT", out, sizeof out);
+        wlan_link_set(false);
+        write_reply(base, id, "OK\n");
+        return true;
+    }
+
+    if (is_radio_on) {
+        char out[256];
+        wlan_link_set(true);
+        (void)wpa_talk("ENABLE_NETWORK all", out, sizeof out);
+        int rc = wpa_talk("RECONNECT", out, sizeof out);
+        if (rc != 0) rc = wpa_talk("PING", out, sizeof out);
+        if (rc == 0) dhcp_kick();
+        write_reply(base, id, rc == 0 ? "OK\n" : "FAIL\n");
         return true;
     }
 

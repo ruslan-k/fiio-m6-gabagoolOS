@@ -17,6 +17,7 @@
 #include "mv.h"
 #include "font.h"
 #include "power.h"
+#include "powermgmt.h"
 #include "button.h"
 #include "backlight-target.h"
 #include "lcd.h"
@@ -72,6 +73,7 @@ static void sig_handler(int sig, siginfo_t *siginfo, void *context)
 
 void power_off(void)
 {
+    m6_power_restore_all();
     backlight_hw_off();
     sync();
     _exit(80); /* the capless player cannot power off the host; root supervisor does */
@@ -102,6 +104,7 @@ void system_init(void)
 
 void system_reboot(void)
 {
+    m6_power_restore_all();
     backlight_hw_off();
     sync();
     _exit(81); /* root supervisor handles reboot outside the PID namespace */

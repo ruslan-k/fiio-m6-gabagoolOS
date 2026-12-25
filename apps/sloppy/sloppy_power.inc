@@ -337,11 +337,13 @@ static void sl_power_apply(void)
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
             if (!sl_tap_wake_on())
                 touchscreen_enable(false);
+            m6_power_set_dark(true);
 #endif
         }
         else
         {
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+            m6_power_set_dark(false);
             touchscreen_enable(true);
 #endif
             backlight_on_ignore(false, 0);
@@ -363,6 +365,10 @@ static void sl_power_restore_display(void)
 {
     /* Restore the current user settings, so changes made during this
      * session are honored when the classic UI takes ownership again. */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    m6_power_set_dark(false);
+    touchscreen_enable(true);
+#endif
     sl_power_set_drawing(true);
     sl_power_wake_pending = false;
     backlight_on_ignore(false, 0);

@@ -151,4 +151,96 @@ row=$(sed -n 2p "$OUT")
     || { echo "power-profile-test: FAIL pcm status: $row" >&2; exit 1; }
 rm -rf "$R/proc/asound"
 
-echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, both discharge signs, sec-fuelgauge mA, pcm status, energy)"
+# 10. FiiO M6 charge-limit 5% hysteresis, gentle charging, dark CPU1 hotplug, and exit restore
+cat > "$work/chg_test.c" <<'EOF'
+#include <assert.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include "powermgmt.h"
+
+static void check_file(const char *p, const char *want)
+{
+    char buf[32] = {0};
+    int fd = open(p, O_RDONLY);
+    assert(fd >= 0);
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    assert(n > 0);
+    char *nl = strchr(buf, '\n');
+    if (nl) nl[1] = '\0';
+    assert(strcmp(buf, want) == 0);
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 4);
+    int f_chg = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int f_siop = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int f_cpu = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(f_chg >= 0 && f_siop >= 0 && f_cpu >= 0);
+    assert(dup2(f_chg, 73) == 73);
+    assert(dup2(f_siop, 74) == 74);
+    assert(dup2(f_cpu, 75) == 75);
+    close(f_chg); close(f_siop); close(f_cpu);
+
+    /* Pure hysteresis transitions */
+    assert(m6_charge_should_enable(80, 79, true, true) == true);
+    assert(m6_charge_should_enable(80, 80, true, true) == false);
+    assert(m6_charge_should_enable(80, 78, true, false) == false);
+    assert(m6_charge_should_enable(80, 76, true, false) == false);
+    assert(m6_charge_should_enable(80, 75, true, false) == true);
+    assert(m6_charge_should_enable(85, 85, true, true) == false);
+    assert(m6_charge_should_enable(85, 81, true, false) == false);
+    assert(m6_charge_should_enable(85, 80, true, false) == true);
+    assert(m6_charge_should_enable(90, 90, true, true) == false);
+    assert(m6_charge_should_enable(90, 85, true, false) == true);
+    assert(m6_charge_should_enable(0, 100, true, false) == true);
+    assert(m6_charge_should_enable(80, 95, false, false) == true);
+
+    /* Hardware fd writes + state tracking */
+    assert(!m6_power_charge_tick(80, 1, 79, true, true));
+    check_file(argv[1], "1\n");
+    check_file(argv[2], "50\n");
+
+    /* Reaching 80% pauses charging */
+    assert(m6_power_charge_tick(80, 1, 80, true, false));
+    assert(!m6_power_charge_enabled());
+    check_file(argv[1], "0\n");
+
+    /* 77% stays paused inside 5% hysteresis band */
+    assert(!m6_power_charge_tick(80, 1, 77, true, false));
+    assert(!m6_power_charge_enabled());
+    check_file(argv[1], "0\n");
+
+    /* Dropping to 75% resumes charging */
+    assert(m6_power_charge_tick(80, 0, 75, true, false));
+    assert(m6_power_charge_enabled());
+    check_file(argv[1], "1\n");
+    check_file(argv[2], "100\n");
+
+    /* Dark single-core hotplug and exit restore */
+    m6_power_set_dark(true);
+    check_file(argv[3], "1\n");
+    m6_power_charge_tick(80, 1, 85, true, false);
+    check_file(argv[1], "0\n");
+    check_file(argv[2], "50\n");
+
+    m6_power_restore_all();
+    check_file(argv[1], "1\n");
+    check_file(argv[2], "100\n");
+    check_file(argv[3], "2\n");
+    return 0;
+}
+EOF
+mkdir -p "$work/inc"
+: > "$work/inc/powermgmt-target.h"
+gcc -O2 -Wall -Wextra -Werror -D__CONFIG_H__ -D__POWER_H__ -DINIT_ATTR= -DFIIO_M6_LINUX -DHAVE_SLOPPY_UI \
+    -I"$work/inc" -Ifirmware/export \
+    "$work/chg_test.c" firmware/target/hosted/fiio/fiio_m6/powermgmt-fiio-m6.c \
+    -o "$work/chg_test"
+"$work/chg_test" "$work/chg_on" "$work/siop" "$work/cpumax"
+
+echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, both discharge signs, sec-fuelgauge mA, pcm status, energy, m6 charge limit)"

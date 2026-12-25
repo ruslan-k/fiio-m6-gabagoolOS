@@ -22,10 +22,11 @@ while :; do
     # Fast zero-fork path: when wlan0 has no carrier (Wi-Fi off or resting),
     # sleep cleanly without forking ip/sed/pgrep; when carrier is up and the
     # lease + resolv.conf are already recorded, stay on the 60 s cadence.
-    if [ -r /sys/class/net/wlan0/carrier ]; then
+    if [ -e /sys/class/net/wlan0/carrier ]; then
         carrier=""
-        read -r carrier < /sys/class/net/wlan0/carrier 2>/dev/null || carrier=""
-        if [ "$carrier" = 0 ]; then
+        read -r carrier < /sys/class/net/wlan0/carrier 2>/dev/null || carrier="down"
+        if [ "$carrier" = 0 ] || [ "$carrier" = down ]; then
+            [ -e /run/m6-dhcp.had ] && rm -f /run/m6-dhcp.had
             sleep 10
             continue
         fi

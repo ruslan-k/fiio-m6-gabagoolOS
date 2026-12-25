@@ -136,6 +136,26 @@ done
 grep -q '^id=102$' "$TMP/ipc/res/reply"
 grep -q '^FAIL$' "$TMP/ipc/res/reply"
 
+# radio_off and radio_on ops in shell broker
+mkdir -p "$TMP/ipc/req/.tmp.103"
+mv "$TMP/ipc/req/.tmp.103" "$TMP/ipc/req/103.radio_off"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    grep -q '^id=103$' "$TMP/ipc/res/reply" 2>/dev/null && break
+    sleep 0.1
+done
+grep -q '^OK$' "$TMP/ipc/res/reply"
+grep -q '^disconnect$' "$TEST_LOG"
+
+mkdir -p "$TMP/ipc/req/.tmp.104"
+mv "$TMP/ipc/req/.tmp.104" "$TMP/ipc/req/104.radio_on"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    grep -q '^id=104$' "$TMP/ipc/res/reply" 2>/dev/null && break
+    sleep 0.1
+done
+grep -q '^OK$' "$TMP/ipc/res/reply"
+grep -q '^enable_network all$' "$TEST_LOG"
+grep -q '^reconnect$' "$TEST_LOG"
+
 # 3. Test native C inotify m6-wifi-broker.c and m6-deploy-watch.c
 gcc -O2 -Wall -Wextra -Werror utils/m6-native/m6-wifi-broker.c -o "$TMP/m6-wifi-broker"
 gcc -O2 -Wall -Wextra -Werror utils/m6-native/m6-deploy-watch.c -o "$TMP/m6-deploy-watch"
@@ -218,6 +238,29 @@ try:
             break
         time.sleep(0.01)
     assert body == "id=202\nFAIL\n", f"bad reject reply: {body!r}"
+
+    # radio_off and radio_on ops in C broker
+    roff = os.path.join(ipc, "req", ".tmp.203")
+    os.makedirs(roff)
+    os.rename(roff, os.path.join(ipc, "req", "203.radio_off"))
+    for _ in range(50):
+        body = open(reply_path).read()
+        if "id=203\n" in body:
+            break
+        time.sleep(0.01)
+    assert body == "id=203\nOK\n", f"bad radio_off reply: {body!r}"
+    assert "DISCONNECT" in seen, seen
+
+    ron = os.path.join(ipc, "req", ".tmp.204")
+    os.makedirs(ron)
+    os.rename(ron, os.path.join(ipc, "req", "204.radio_on"))
+    for _ in range(50):
+        body = open(reply_path).read()
+        if "id=204\n" in body:
+            break
+        time.sleep(0.01)
+    assert body == "id=204\nOK\n", f"bad radio_on reply: {body!r}"
+    assert "ENABLE_NETWORK all" in seen and "RECONNECT" in seen, seen
 
     # Test m6-deploy-watch stops a child process as soon as stop file appears
     sleeper = subprocess.Popen(["sleep", "30"])

@@ -5116,6 +5116,10 @@ static void statusbar_update(void)
     else lv_obj_align_to(sb_radio, sb_batt, LV_ALIGN_OUT_LEFT_MID, -10, 0);
 #if CONFIG_CHARGING
     bool charging = charger_inserted();
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    if (charging && !m6_power_charge_enabled())
+        charging = false;
+#endif
 #else
     bool charging = false;
 #endif
@@ -11595,6 +11599,20 @@ static long sl_sleep_secs(int poweroff_min, long dark_s)
 }
 static bool sleep_test_put(const char *path, const char *v)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    int sfd = !strcmp(path, SLEEP_TEST_ALARM) ? 76 :
+              !strcmp(path, "/sys/power/state") ? 77 : -1;
+    if (sfd >= 0)
+    {
+        int fl = fcntl(sfd, F_GETFL);
+        if (fl >= 0 && (fl & O_ACCMODE) == O_WRONLY)
+        {
+            size_t n = strlen(v);
+            (void)lseek(sfd, 0, SEEK_SET);
+            return write(sfd, v, n) == (ssize_t)n;
+        }
+    }
+#endif
     FILE *fp = fopen(path, "w");
     if (!fp) return false;
     bool ok = fputs(v, fp) >= 0;
@@ -11785,6 +11803,9 @@ static void sl_sleep_tick(void)
     lcd_sleep();                         /* the panel and the touch controller off: woken, the backlight's way back unblanks them */
     if (audio_status() == 0) closed = pcm_alsa_sleep(true);
     unbound = usb_sleep_unbind(true);
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    extern bool m6_pcm_sleep_close(void);
+    if (audio_status() == 0) closed = m6_pcm_sleep_close();
 #endif
 #ifdef SL_BATTERY_TRIAL
     sl_log("sleep %d: panel off, sound device %s, USB %s", sl_sleep_n + 1,
@@ -11829,6 +11850,8 @@ static void sl_sleep_tick(void)
     sl_sleep_next_ms = sl_ms() + SL_SLEEP_AGAIN_MS;
 #if defined(HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT) && !defined(SIMULATOR)
     if (global_settings.hiby_charge_current) set_charge_current(global_settings.hiby_charge_current);   /* in case waking undid it */
+#elif defined(FIIO_M6_LINUX)
+    m6_charge_apply(true);
 #endif
     usb_check_ms = (sl_ms() + 3000) | 1;   /* a cable put in while it slept: USB looked at once it settled */
     if (!alarm)
@@ -11908,6 +11931,30 @@ static void sl_battery_empty(int level, bool charging)
     bat_empty_ms = 0;                    /* not off (the database was busy): count again */
 }
 
+#ifdef FIIO_M6_LINUX
+static void m6_charge_apply(bool force)
+{
+#ifdef SIMULATOR
+    (void)force;
+#else
+#if CONFIG_CHARGING
+    bool cable = charger_inserted() || usb_inserted();
+#else
+    bool cable = false;
+#endif
+    int soc = battery_level();
+    int lim = global_settings.sloppy_charge_limit;
+    int gentle = global_settings.sloppy_gentle_charge;
+    bool flipped = m6_power_charge_tick(lim, gentle, soc, cable, force);
+    if (flipped)
+        sl_log("power: charge limit %d%% at %d%% (cable %d) -> charging %s",
+               lim, soc, (int)cable, m6_power_charge_enabled() ? "enabled" : "paused");
+    if ((flipped || force) && sb_batt)
+        statusbar_update();
+#endif
+}
+#endif
+
 /* Low Battery Mode: screen at most half as bright and dark after 30 s, no snow or Santa; dark, the
  * player sleeps after a minute and Wi-Fi rests after 30 s. Turned on by itself at the chosen 10, 20
  * or 30 % off the cable, it says so, and turns off once charged past 80 %. */
@@ -11916,9 +11963,14 @@ static void lowbat_tick(int level, bool cable)
     static int last = -1;
     if (level <= 0) return;              /* no reading yet */
     int was = global_settings.sloppy_lowbat, at = global_settings.sloppy_lowbat_auto;
+    int clear_at = 80;
+#ifdef FIIO_M6_LINUX
+    if (global_settings.sloppy_charge_limit > 0 && global_settings.sloppy_charge_limit < clear_at)
+        clear_at = global_settings.sloppy_charge_limit;
+#endif
     if (!was && at > 0 && !cable && level <= at && (last < 0 || last > at))
         global_settings.sloppy_lowbat = 2;
-    else if (was == 2 && cable && level >= 80)
+    else if (was == 2 && cable && level >= clear_at)
         global_settings.sloppy_lowbat = 0;
     last = level;
     if (global_settings.sloppy_lowbat != was)
@@ -11989,6 +12041,9 @@ static void periodic(lv_timer_t *t)
     power_sounds(battery_level(), charger_inserted());
     sl_battery_empty(battery_level(), charger_inserted());
     lowbat_tick(battery_level(), charger_inserted());
+#ifdef FIIO_M6_LINUX
+    m6_charge_apply(false);
+#endif
 #if defined(HAVE_GENERAL_PURPOSE_LED) && defined(HIBY_R1) && !defined(SIMULATOR)
     {   /* the charging light: red while it charges, blue when full or held at the limit; switched off, the LED indicator as with no cable */
         static long led_next;
@@ -12479,7 +12534,7 @@ static void *m6_log_sync_worker(void *arg)
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
     for (;;)
     {
-        usleep(250000);
+        usleep(wallpaper_screen_dark ? 2000000 : 250000);
         sl_log_sync(sl_ms());
         if (__atomic_exchange_n(&m6_saved_song_unsynced, 0, __ATOMIC_ACQ_REL))
         {
@@ -12677,6 +12732,9 @@ static void sloppy_run(void)
         sl_art_init();
         sloppy_boot_mark("covers");
         settings_startup();
+#ifdef FIIO_M6_LINUX
+        m6_charge_apply(true);
+#endif
         sloppy_boot_mark("startup");
         styles_retheme();                /* the settings are read by now */
         home_intro_ms = 60;              /* the tiles rush in as the splash dissolves */

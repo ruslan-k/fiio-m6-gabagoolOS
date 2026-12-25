@@ -3462,6 +3462,22 @@ static void tp_gentle(int on)
     set_charge_current(global_settings.hiby_charge_current);
 #endif
 }
+#elif defined(FIIO_M6_LINUX)
+static void m6_charge_apply(bool force);
+static const int tp_m6_care_limit[] = { 0, 90, 85, 80 };
+static void tp_m6_care(int i)
+{
+    if (i < 0 || i >= (int)ARRAYLEN(tp_m6_care_limit)) return;
+    global_settings.sloppy_charge_limit = tp_m6_care_limit[i];
+    settings_save();
+    m6_charge_apply(true);
+}
+static void tp_m6_gentle(int on)
+{
+    global_settings.sloppy_gentle_charge = on ? 1 : 0;
+    settings_save();
+    m6_charge_apply(true);
+}
 #endif
 #if defined(HAVE_USB_POWER) && !defined(USB_NONE) && !defined(SIMULATOR)
 /* The fourth choice makes the player a USB sound card: charge-only USB
@@ -3534,6 +3550,15 @@ static void time_power_page(void)
     opt_chips(c, care_names, ARRAYLEN(tp_care_limit), care, tp_care);
     opt_switch(c, "Gentle charging", global_settings.hiby_charge_current != 0, tp_gentle);
     opt_note(body, "Gentle charging fills the battery at 500 mA instead of 700: slower, and easier on it.");
+#elif defined(FIIO_M6_LINUX)
+    opt_label(c, "Charge to");
+    static const char *const m6_care_names[] = { "Full", "90%", "85%", "80%" };
+    int m6_care = 0;
+    for (int i = 0; i < (int)ARRAYLEN(tp_m6_care_limit); i++)
+        if (tp_m6_care_limit[i] == global_settings.sloppy_charge_limit) m6_care = i;
+    opt_chips(c, m6_care_names, ARRAYLEN(tp_m6_care_limit), m6_care, tp_m6_care);
+    opt_switch(c, "Gentle charging", global_settings.sloppy_gentle_charge != 0, tp_m6_gentle);
+    opt_note(body, "Gentle charging fills the battery at 250 mA instead of 400: slower, and easier on it.");
 #endif
     opt_note(body, "Low Battery Mode dims the screen, turns it off after 30 seconds, lets the player sleep sooner and stops the snow. When it turns on by itself, it turns off again once charged past 80%.");
     bl_card(body);
