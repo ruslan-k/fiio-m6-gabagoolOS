@@ -103,7 +103,9 @@ static bool sr_build_pool(int seed)
     if (fd >= 0)
     {
         char line[SP_FIELD];
-        while (ntop < SR_TOP_MAX && read_line(fd, line, sizeof line) > 0)
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, fd);
+        while (ntop < SR_TOP_MAX && sl_lbuf_line(&lb, line, sizeof line) > 0)
             if (line[0] && line[0] != '#')
             {
                 sp_artist_norm(line, strlen(line), top[ntop], sizeof top[0]);
@@ -247,7 +249,9 @@ static void sr_resume(void)
     char path[MAX_PATH];
     int fd = open(SR_SAVE, O_RDONLY);
     if (fd < 0) return;
-    int got = read_line(fd, path, sizeof path);
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, fd);
+    int got = sl_lbuf_line(&lb, path, sizeof path);
     close(fd);
     struct playlist_track_info info;
     int seed = got > 0 ? sl_lib_find_path(path) : -1;

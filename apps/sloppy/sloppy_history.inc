@@ -171,6 +171,35 @@ static int hist_key_cmp(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+static struct hist_key *hist_keys_cache;
+static int hist_keys_n;
+static unsigned hist_keys_epoch;
+static uint32_t hist_keys_fp;
+static const struct sl_track *hist_keys_tracks;
+static const struct hist_key *hist_keys_ensure(int n)
+{
+    if (n <= 0) return NULL;
+    uint32_t fp = sl_track_hist_hash(0) ^ (sl_track_hist_hash(n - 1) << 1);
+    if (hist_keys_cache && hist_keys_n == n &&
+        hist_keys_epoch == lib_epoch && hist_keys_tracks == sl_lib.tracks &&
+        hist_keys_fp == fp)
+        return hist_keys_cache;
+    free(hist_keys_cache);
+    hist_keys_cache = malloc((size_t)n * sizeof *hist_keys_cache);
+    if (!hist_keys_cache) { hist_keys_n = 0; hist_keys_tracks = NULL; hist_keys_fp = 0; return NULL; }
+    for (int i = 0; i < n; i++)
+    {
+        hist_keys_cache[i].hash = sl_track_hist_hash(i);
+        hist_keys_cache[i].track = i;
+    }
+    qsort(hist_keys_cache, (size_t)n, sizeof *hist_keys_cache, hist_key_cmp);
+    hist_keys_n = n;
+    hist_keys_epoch = lib_epoch;
+    hist_keys_fp = fp;
+    hist_keys_tracks = sl_lib.tracks;
+    return hist_keys_cache;
+}
+
 static void hist_view_free(struct hist_view *v)
 {
     if (!v) return;
@@ -226,11 +255,9 @@ static struct hist_view *hist_view_load(void)
         if (v->plays[i].ms > 3u * 3600u * 1000u) v->plays[i].ms = 3u * 3600u * 1000u;
     if (!v->n) return v;
 
-    struct hist_key *keys = malloc((n ? n : 1) * sizeof *keys);
+    const struct hist_key *keys = hist_keys_ensure(n);
     v->track = malloc(v->n * sizeof *v->track);
-    if (!keys || !v->track) { free(keys); hist_view_free(v); return NULL; }
-    for (int i = 0; i < n; i++) { keys[i].hash = sl_track_hist_hash(i); keys[i].track = i; }
-    qsort(keys, n, sizeof *keys, hist_key_cmp);
+    if ((n && !keys) || !v->track) { hist_view_free(v); return NULL; }
     for (int i = 0; i < v->n; i++)
     {
         const struct sl_play *p = &v->plays[i];
@@ -248,7 +275,6 @@ static struct hist_view *hist_view_load(void)
             v->first_when = p->when;
         if ((i & 4095) == 4095) yield();
     }
-    free(keys);
     return v;
 }
 
@@ -326,6 +352,29 @@ static int smart_build(const struct hist_view *v, int kind, uint32_t now, int **
     int max = kind == SMART_UNPLAYED ? 500 : HIST_LIST_MAX;
     if (total) *total = count;
     return count < max ? count : max;
+}
+/* Single-pass smart playlist counts for For you: zero allocations, zero sorts. */
+static void smart_counts(const struct hist_view *v, uint32_t now, int counts[SMART_COUNT], int totals[SMART_COUNT])
+{
+    int n = sl_lib.n_tracks;
+    bool clock_ok = now >= SL_HIST_VALID_CLOCK;
+    for (int k = 0; k < SMART_COUNT; k++) totals[k] = 0;
+    for (int t = 0; t < n; t++)
+    {
+        if (ts_blocked_track(t)) continue;
+        if (sl_lib.tracks[t].added > 0) totals[SMART_ADDED]++;
+        if (v->count[t] > 0) totals[SMART_MOST]++;
+        else totals[SMART_UNPLAYED]++;
+        if (v->last[t] > 0) totals[SMART_RECENT]++;
+        if (clock_ok && v->count[t] >= 3 && v->last[t] >= SL_HIST_VALID_CLOCK &&
+            v->last[t] < now && now - v->last[t] > 182u * 86400u)
+            totals[SMART_FORGOTTEN]++;
+    }
+    for (int k = 0; k < SMART_COUNT; k++)
+    {
+        int max = k == SMART_UNPLAYED ? 500 : HIST_LIST_MAX;
+        counts[k] = totals[k] < max ? totals[k] : max;
+    }
 }
 
 static void smart_play_cb(lv_event_t *e)
@@ -821,12 +870,7 @@ static void foryou_page(void)
     if (!v) { toast_warn("Not enough memory for your history"); return; }
     uint32_t now = hist_clock();
     int counts[SMART_COUNT], totals[SMART_COUNT];
-    for (int k = 0; k < SMART_COUNT; k++)
-    {
-        int *list = NULL;
-        counts[k] = smart_build(v, k, now, &list, &totals[k]);
-        free(list);
-    }
+    smart_counts(v, now, counts, totals);
     uint64_t ms = 0;
     int year = wrapped_this_year();
     for (int i = 0; i < v->n; i++)

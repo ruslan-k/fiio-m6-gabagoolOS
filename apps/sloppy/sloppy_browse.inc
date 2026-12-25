@@ -199,7 +199,9 @@ static int pls_read(const char *path, int **out, int *missing)
     /* PLS_MAX lines looked up, found or not: a Windows list of C:\ paths,
      * or a big binary file named .m3u8, cost a card lookup a line on the
      * screen's thread and froze it for as long as it was long */
-    for (bool first = true; list && n + *missing < PLS_MAX && read_line(fd, line, sizeof line) > 0; first = false)
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, fd);
+    for (bool first = true; list && n + *missing < PLS_MAX && sl_lbuf_line(&lb, line, sizeof line) > 0; first = false)
     {
         char *l = line;
         if (first && (unsigned char)l[0] == 0xef && (unsigned char)l[1] == 0xbb && (unsigned char)l[2] == 0xbf) l += 3;
@@ -403,7 +405,9 @@ static void pls_count_cb(lv_timer_t *t)
     int k = pls_count_at++;
     int fd = open(pls_count_paths[k], O_RDONLY), n = 0;
     char line[MAX_PATH];
-    for (long lines = 0; fd >= 0 && lines < 20000 && read_line(fd, line, sizeof line) > 0; lines++)
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, fd);
+    for (long lines = 0; fd >= 0 && lines < 20000 && sl_lbuf_line(&lb, line, sizeof line) > 0; lines++)
     {
         const char *l = line;
         if (!lines && (unsigned char)l[0] == 0xef && (unsigned char)l[1] == 0xbb && (unsigned char)l[2] == 0xbf) l += 3;

@@ -1,6 +1,6 @@
 # GabagoolOS for FiiO M6
 
-**GabagoolOS 1.6.3 ("Woke up this morning")** ported to the **FiiO M6** portable audio player (Exynos 7270, 480×800 DSI display, ESS ES9018Q2C DAC, SCSC Wi-Fi/Bluetooth).
+**GabagoolOS 1.6.5 ("Woke up this morning")** ported to the **FiiO M6** portable audio player (Exynos 7270, 480×800 DSI display, ESS ES9018Q2C DAC, SCSC Wi-Fi/Bluetooth).
 
 > **Target device notice:** This repository (`ruslan-k/fiio-m6-gabagoolOS`, branch `main`) is the **FiiO M6 port** of GabagoolOS. **Do not download or flash HiBy R1 `.upt` firmware images on a FiiO M6.** M6 builds and releases live exclusively at [ruslan-k/fiio-m6-gabagoolOS/releases](https://github.com/ruslan-k/fiio-m6-gabagoolOS/releases).
 
@@ -8,8 +8,8 @@
 
 | Area | Status | Notes |
 |---|---|---|
-| Core UI & Upstream 1.6.3 | Verified on hardware | 480×800 LVGL UI (`FiiO M6 · Woke up this morning`, v1.6.3), Cassette Tape deck, Lake visualizer, Themes & Comic themes, Low Battery Mode, **Offline Radio** & **Online Radio** main Music tiles with theme-matched vector icons (`Playlists` & `Loved` in lower menu), Spin-the-Globe Internet Radio, on-demand `.slf` font packs, automatic `.gabagoolos-m6/sloppy` → `gabagool` migration, full-layer composited screenshots, touchscreen + physical buttons |
-| Performance & Power | Optimized & verified on hardware | 60 Hz DSI vsync (`p50 = 16 ms`, `p95 = 17 ms`), bit-exact 2×-unrolled NEON RGB565→RGBA8888 blit, `-O3` LVGL on ARM, lazy 1.5 MiB shadow buffer, native C `inotify` `m6-wifi-broker` & `m6-deploy-watch` (0.00% idle CPU, 0 forks/s), SSH-aware Wi-Fi auto-rest, 5× faster Tagcache indexing (32 KiB write buffer, silent boot without classic DB prompt), dark-playback 100→20 Hz tick coalescing & 1 Hz dark loop: **~16.8–17.8 h** estimated dark wired runtime (`−67.6 mA` mean), min-freq `137 MHz` **90.5%**, `scsc_wlbt` **0.00/s** |
+| Core UI & Upstream 1.6.5 | Verified on hardware | 480×800 LVGL UI (`FiiO M6 · Woke up this morning`, v1.6.5), Cassette Tape deck, Lake visualizer, Themes & Comic themes, Low Battery Mode, **Offline Radio** & **Online Radio** main Music tiles with theme-matched vector icons (`Playlists` & `Loved` in lower menu), Spin-the-Globe Internet Radio, on-demand `.slf` font packs, automatic `.gabagoolos-m6/sloppy` → `gabagool` migration, full-layer composited screenshots, touchscreen + physical buttons |
+| Performance & Power | Optimized & verified on hardware | 60 Hz DSI vsync (`12.8 ms` mean active frame across 96-gesture 25-screen sweep, `0` wake stalls), async DECON `FBIOBLANK` panel worker (`784–1,322 ms` wake freeze → `0 ms`), async `m6pcm` ES9018Q2C DAC open/prepare (`~240 ms` UI-sound open stall → `0 ms`), live NEON two-page transitions (`310 → 55.6 ms` worst back transition, `26.3 ms` warm), `120 ms` touch/key `cpufreq` `boostpulse`, O(1) `Offline Radio` hash-table catalog + virtualized lists (`457 → 95 ms` cold / `29 ms` warm), pre-folded `Search` arena, cached single-pass `For you` counts (`244 → 105 ms`), async `m6_log_sync_worker` & `find_worker` cover lookup, dark-playback 100→20 Hz tick coalescing & 1 Hz dark loop: **~16.8–17.8 h** estimated dark wired runtime (`−67.6 mA` mean), min-freq `137 MHz` **90.5%**, `scsc_wlbt` **0.00/s** |
 | Analog Audio (3.5 mm) | Verified on hardware | MP3 (44.1/48 kHz), FLAC, M4A/ALAC, Ogg Vorbis; hardware transport buttons, ES9018 idle shutdown (`pcm=closed`) & instant resume, paced ALSA ring fill, 0 PCM underruns |
 | Bluetooth Audio (A2DP) | Verified on hardware | `m6_bt` supervisor, zero-wakeup OFF state, live `/dev/scsc_h4_0` scan & teardown (0 orphans/zombies), PCM tap gated on active Bluetooth. Backend binary built locally due to BTstack licence (see [Known Limitations](#known-limitations)) |
 | Wi-Fi, mDNS, Subsonic & Radio | Verified on hardware | Native C `inotify` `m6-wifi-broker` (<10 ms IPC RTT, 0 forks/s idle), zero-daemon RFC 6762 mDNS (`.local` resolver), `AID_INET` (gid 3003) in `m6-gaba-launch` sandbox (`CapEff=0`), OpenSSL 3.4.3 + `/.gabagoolos-m6/certs/ca.pem` verified HTTPS, **full automatic Subsonic library sync** to configurable microSD folder (no 16 GB cap), **Offline Radio** (`Library Mix`, `Mood Radio`, `Genre Radio`, `Artist Radio` with A–Z rail & synced OpenSubsonic/KorraOS `/rest/korraRadioCatalog.view` metadata + local tag fallback), `Online Radio` / Spin-the-Globe, Podcasts, LRCLIB/MusicBrainz, SSH over Wi-Fi (port 2222) |
@@ -18,7 +18,7 @@
 
 ## FiiO M6 Demo Screenshots
 
-Captured on a FiiO M6 running GabagoolOS 1.6.3 (`480×800`, full-layer composited screenshots with demo library & sanitized demo network/device labels):
+Captured on a FiiO M6 running GabagoolOS (`480×800`, full-layer composited screenshots with demo library & sanitized demo network/device labels):
 
 <p align="center">
   <img src="assets/m6/home.png" width="145" alt="GabagoolOS 1.6.3 Home screen on FiiO M6">
@@ -71,7 +71,7 @@ sha256sum -c SHA256SUMS
      sh utils/m6-hosted/m6-hosted-install.sh \
          --serial <adb-serial> \
          --mode update --with-ssh \
-         --bundle /path/to/v1.6.3-m6-hosted.tar.gz [--apply]
+         --bundle /path/to/v1.6.5-m6-hosted.tar.gz [--apply]
      ```
    - Single player binary swap via `m6-update.sh` (dry-run by default; validates model/board/SHA-256/battery/space, backs up target, atomically replaces and verifies read-back SHA-1; does **not** run a candidate soak or `M6_PRESENT` check):
      ```sh
@@ -88,11 +88,11 @@ sha256sum -c SHA256SUMS
      sh utils/m6-hosted/m6-hosted-install.sh \
          --serial <adb-serial> \
          --mode install --with-ssh \
-         --bundle /path/to/v1.6.3-m6-hosted.tar.gz [--apply]
+         --bundle /path/to/v1.6.5-m6-hosted.tar.gz [--apply]
      ```
    - Extract SD card runtime assets (`certs/`, `globe/`, `wallpapers/`, `gabagool/{tape,fonts,licences}`) to the microSD root:
      ```sh
-     tar -xzf v1.6.3-m6-sd-assets.tar.gz -C /path/to/sdcard/root
+     tar -xzf v1.6.5-m6-sd-assets.tar.gz -C /path/to/sdcard/root
      ```
 3. **Scenario C — Unrooted stock FiiO M6 onboarding**
    - Not currently automated (`M6-I1`, `BLOCKED_EXTERNAL`): requires user-applied Magisk root on FiiO M6 firmware `1.0.4`. Legacy native `/cache/compasos/root` preflight (`utils/m6-native/m6-install-preflight.sh --device <adb-serial>`) applies only to the legacy `/cache` native layout and fails closed on stock `/cache` (~29 MiB free).

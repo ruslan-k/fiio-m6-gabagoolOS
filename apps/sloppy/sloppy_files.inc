@@ -101,6 +101,11 @@ static long long fm_entry_size(const struct fm_view *v, int k)
     long long sz = 0;
     if (fm_join(full, sizeof full, v->path, fm_name(v, k)))
     {
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
+        struct stat st;
+        if (stat(full, &st) == 0 && st.st_size > 0)
+            sz = (long long)st.st_size;
+#else
         int fd = open(full, O_RDONLY);
         if (fd >= 0)
         {
@@ -108,6 +113,7 @@ static long long fm_entry_size(const struct fm_view *v, int k)
             if (end > 0) sz = (long long)end;
             close(fd);
         }
+#endif
     }
     en->size = sz;
     return sz;
@@ -188,7 +194,7 @@ static bool fm_read(struct fm_view *v, const char *path, bool folders_only)
         if (nm[0] == '.' || fm_system_name(nm)) continue;
         bool dir;
         long long size = -1;             /* not asked yet (fm_entry_size) */
-#if defined(HIBY_LINUX) && !defined(SIMULATOR) && defined(DT_DIR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR) && defined(DT_DIR)
         /* the folder's own listing says which are folders: no lookup each */
         if (en->d_type == DT_DIR) dir = true;
         else if (en->d_type == DT_REG) dir = false;

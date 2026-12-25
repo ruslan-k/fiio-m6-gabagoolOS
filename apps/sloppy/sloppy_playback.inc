@@ -1973,7 +1973,9 @@ static void eq_profile_load(void)
     eq_profile_read = true;
     int fd = open(EQ_PROFILE_FILE, O_RDONLY);
     if (fd < 0) return;
-    if (read_line(fd, eq_profile, sizeof eq_profile) <= 0) eq_profile[0] = '\0';
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, fd);
+    if (sl_lbuf_line(&lb, eq_profile, sizeof eq_profile) <= 0) eq_profile[0] = '\0';
     close(fd);
 }
 static void eq_profile_save(const char *name)
@@ -2894,7 +2896,9 @@ static bool eq_index_search(const char *query)
     char q[64], line[480], low[96];
     strlcpy(q, query, sizeof q);
     eq_lower(q);
-    for (int k = 0; eq_found && eq_found_n < EQ_FOUND_MAX && read_line(fd, line, sizeof line) > 0; k++)
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, fd);
+    for (int k = 0; eq_found && eq_found_n < EQ_FOUND_MAX && sl_lbuf_line(&lb, line, sizeof line) > 0; k++)
     {
         if (strncmp(line, "- [", 3)) continue;
         char *ne = strstr(line, "]("), *pe = ne ? strstr(ne, ") by ") : NULL;

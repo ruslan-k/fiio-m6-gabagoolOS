@@ -89,3 +89,37 @@ Matched unplugged dark-screen playback runs (`/Music/zz-soak45.mp3`, 3.5 mm jack
 | Player wakeups (`m6ui` / `tick_thread` / `m6pcm`) | 92.7 / 99.6 / 48.4 / s | **20.2 / 20.0 / 11.6 / s** | **20.4 / 20.3 / 11.7 / s** |
 | `sec-fuelgauge` current mean / median | −96.0 / −93.5 mA | **−81.7 / −70.0 mA** | **−67.6 / −71.0 mA** *(−30% mean)* |
 | Audio XRUNs / `avail_max` | 0 / — | 0 / 10,240 frames | **0 / 6,144 frames** |
+
+## 2026-12-25 — v1.6.5-m6 full-menu UI frame-time & stall benchmark
+
+Matched automated 25-screen click-through + 3× Power sleep/wake sweep on FiiO M6 hardware (`ext4` microSD library with ~19,000 tracks / ~2,740 albums / ~1,390 artists / 322 genres, 2,740/2,740 server-enriched Offline Radio catalog, UI sounds ON, Wi-Fi connected, `perf-trace` frame logger enabled identically for both runs and removed after verification):
+
+| Screen / Transition | `v1.6.3-m6` avg / worst (ms) | `v1.6.3-m6` >50 ms | `v1.6.5-m6` avg / worst (ms) | `v1.6.5-m6` >50 ms | Peak Delta |
+|---|---|---|---|---|---|
+| `Offline Radio` (cold catalog load) | 35.9 / 456.9 | 1 | **17.9 / 94.9** *(29.2 warm)* | 1 *(0 warm)* | **−79% (−94% warm)** |
+| `Library Mix` (open + 3 flings) | 16.7 / 412.8 | 1 | **11.9 / 129.2** | 1 | **−69%** |
+| `Back` transition (19 page pops) | 19.1 / 310.2 | 9 | **12.6 / 55.6** *(26.3 warm)* | **1** *(0 warm)* | **−82% (−92% warm)** |
+| `For you` (smart counts + scroll) | 55.6 / 243.5 | 1 | **12.2 / 105.4** | 1 | **−57% (−78% avg)** |
+| `Mood` station (open + flings) | 12.2 / 168.7 | 1 | **11.7 / 81.3** | 1 | **−52%** |
+| `Loved` (open + flings) | 13.4 / 126.4 | 1 | **8.4 / 19.9** | **0** | **−84%** |
+| `Mood Radio` list | 14.8 / 104.5 | 1 | **13.2 / 77.5** | 1 | **−26%** |
+| `Settings` (open + 3 flings) | 12.9 / 103.1 | 1 | **11.5 / 48.7** | **0** | **−53%** |
+| `Online Radio` | 17.5 / 97.3 | 2 | **14.6 / 47.0** | **0** | **−52%** |
+| `Albums` (2,740 grid + 6 flings) | 10.1 / 92.2 | 1 | **11.4 / 38.2** | **0** | **−59%** |
+| `Artist Radio` (1,239 artists + flings) | 11.3 / 85.3 | 1 | **10.3 / 48.6** | **0** | **−43%** |
+| `Genres` (322 genres + flings) | 11.5 / 84.7 | 1 | **9.0 / 36.2** | **0** | **−57%** |
+| `Songs` (~19,000 songs + 4 flings) | 11.5 / 77.8 | 1 | **11.2 / 46.5** | **0** | **−40%** |
+| `Artists` (~1,390 artists + 4 flings) | 11.7 / 77.6 | 1 | **11.3 / 41.4** | **0** | **−47%** |
+| `Music` hub | 26.0 / 69.9 | 1 | **15.2 / 39.5** | **0** | **−43%** |
+| `Genre Radio` (100 genres + flings) | 10.5 / 65.5 | 1 | **11.4 / 44.5** | **0** | **−32%** |
+| `Files` browser | 15.5 / 57.2 | 1 | **13.6 / 38.9** | **0** | **−32%** |
+| `Playlists` | 12.7 / 51.1 | 1 | **5.0 / 15.0** | **0** | **−71%** |
+| `Back from Cover Flow` | 22.0 / 41.8 | 0 | **17.3 / 17.3** | **0** | **−59%** |
+| **3× Power Sleep/Wake UI stalls** | **784 / 793 / 797 ms** | **3 freezes** | **0 ms stall (8.7–24.9 ms frame)** | **0** | **−100%** |
+| **Full Sweep Total** | **15.1 ms avg / 456.9 ms max** | **30** *(1,165 fr)* | **12.8 ms avg / 188.2 ms max** | **19** *(1,389 fr)* | **−59% max / −37% >50 ms** |
+
+Key root causes resolved on hardware:
+1. **DECON `FBIOBLANK` blocking UI thread (784–1,322 ms):** Offloaded to `m6_blank_worker` pthread in `m6_display.c`.
+2. **ES9018Q2C DAC wake blocking UI thread on `sfx_play()` (~240 ms):** Offloaded `m6_open()` + `PREPARE` to `m6pcm` writer thread in `pcm-m6.c` with 15 s lit-screen hold and 3 s dark shutdown.
+3. **Software `lv_snapshot_take()` page-slide spikes (250–310 ms):** Replaced with live NEON two-page transitions (`ps_room() == false` on M6) + `120 ms` `cpufreq` `boostpulse` (`fd 72`) on touch/button press.
+4. **Unbuffered 1-byte `read()` & O(N·M) metadata scans (243–457 ms):** Replaced with 8 KiB `sl_lbuf`, open-addressing hash tables + virtualized `song_list` in `Offline Radio`, pre-folded `sq_idx` + per-album pre-scoring in `Search`, single-pass cached `smart_counts()` + `O(graves · log N)` taste lookup, background `find_worker` cover lookup, and off-thread `fsync()` in `m6_log_sync_worker` (`sloppy.log` + `last-song`).

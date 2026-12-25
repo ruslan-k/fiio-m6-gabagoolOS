@@ -35,9 +35,9 @@ static void db_quiet_stop(const char *why)
     sl_log("database: the check stops (%s), again after", why);
 }
 void sl_before_play(void) { db_quiet_stop("a song starts"); }
-/* Held (not stopped) from a touch until 2.5 s after the last one, screen
+/* Held (not stopped) from a touch until 10 s after the last one, screen
  * lit: each of its card reads otherwise stalls the page being drawn. */
-#define DB_HOLD_MS 2500
+#define DB_HOLD_MS 10000
 static bool db_check_held;
 static uint32_t db_held_since, db_held_ms;
 static void db_quiet_hold(uint32_t now)

@@ -272,9 +272,11 @@ static void ofr_srv_moods_ensure(void)
     if (fd >= 0)
     {
         char line[512];
-        if (read_line(fd, line, sizeof line) > 0 && !strncmp(line, "KRC1\t", 5))
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, fd);
+        if (sl_lbuf_line(&lb, line, sizeof line) > 0 && !strncmp(line, "KRC1\t", 5))
         {
-            while (read_line(fd, line, sizeof line) > 0)
+            while (sl_lbuf_line(&lb, line, sizeof line) > 0)
             {
                 if (line[0] == 'M' && line[1] == '\t')
                 {
@@ -406,14 +408,16 @@ static void ofr_ensure_loaded(void)
     if (fd >= 0)
     {
         char line[1200];
-        if (read_line(fd, line, sizeof line) > 0 && !strncmp(line, "KRC1\t", 5))
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, fd);
+        if (sl_lbuf_line(&lb, line, sizeof line) > 0 && !strncmp(line, "KRC1\t", 5))
         {
             char *vp = line + 5, *vt = strchr(vp, '\t');
             if (vt) *vt = '\0';
             snprintf(ofr.ver, sizeof ofr.ver, "%.35s", vp);
             ofr.has_server_catalog = true;
 
-            while (read_line(fd, line, sizeof line) > 0)
+            while (sl_lbuf_line(&lb, line, sizeof line) > 0)
             {
                 if (line[0] == 'M' && line[1] == '\t')
                 {
@@ -515,6 +519,29 @@ static void ofr_ensure_loaded(void)
     sl_sub_sync_cfg_get(&scfg);
     const char *dest_prefix = scfg.dest[0] ? scfg.dest : "/Music";
 
+    /* Open-addressing lookup tables for mood slugs and genre names with
+     * per-album seen stamps (O(tokens) instead of O(moods+genres) scans). */
+    int mht[128], ght[512];
+    uint32_t mseen[OFR_MAX_MOODS], gseen[OFR_MAX_GENRES];
+    for (int i = 0; i < 128; i++) mht[i] = -1;
+    for (int i = 0; i < 512; i++) ght[i] = -1;
+    memset(mseen, 0, sizeof mseen);
+    memset(gseen, 0, sizeof gseen);
+    for (int mi = 0; mi < ofr.n_moods; mi++)
+    {
+        uint64_t mh = ofr_fnv1a_lower(ofr.moods[mi].slug, strlen(ofr.moods[mi].slug));
+        size_t slot = (size_t)(mh & 127u);
+        while (mht[slot] >= 0) slot = (slot + 1) & 127u;
+        mht[slot] = mi;
+    }
+    for (int gi = 0; gi < ofr.n_genres; gi++)
+    {
+        uint64_t gh = ofr_fnv1a_lower(ofr.genres[gi].name, strlen(ofr.genres[gi].name));
+        size_t slot = (size_t)(gh & 511u);
+        while (ght[slot] >= 0) slot = (slot + 1) & 511u;
+        ght[slot] = gi;
+    }
+
     /* Match every local album by exact relative folder path (homonym-safe), else local fallback */
     char rel[320];
     for (int a = 0; a < sl_lib.n_albums; a++)
@@ -589,57 +616,92 @@ static void ofr_ensure_loaded(void)
 
         if (ts_blocked_album(a) || al->n_tracks <= 0) continue;
 
+        uint32_t stamp = (uint32_t)a + 1;
+
         /* Tally local track counts per Mood */
         const char *ms = ofr_str(am->mood_off);
         if (ms[0])
         {
-            for (int mi = 0; mi < ofr.n_moods; mi++)
-                if (ofr_list_has_exact(ms, ofr.moods[mi].slug))
-                    ofr.moods[mi].loc_count += (uint32_t)al->n_tracks;
+            const char *mp = ms;
+            while (*mp)
+            {
+                const char *sep = mp;
+                while (*sep && *sep != '|' && *sep != ';') sep++;
+                const char *mq = mp;
+                size_t mlen = (size_t)(sep - mp);
+                while (mlen > 0 && *mq == ' ') { mq++; mlen--; }
+                while (mlen > 0 && mq[mlen - 1] == ' ') mlen--;
+                if (mlen > 0 && mlen < sizeof ofr.moods[0].slug)
+                {
+                    uint64_t mh = ofr_fnv1a_lower(mq, mlen);
+                    size_t slot = (size_t)(mh & 127u);
+                    while (mht[slot] >= 0)
+                    {
+                        int mi = mht[slot];
+                        if (!strncasecmp(ofr.moods[mi].slug, mq, mlen) && ofr.moods[mi].slug[mlen] == '\0')
+                        {
+                            if (mseen[mi] != stamp)
+                            {
+                                mseen[mi] = stamp;
+                                ofr.moods[mi].loc_count += (uint32_t)al->n_tracks;
+                            }
+                            break;
+                        }
+                        slot = (slot + 1) & 127u;
+                    }
+                }
+                if (!*sep) break;
+                mp = sep + 1;
+            }
         }
 
         /* Tally local track counts per Genre (and build local genres when no server catalog) */
         const char *st = ofr_str(am->style_off);
         if (st[0])
         {
-            if (ofr.has_server_catalog)
+            const char *sp = st;
+            while (*sp)
             {
-                for (int gi = 0; gi < ofr.n_genres; gi++)
-                    if (ofr_list_has_exact(st, ofr.genres[gi].name))
-                        ofr.genres[gi].loc_count += (uint32_t)al->n_tracks;
-            }
-            else
-            {
-                const char *sp = st;
-                while (*sp)
+                const char *sep = sp;
+                while (*sep && *sep != '|' && *sep != ';') sep++;
+                const char *sq = sp;
+                size_t slen = (size_t)(sep - sp);
+                while (slen > 0 && *sq == ' ') { sq++; slen--; }
+                while (slen > 0 && sq[slen - 1] == ' ') slen--;
+                if (slen > 0 && slen < 64)
                 {
-                    const char *sep = sp;
-                    while (*sep && *sep != '|' && *sep != ';') sep++;
-                    const char *sq = sp;
-                    size_t slen = (size_t)(sep - sp);
-                    while (slen > 0 && *sq == ' ') { sq++; slen--; }
-                    while (slen > 0 && sq[slen - 1] == ' ') slen--;
-                    if (slen > 0 && slen < 64)
+                    uint64_t gh = ofr_fnv1a_lower(sq, slen);
+                    size_t slot = (size_t)(gh & 511u);
+                    int gi = -1;
+                    while (ght[slot] >= 0)
                     {
-                        char tok[64];
-                        memcpy(tok, sq, slen);
-                        tok[slen] = '\0';
-                        int gi = 0;
-                        for (; gi < ofr.n_genres; gi++)
-                            if (!strcasecmp(ofr.genres[gi].name, tok)) break;
-                        if (gi < ofr.n_genres)
-                            ofr.genres[gi].loc_count += (uint32_t)al->n_tracks;
-                        else if (ofr.n_genres < OFR_MAX_GENRES)
+                        int cand = ght[slot];
+                        if (!strncasecmp(ofr.genres[cand].name, sq, slen) && ofr.genres[cand].name[slen] == '\0')
+                        { gi = cand; break; }
+                        slot = (slot + 1) & 511u;
+                    }
+                    if (gi >= 0)
+                    {
+                        if (gseen[gi] != stamp)
                         {
-                            struct ofr_genre *g = &ofr.genres[ofr.n_genres++];
-                            memset(g, 0, sizeof *g);
-                            snprintf(g->name, sizeof g->name, "%.63s", tok);
-                            g->loc_count = (uint32_t)al->n_tracks;
+                            gseen[gi] = stamp;
+                            ofr.genres[gi].loc_count += (uint32_t)al->n_tracks;
                         }
                     }
-                    if (!*sep) break;
-                    sp = sep + 1;
+                    else if (!ofr.has_server_catalog && ofr.n_genres < OFR_MAX_GENRES)
+                    {
+                        gi = ofr.n_genres++;
+                        struct ofr_genre *g = &ofr.genres[gi];
+                        memset(g, 0, sizeof *g);
+                        memcpy(g->name, sq, slen);
+                        g->name[slen] = '\0';
+                        g->loc_count = (uint32_t)al->n_tracks;
+                        gseen[gi] = stamp;
+                        ght[slot] = gi;
+                    }
                 }
+                if (!*sep) break;
+                sp = sep + 1;
             }
         }
     }
@@ -794,8 +856,9 @@ static int ofr_build_mix(int kind, const char *arg, int *out, int max_out)
         }
 
         if (w <= 0) continue;
-        if (ts_liked_album(a)) w = w * 13 / 10;
-        else if (ts_passed_album(a)) w = w * 6 / 10;
+        double tg = ts_artist_guess(a);
+        if (tg > 0.6) w = w * 13 / 10;
+        else if (tg < 0.4) w = w * 6 / 10;
         if (w < 1) w = 1;
         if (w > 60000) w = 60000;
         aw[a] = (uint16_t)w;
@@ -957,18 +1020,7 @@ static void ofr_station_page(int kind, const char *arg, const char *title, bool 
     lv_obj_set_style_transform_pivot_x(go, lv_pct(50), 0);
     lv_obj_set_style_transform_pivot_x(sh, lv_pct(50), 0);
 
-    lv_obj_t *g = set_group(body, NULL);
-    for (int i = 0; i < ofr_st.n; i++)
-    {
-        const struct sl_track *tr = &sl_lib.tracks[ofr_st.tracks[i]];
-        const struct sl_album *al = &sl_lib.albums[tr->album];
-        const char *ar = (tr->artist && tr->artist[0]) ? tr->artist : (al->artist ? al->artist : "");
-        char sub[128];
-        if (ar[0] && al->title && al->title[0]) snprintf(sub, sizeof sub, "%s  \xc2\xb7  %s", ar, al->title);
-        else snprintf(sub, sizeof sub, "%s", ar[0] ? ar : (al->title ? al->title : ""));
-        set_link_sub(g, LV_SYMBOL_AUDIO, C_ACCENT, tr->title ? tr->title : "Untitled",
-                     sub, NULL, ofr_station_play_cb, (void *)(intptr_t)i);
-    }
+    song_list(body, ofr_st.tracks, ofr_st.n, SL_LIST_CUSTOM);
 
     if (replace) page_replace(p, false); else page_push(p);
 }

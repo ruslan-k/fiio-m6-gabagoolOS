@@ -35,9 +35,19 @@
 unsigned sl_libjob_lrclib_ms = SL_LIBJOB_LRCLIB_MS, sl_libjob_mb_ms = SL_LIBJOB_MB_MS;
 static uint32_t lj_ms(void)
 {
+    static uint64_t t0;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+    uint64_t ms = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    uint64_t base = __atomic_load_n(&t0, __ATOMIC_RELAXED);
+    if (!base)
+    {
+        base = ms ? ms : 1;
+        uint64_t zero = 0;
+        if (!__atomic_compare_exchange_n(&t0, &zero, base, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            base = zero;
+    }
+    return (uint32_t)(ms - base + 1u);
 }
 
 static pthread_mutex_t lj_lock = PTHREAD_MUTEX_INITIALIZER;

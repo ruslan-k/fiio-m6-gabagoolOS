@@ -37,6 +37,7 @@
 #include "audio.h"
 #include "metadata.h"
 #include "m6_bt.h"
+#include "m6_display.h"
 
 #ifndef SYS_clock_gettime
 #define SYS_clock_gettime 263   /* arm EABI time32; some musl headers hide it */
@@ -169,7 +170,7 @@ static unsigned int buffer_frames, boundary;
 
 static const uint8_t *pending_addr;
 static size_t pending_size;
-static bool active, started, draining, first_chunk, in_callback;
+static bool active, started, draining, first_chunk, in_callback, need_reprepare;
 static pthread_mutex_t pcm_mtx;
 static pthread_cond_t pcm_cond = PTHREAD_COND_INITIALIZER;
 static unsigned int xruns;
@@ -573,7 +574,10 @@ static void *writer_thread(void *arg)
                 struct timespec ts;
                 if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
                 {
-                    ts.tv_sec += 3;
+                    /* Keep ES9018Q2C warm for 15 s while screen is lit so UI
+                     * clicks never clip or cycle the DAC rail; drop to 3 s as
+                     * soon as the panel blanks to preserve dark idle draw. */
+                    ts.tv_sec += m6_display_is_blanked() ? 3 : 15;
                     int rc = pthread_cond_timedwait(&pcm_cond, &pcm_mtx, &ts);
                     if (rc == ETIMEDOUT && !active && !draining && dsp_fd >= 0)
                         m6_release_audio_locked();
@@ -581,6 +585,51 @@ static void *writer_thread(void *arg)
                 }
             }
             pthread_cond_wait(&pcm_cond, &pcm_mtx);
+        }
+
+        if (dsp_fd < 0)
+        {
+            const char *dev = playback_dev;
+            if (!dev || dev[0] != '/')
+                dev = M6_PCM_DEVICE;
+            /* Open ES9018Q2C (~230 ms kernel power-up) on m6pcm without
+             * holding pcm_mtx so UI sfx_play() / transport never stalls. */
+            pcm_play_unlock();
+            int fd = m6_open(dev);
+            int open_errno = errno;
+            pcm_play_lock();
+            if (fd < 0)
+            {
+                fprintf(stderr, "M6 pcm: open \"%s\" -> fd=%d errno=%d\n", dev, fd, open_errno);
+                if (active) pcm_play_stop_int();
+                draining = started = need_reprepare = false;
+                pcm_play_unlock();
+                sleep_ms(20);
+                continue;
+            }
+            dsp_fd = fd;
+            if (!active && !draining)
+            {
+                need_reprepare = false;
+                pcm_play_unlock();
+                continue;
+            }
+            need_reprepare = true;
+        }
+
+        if (need_reprepare)
+        {
+            need_reprepare = false;
+            started = false;
+            ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+            if (ioctl(dsp_fd, M6_IOCTL_PREPARE, 0) < 0)
+            {
+                fprintf(stderr, "M6 pcm: PREPARE failed: %d\n", errno);
+                if (active) pcm_play_stop_int();
+                draining = false;
+                pcm_play_unlock();
+                continue;
+            }
         }
 
         struct m6_sync_ptr s = {0};
@@ -771,12 +820,30 @@ static void *writer_thread(void *arg)
         {
             /* Keep >2 periods (~185 ms at 44.1 kHz) of hardware headroom while
              * pacing wired playback near the ALSA DMA period (~85 ms, ~11 Hz)
-             * instead of waking 50 times/s; BT A2DP keeps 10 ms pacing. */
+             * instead of waking 50 times/s; BT A2DP keeps 10 ms pacing.
+             * Wait on pcm_cond so track skips / stop wake m6pcm immediately. */
             unsigned int margin = queued > 2 * period_frames ? queued - 2 * period_frames : 0;
             long ms = (long)((uint64_t)margin * 1000u / stream_rate);
             long max_sleep = bt_stream ? 10 : 85;
             if (ms > max_sleep) ms = max_sleep;
-            sleep_ms(ms >= 2 ? ms : 1);
+            if (ms < 1) ms = 1;
+            struct timespec ts;
+            if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
+            {
+                ts.tv_sec += ms / 1000;
+                ts.tv_nsec += (ms % 1000) * 1000000L;
+                if (ts.tv_nsec >= 1000000000L)
+                {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                pcm_play_lock();
+                if (active && !draining && !need_reprepare)
+                    pthread_cond_timedwait(&pcm_cond, &pcm_mtx, &ts);
+                pcm_play_unlock();
+            }
+            else
+                sleep_ms(ms);
         }
         else if (!copied)
             sleep_ms(1);
@@ -800,28 +867,31 @@ static int m6_start_audio(void)
     if (!dev || dev[0] != '/')
         dev = M6_PCM_DEVICE;
 
-    dsp_fd = m6_open(dev);
-    int open_errno = errno;
     if (dsp_fd < 0)
     {
-        fprintf(stderr, "M6 pcm: open \"%s\" -> fd=%d errno=%d\n", dev, dsp_fd, open_errno);
-        return -1;
+        dsp_fd = m6_open(dev);
+        int open_errno = errno;
+        if (dsp_fd < 0)
+            fprintf(stderr, "M6 pcm: open \"%s\" -> fd=%d errno=%d\n", dev, dsp_fd, open_errno);
     }
     if (writer_started)
-        return 0;
+        return dsp_fd >= 0 ? 0 : -1;
 
     pthread_t th;
     if (pthread_create(&th, NULL, writer_thread, NULL) == 0)
     {
         pthread_detach(th);
         writer_started = 1;
-        return 0;
+        return dsp_fd >= 0 ? 0 : -1;
     }
 
     logf("M6 pcm: writer thread failed");
-    ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
-    close(dsp_fd);
-    dsp_fd = -1;
+    if (dsp_fd >= 0)
+    {
+        ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
+        close(dsp_fd);
+        dsp_fd = -1;
+    }
     return -1;
 }
 
@@ -848,24 +918,19 @@ void pcm_dma_apply_settings(void) { }
 void pcm_play_dma_start(const void *addr, size_t size)
 {
     pcm_play_lock();
-    if (dsp_fd < 0 && addr && size)
-        m6_start_audio(); /* boot may have raced the card; playback is the retry */
-    struct mp3entry *id3 = audio_current_track();
-    if (dsp_fd < 0 || !addr || !size || (size % M6_FRAME_BYTES))
+    if (!writer_started)
+        m6_start_audio();
+    if (!writer_started || !addr || !size || (size % M6_FRAME_BYTES))
     {
         pcm_play_unlock();
         return;
     }
-    ioctl(dsp_fd, M6_IOCTL_DROP, 0);
-    if (ioctl(dsp_fd, M6_IOCTL_PREPARE, 0) < 0)
-    {
-        fprintf(stderr, "M6 pcm: PREPARE failed: %d\n", errno);
-        pcm_play_unlock();
-        return;
-    }
+    /* Never call m6_open() / DROP / PREPARE on the caller (UI) thread:
+     * ES9018Q2C power-up takes ~230 ms in kernel. Let m6pcm prepare it. */
     pending_addr = addr;
     pending_size = size;
     active = first_chunk = true;
+    need_reprepare = true;
     draining = started = false;
     drain_ms = 0;
     dma_stop_reason = M6_DMSTOP_NONE;
@@ -888,7 +953,7 @@ void pcm_play_dma_stop(void)
     }
     else
     {
-        draining = started = false;
+        draining = started = need_reprepare = false;
         if (dsp_fd >= 0) ioctl(dsp_fd, M6_IOCTL_DROP, 0);
     }
     pthread_cond_signal(&pcm_cond);

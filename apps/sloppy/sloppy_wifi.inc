@@ -467,10 +467,13 @@ static bool wf_rest_tick(void)
                      * podcast, server or book download was cut the same way */
                     !sleep_streams_on() && !sl_pod_busy() && !sl_sub_busy() && !sl_abs_busy() && !sl_ota_busy();
 #ifdef FIIO_M6_LINUX
-        /* On M6 keep Wi-Fi up while an SSH session is connected; otherwise let
-         * the radio rest after 3 min dark (30 s in Low Battery Mode) and
-         * reconnect automatically when the screen wakes. */
+        /* On M6 keep Wi-Fi up while an SSH session is connected or USB power
+         * is attached; otherwise let the radio rest after 3 min dark (30 s in
+         * Low Battery Mode) and reconnect automatically when the screen wakes. */
         if (idle && sl_net_ssh_active()) idle = false;
+#if CONFIG_CHARGING
+        if (idle && (charger_inserted() || usb_inserted())) idle = false;
+#endif
 #endif
         uint32_t after = sl_lowbat() ? WF_REST_LOWBAT_MS : WF_REST_AFTER_MS;
         if (idle && !wf_resting && now - wf_dark_since >= after)

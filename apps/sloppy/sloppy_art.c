@@ -79,12 +79,12 @@
 long sl_art_keep_kb = 5120;
 #define STB_HEADROOM_KB (__atomic_load_n(&sl_art_keep_kb, __ATOMIC_RELAXED) + 1024)
 
-#if !(defined(HIBY_R1) && !defined(SIMULATOR))
+#if !((defined(HIBY_R1) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR))
 static long art_mem_test_kb;         /* the tests: MemAvailable as an R1 would say it, 0 none */
 #endif
 static long art_mem_available_kb(void)
 {
-#if !(defined(HIBY_R1) && !defined(SIMULATOR))
+#if !((defined(HIBY_R1) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR))
     if (art_mem_test_kb) return art_mem_test_kb;
 #endif
     FILE *fp = fopen("/proc/meminfo", "r");
@@ -1964,6 +1964,8 @@ bool sl_art_hue(int album, int *hue, int *sat)
 void sl_art_apply(lv_obj_t *boxo, int album, int size)
 {
     if (album < 0 || album >= sl_lib.n_albums) return;
+    /* Known missing cover: skip card lookup syscalls while scrolling */
+    if (album < attempted_count && attempted[album] == 2) return;
     const char *src = sl_art_src(album, size);
     if (src) { attach(boxo, src); return; }
     /* 4: being made now, so worth a watch */
@@ -2062,7 +2064,7 @@ static bool find_retry_due(void)
     return !find_failed;
 }
 static int fj_state(void) { return __atomic_load_n(&fj.state, __ATOMIC_ACQUIRE); }
-#if defined(HIBY_R1) && !defined(SIMULATOR)
+#if (defined(HIBY_R1) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
 static bool find_exists(const char *path)
 {
     char real[MAX_PATH + 96];
@@ -2166,7 +2168,7 @@ static int find_pick(void)
     fj.epoch = art_epoch;
     fj.generation = thumb_generation;
     fj.cancel = false;
-#if defined(HIBY_R1) && !defined(SIMULATOR)
+#if (defined(HIBY_R1) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     strlcpy(fj.root, sl_net_card_root(), sizeof fj.root);
 #endif
     __atomic_store_n(&fj.state, 1, __ATOMIC_RELEASE);

@@ -73,7 +73,9 @@ static bool sp_load(const char *file)
     strlcpy(spo.file, file, sizeof spo.file);
     char line[SP_FIELD * 3 + 64];
     struct sp_song s;
-    while (spo.n < SPO_MAX && read_line(fd, line, sizeof line) > 0)
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, fd);
+    while (spo.n < SPO_MAX && sl_lbuf_line(&lb, line, sizeof line) > 0)
     {
         if (line[0] == '#') { sp_header(line, spo.id, sizeof spo.id, spo.name, sizeof spo.name, spo.exported, sizeof spo.exported); continue; }
         if (!sp_parse_line(line, &s)) continue;
@@ -109,7 +111,9 @@ static bool sp_find_marked(const char *id, char *out, size_t size)
         if (n < 0 || n >= (int)sizeof full) continue;
         int fd = open(full, O_RDONLY);
         if (fd < 0) continue;
-        for (int k = 0; k < 3 && read_line(fd, line, sizeof line) > 0; k++)
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, fd);
+        for (int k = 0; k < 3 && sl_lbuf_line(&lb, line, sizeof line) > 0; k++)
             if (!strncmp(line, want, strlen(want)) && (line[strlen(want)] == '\0' || line[strlen(want)] == ' '))
             { found = true; strlcpy(out, full, size); break; }
         close(fd);
@@ -276,7 +280,9 @@ static void sp_page(void)
             if (snprintf(full, sizeof full, SPO_DIR "/%s", entry->d_name) >= (int)sizeof full) continue;
             int fd = open(full, O_RDONLY), songs = 0;
             if (fd < 0) continue;
-            while (read_line(fd, line, sizeof line) > 0)
+            struct sl_lbuf lb;
+            sl_lbuf_init(&lb, fd);
+            while (sl_lbuf_line(&lb, line, sizeof line) > 0)
                 if (line[0] == '#') sp_header(line, NULL, 0, name, sizeof name, when, sizeof when);
                 else if (line[0]) songs++;
             close(fd);
@@ -294,7 +300,9 @@ static void sp_page(void)
     {
         char line[SP_FIELD], me[SP_FIELD], their[SP_FIELD];
         int all = 0, here = 0;
-        while (read_line(fd, line, sizeof line) > 0)
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, fd);
+        while (sl_lbuf_line(&lb, line, sizeof line) > 0)
         {
             if (!line[0] || line[0] == '#') continue;
             all++;

@@ -4,7 +4,9 @@
  * Single owner/thread only. Do not use under stock Android or concurrently with
  * the existing Compas display owner. Keep the original driver unchanged.
  */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "m6_display.h"
 #include "m6_decon_abi.h"
 #include "m6_pixels.h"
@@ -77,6 +79,11 @@ static inline void m6_rgb565_to_rgba_row(uint8_t *dst, const uint16_t *src, unsi
 struct surface { int fd, handle, fence; uint8_t *pixels; struct m6_dirty dirty; };
 struct m6_display {
     pthread_mutex_t lock;
+    pthread_cond_t bl_cond;
+    pthread_t bl_thread;
+    int bl_thread_on, bl_stop, bl_want, bl_busy;
+    const uint16_t *fb_base;
+    size_t fb_stride;
     int ion, fb, active, failed, blanked, shadow_valid;
     unsigned frames, retired;
     uint8_t *shadow;
@@ -157,6 +164,14 @@ static int retire_locked(struct surface *s) {
 int m6_display_close(struct m6_display *d) {
     if(!d)return 0;
     pthread_mutex_lock(&d->lock);
+    if(d->bl_thread_on) {
+        d->bl_stop=1;
+        pthread_cond_signal(&d->bl_cond);
+        pthread_mutex_unlock(&d->lock);
+        pthread_join(d->bl_thread,NULL);
+        pthread_mutex_lock(&d->lock);
+        d->bl_thread_on=0;
+    }
     if(d->frames) {
         struct m6_win_config_data off;memset(&off,0,sizeof off);off.fence=off.fd_odma=-1;
         if(ioctl(d->fb,M6_IOCTL_WIN_CONFIG,&off)<0) {perror("M6 disable");d->failed=1;}
@@ -180,6 +195,7 @@ int m6_display_close(struct m6_display *d) {
     fprintf(stderr,"M6_DISPLAY_CLOSED frames=%u retired=%u failed=%d\n",d->frames,d->retired,d->failed);
     int result=d->failed?-1:0;
     pthread_mutex_unlock(&d->lock);
+    pthread_cond_destroy(&d->bl_cond);
     pthread_mutex_destroy(&d->lock);
     free(d->shadow);free(d);
     return result;
@@ -284,7 +300,7 @@ static int present_surface(struct m6_display *d, const uint16_t *fb_base, size_t
         if (!perf_stats())
             fprintf(stderr,"M6_PRESENT frames=%u\n", d->frames);
         else
-            fprintf(stderr,"M6_PRESENT frames=%u h<16=%lu h16=%lu h17=%lu h33=%lu h50=%lu worst_us=%llu retire_avg=%llu retire_worst=%llu retire_long=%u/%u\n",
+            fprintf(stderr,"M6_PRESENT frames=%u h<16=%u h16=%u h17=%u h33=%u h50=%u worst_us=%llu retire_avg=%llu retire_worst=%llu retire_long=%u/%u\n",
                 d->frames,
                 d->hist[1]+d->hist[2]+d->hist[3]+d->hist[5]+d->hist[6]+d->hist[7]+d->hist[8]+
                 d->hist[9]+d->hist[10]+d->hist[11]+d->hist[12]+d->hist[13]+d->hist[14]+d->hist[15],
@@ -358,9 +374,12 @@ static uint8_t *ensure_shadow(struct m6_display *d) {
     return d->shadow;
 }
 
+static void *m6_blank_worker(void *);
+
 struct m6_display *m6_display_open(void) {
     struct m6_display *d=calloc(1,sizeof *d);if(!d)return NULL;
     pthread_mutex_init(&d->lock,NULL);
+    pthread_cond_init(&d->bl_cond,NULL);
     d->ion=d->fb=d->active=-1;
     for(int i=0;i<2;i++) {d->s[i].fd=d->s[i].fence=-1;d->s[i].pixels=MAP_FAILED;d->s[i].dirty=(struct m6_dirty){0,0,W-1,H-1};}
     /* d->shadow (1.5 MiB) is allocated lazily only if legacy m6_display_update
@@ -378,6 +397,14 @@ struct m6_display *m6_display_open(void) {
     }
     d->fb=open("/dev/graphics/fb0",O_RDWR|O_CLOEXEC);if(d->fb<0)goto fail;
     if(ioctl(d->fb,FBIOBLANK,FB_BLANK_UNBLANK)<0)goto fail;
+    {
+        pthread_attr_t attr;
+        if(pthread_attr_init(&attr)==0) {
+            pthread_attr_setstacksize(&attr,64*1024);
+            d->bl_thread_on = pthread_create(&d->bl_thread,&attr,m6_blank_worker,d)==0;
+            pthread_attr_destroy(&attr);
+        }
+    }
     fprintf(stderr,"M6_DISPLAY_READY 480x800 RGB565->RGBA ION=2\n");
     return d;
 fail:
@@ -405,12 +432,86 @@ int m6_display_update(struct m6_display *d, unsigned x, unsigned y,
     return 0;
 }
 
+static void m6_bl_power_write(int off) {
+    const char *v = off ? "4" : "0";
+    if (lseek(71, 0, SEEK_SET) >= 0) { ssize_t w = write(71, v, 1); (void)w; }
+}
+
+static void *m6_blank_worker(void *arg) {
+    struct m6_display *d = arg;
+    pthread_mutex_lock(&d->lock);
+    for (;;) {
+        while (!d->bl_stop && d->bl_want == d->blanked)
+            pthread_cond_wait(&d->bl_cond, &d->lock);
+        if (d->bl_stop) break;
+        int want = d->bl_want;
+        if (want) {
+            /* Close stale release fences under lock, then run FBIOBLANK unlocked
+             * so the UI thread never blocks 750-1300 ms on DECON/MIPI powerdown. */
+            for (int i = 0; i < 2; i++) {
+                if (d->s[i].fence >= 0) {
+                    close(d->s[i].fence);
+                    d->s[i].fence = -1;
+                    ++d->retired;
+                }
+            }
+            d->blanked = 1;
+            d->bl_busy = 1;
+            m6_bl_power_write(1);
+            pthread_mutex_unlock(&d->lock);
+            (void)ioctl(d->fb, FBIOBLANK, FB_BLANK_POWERDOWN);
+            pthread_mutex_lock(&d->lock);
+            d->bl_busy = 0;
+        } else {
+            d->bl_busy = 1;
+            pthread_mutex_unlock(&d->lock);
+            int rc = ioctl(d->fb, FBIOBLANK, FB_BLANK_UNBLANK);
+            pthread_mutex_lock(&d->lock);
+            d->bl_busy = 0;
+            if (rc == 0) {
+                d->blanked = 0;
+                /* Present the freshest frame the UI drew while the panel was
+                 * powering up BEFORE turning PWM backlight on (no flash). */
+                if (!d->bl_want && !d->failed) {
+                    for (int i = 0; i < 2; i++)
+                        m6_dirty_add(&d->s[i].dirty, 0, 0, W - 1, H - 1);
+                    if (d->fb_base)
+                        (void)present_surface(d, d->fb_base, d->fb_stride);
+                    else if (d->frames && d->shadow_valid)
+                        (void)present(d);
+                    m6_bl_power_write(0);
+                }
+            } else {
+                /* Retry penalty avoided: keep current blanked state on failure. */
+                d->bl_want = d->blanked;
+            }
+        }
+    }
+    pthread_mutex_unlock(&d->lock);
+    return NULL;
+}
+
+static volatile int g_display_blanked;
+
+int m6_display_is_blanked(void) {
+    return __atomic_load_n(&g_display_blanked, __ATOMIC_ACQUIRE);
+}
+
 int m6_display_blank(struct m6_display *d, int blank) {
     if (!d) { errno = EINVAL; return -1; }
     int rc = 0, saved_errno = 0;
     pthread_mutex_lock(&d->lock);
     if (d->failed) { saved_errno = EIO; rc = -1; goto out; }
     int want = blank ? 1 : 0;
+    __atomic_store_n(&g_display_blanked, want, __ATOMIC_RELEASE);
+    if (d->bl_thread_on) {
+        if (d->bl_want != want) {
+            d->bl_want = want;
+            if (want) m6_bl_power_write(1);   /* cut PWM light immediately on dark */
+            pthread_cond_signal(&d->bl_cond);
+        }
+        goto out;
+    }
     if (want == d->blanked) goto out;
     if (want) {
         /* Active surface's release fence only signals once replaced or blanked,
@@ -441,11 +542,19 @@ out:
     return rc;
 }
 
+int m6_display_unblanking(struct m6_display *d) {
+    if (!d) return 0;
+    pthread_mutex_lock(&d->lock);
+    int u = d->bl_thread_on && !d->bl_want && (d->blanked || d->bl_busy);
+    pthread_mutex_unlock(&d->lock);
+    return u;
+}
+
 int m6_display_present(struct m6_display *d) {
     if(!d){errno=EINVAL;return -1;}
     pthread_mutex_lock(&d->lock);
     if(d->failed){pthread_mutex_unlock(&d->lock);errno=EIO;return -1;}
-    if(d->blanked){pthread_mutex_unlock(&d->lock);return 0;}
+    if(d->blanked || d->bl_busy || d->bl_want){pthread_mutex_unlock(&d->lock);return 0;}
     if(present(d)<0){int e=errno;d->failed=1;pthread_mutex_unlock(&d->lock);errno=e;return -1;}
     /* A frame the driver refused (EBUSY during a surface swap) must not
        swallow a command the host already left on the pipe. */
@@ -468,9 +577,11 @@ int m6_display_present_rgb565(struct m6_display *d, unsigned x, unsigned y,
     }
     pthread_mutex_lock(&d->lock);
     if (d->failed) { pthread_mutex_unlock(&d->lock); errno = EIO; return -1; }
+    d->fb_base = fb_base;
+    d->fb_stride = stride_pixels;
     for (int i = 0; i < 2; i++)
         m6_dirty_add(&d->s[i].dirty, (int)x, (int)y, (int)(x + width - 1), (int)(y + height - 1));
-    if (d->blanked) {
+    if (d->blanked || d->bl_busy || d->bl_want) {
         pthread_mutex_unlock(&d->lock);
         return 0;
     }

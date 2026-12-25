@@ -29,10 +29,10 @@
 #if defined(HIBY_R1) && !defined(SIMULATOR)
 #include <sys/mman.h>                   /* mincore: the music buffer still to fill */
 #endif
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
 #include <sys/syscall.h>
 #include <sys/mman.h>                   /* sl_give_back */
-#include <sys/stat.h>                   /* the stuck song's size and time */
+#include <sys/stat.h>                   /* the stuck song's size and time; fm_entry_size */
 #include <unistd.h>
 #endif
 #include "system.h"
@@ -272,9 +272,23 @@ static const char *sl_tr(const char *s);
 /* time */
 static uint32_t sl_ms(void)
 {
+    static uint64_t t0;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+    uint64_t ms = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    uint64_t base = __atomic_load_n(&t0, __ATOMIC_RELAXED);
+    if (!base)
+    {
+        base = ms ? ms : 1;
+        uint64_t zero = 0;
+        if (!__atomic_compare_exchange_n(&t0, &zero, base, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            base = zero;
+    }
+#ifdef SL_BATTERY_TRIAL
+    return (uint32_t)(ms - base + 60001u);
+#else
+    return (uint32_t)(ms - base + 1u);
+#endif
 }
 
 /* Line out (Settings > Sound > Output): the jack at full level for an
@@ -663,7 +677,7 @@ static void sl_give_back(void *p, size_t n)
 {
     uintptr_t a = ((uintptr_t)p + 4095) & ~(uintptr_t)4095, e = ((uintptr_t)p + n) & ~(uintptr_t)4095;
     if (e <= a) return;
-#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+#if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     madvise((void *)a, e - a, MADV_DONTNEED);
 #else
     memset((void *)a, 0, e - a);
@@ -869,11 +883,17 @@ static void sl_power_finish_wake(void)
 #ifdef HAVE_HIBY_BLUETOOTH
     sl_bt_on_wake();                    /* headphones switched on meanwhile */
 #endif
+#if !defined(FIIO_M6_LINUX) || defined(SIMULATOR)
     /* The backlight thread powers the R1's panel up a moment later, and
      * the frame drawn before that can be lost: the lock screen stayed black
-     * until a swipe redrew it. Draw it all again once the light is on. */
+     * until a swipe redrew it. Draw it all again once the light is on.
+     * (On M6, m6_blank_worker presents the latest Rockbox framebuffer right
+     * after FBIOBLANK finishes and before turning PWM backlight on.) */
     lv_timer_t *t = lv_timer_create(sl_power_redraw, 90, NULL);
     lv_timer_set_repeat_count(t, 3);
+#else
+    (void)sl_power_redraw;
+#endif
 }
 
 /* system gestures state */
@@ -1021,6 +1041,7 @@ static uint32_t np_icon_color(void);
 static void sw_attach(lv_obj_t *row, int track);
 static bool sw_busy(void);
 static bool pl_visible(void);
+static void db_quiet_hold(uint32_t now);
 static uint32_t last_touch_ms;
 static lv_obj_t *mini;
 static void mini_swipe_drag(int dx);
@@ -1140,7 +1161,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     /* before the lock screen takes the contact: otherwise the reader paused
      * the moment a lock-screen swipe flickered, and came back on a stale
      * queued position (swipes logged as going down, stuck halfway) */
-    if (down) last_touch_ms = sl_ms();
+    if (down) { last_touch_ms = sl_ms(); db_quiet_hold(last_touch_ms); }
     if (down && !touch_down_since) touch_down_since = sl_ms() | 1;
     else if (!down) touch_down_since = 0;
 
@@ -2437,8 +2458,15 @@ static long sl_mem_floor_kb(void);
 #define PS_SPARE_KB 4096
 static bool ps_room(void)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    /* On M6 (dual Cortex-A53 + NEON lv_blend_neon.S + cpufreq boostpulse),
+     * live two-page slides average ~12 ms/frame (<29 ms worst, 0 >33 ms),
+     * whereas lv_snapshot_take() of two 480x800 pages stalls 70-310 ms upfront. */
+    return false;
+#else
     long kb = sl_mem_available_kb();
     return kb < 0 || kb - PS_KB >= sl_mem_floor_kb() + PS_SPARE_KB;
+#endif
 }
 static bool ps_back;                     /* the slide is a pop: ps.page goes at the end */
 static void ps_end(void)
@@ -2538,7 +2566,10 @@ static bool ps_slide(lv_obj_t *p, lv_obj_t *below)
 static void ps_pop_done_cb(lv_anim_t *a) { (void)a; ps_end(); }
 static bool ps_slide_back(lv_obj_t *p, lv_obj_t *below, int x, int ms)
 {
-    if (sl_zune() || ps.page || !ps_room()) return false;
+    /* Mid-gesture back-swipe release: both pages are already live and laid out
+     * on screen; taking two full-screen snapshots now costs ~250 ms to finish
+     * a ~100 ms remainder. */
+    if (x > 0 || sl_zune() || ps.page || !ps_room()) return false;
     lv_obj_set_x(below, 0);
     lv_obj_update_layout(below);
     ps.buf[0] = lv_snapshot_take(below, LV_COLOR_FORMAT_RGB565);
@@ -3004,6 +3035,9 @@ static uint32_t saved_path_crc(const char *path)
     return crc_32(base, strlen(base), -1);
 }
 static bool saved_paused;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+static volatile int m6_saved_song_unsynced;
+#endif
 static void sl_saved_song_note(void)
 {
     struct mp3entry *id3 = something_playing() ? audio_current_track() : NULL;
@@ -3012,7 +3046,15 @@ static void sl_saved_song_note(void)
     {
         saved_paused = paused;
         /* Rockbox keeps the place on the card every 15 minutes and at a clean power-off: a pause keeps it now */
-        if (paused && id3->path[0] && !strcmp(id3->path, saved_seen)) { playlist_update_resume_info(id3); status_save(true); }
+        if (paused && id3->path[0] && !strcmp(id3->path, saved_seen))
+        {
+            playlist_update_resume_info(id3);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+            status_save(false);
+#else
+            status_save(true);
+#endif
+        }
     }
     if (!id3 || !id3->path[0] || !strcmp(id3->path, saved_seen)) return;
     strlcpy(saved_seen, id3->path, sizeof saved_seen);
@@ -3022,10 +3064,20 @@ static void sl_saved_song_note(void)
     if (fd >= 0)
     {
         if (n > 0) write(fd, b, (size_t)(n < (int)sizeof b ? n : (int)sizeof b - 1));
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        /* Commit via m6_log_sync_worker off the UI thread so track swipes
+         * never block 130 ms on SD card ext4 journal fsync(). */
+        __atomic_store_n(&m6_saved_song_unsynced, 1, __ATOMIC_RELEASE);
+#else
         fsync(fd);                         /* once a song: kept through a crash or a reset too */
+#endif
         close(fd);
     }
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    status_save(false);
+#else
     status_save(true);                     /* and the place Play picks up, this song's */
+#endif
     saved_read = -1;
 }
 static bool sl_saved_song(const char **title, const char **artist)
@@ -5460,11 +5512,48 @@ static void album_add_cb(lv_event_t *e)
     if (a >= 0 && a < sl_lib.n_albums) pl_open_many(sl_lib.albums[a].tracks, sl_lib.albums[a].n_tracks);
 }
 /* the quality as a small tag in the cover's top corner (Library options) */
+static lv_timer_t *badge_settle_timer;
+static bool badge_deferred;
+static bool album_scrolling;
+static void album_virtual_rebind(void);
+static void badge_settle_cb(lv_timer_t *t)
+{
+    if (!badge_deferred) { lv_timer_pause(t); return; }
+    if (g_state != G_IDLE || anims_moving()) return;
+    badge_deferred = false;
+    lv_timer_pause(t);
+    album_virtual_rebind();
+}
+static int album_quality_fast(int a)
+{
+    if (album_q_lib == sl_lib.albums && album_q_n == sl_lib.n_albums && album_q &&
+        a >= 0 && a < sl_lib.n_albums && album_q[a])
+        return album_q[a];
+    if (a < 0 || a >= sl_lib.n_albums || !sl_lib.albums[a].n_tracks) return AQ_UNREAD;
+    const struct sl_track *t = &sl_lib.tracks[sl_lib.albums[a].tracks[0]];
+    const char *ext = t->file ? strrchr(t->file, '.') : NULL;
+    if (ext && (!strcasecmp(ext, ".dsf") || !strcasecmp(ext, ".dff"))) return AQ_DSD;
+    if (!t->lossless) return AQ_LOSSY;
+    return AQ_UNREAD;   /* would open and read the audio header */
+}
 static void album_badge(lv_obj_t *art, int a)
 {
     if (!global_settings.sloppy_album_badges) return;
     static const char *const names[] = { NULL, "Lossy", "CD", "Hi-Res", "DSD", "Lossless" };
-    int q = album_quality(a);
+    int q;
+    if (album_scrolling && (g_state != G_IDLE || anims_moving()))
+    {
+        q = album_quality_fast(a);
+        if (q == AQ_UNREAD)
+        {
+            badge_deferred = true;
+            if (!badge_settle_timer) badge_settle_timer = lv_timer_create(badge_settle_cb, 140, NULL);
+            else { lv_timer_reset(badge_settle_timer); lv_timer_resume(badge_settle_timer); }
+            return;
+        }
+    }
+    else
+        q = album_quality(a);
     if (!names[q]) return;
     lv_obj_t *b = box(art);
     lv_obj_set_size(b, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -5865,6 +5954,33 @@ static void album_virtual_scroll(lv_event_t *e)
     {
         int slot = k % slots;
         if (v->indexes[slot] == k) continue;
+        if (v->cells[slot]) lv_obj_delete(v->cells[slot]);
+        album_scrolling = true;
+        v->cells[slot] = album_virtual_cell(v->host, k);
+        album_scrolling = false;
+        v->indexes[slot] = k;
+    }
+    album_scrolling = false;
+    v->binding = false;
+}
+static void album_virtual_rebind(void)
+{
+    struct album_grid_view *v = album_view;
+    if (!v || v->binding) return;
+    v->binding = true;
+    int cols = av_cols(), slots = av_slots(), rows = slots / cols;
+    int first_row = (lv_obj_get_scroll_y(v->body) - lv_obj_get_y(v->host)) / av_row() - 1;
+    if (first_row < 0) first_row = 0;
+    int last_row = (v->count + cols - 1) / cols;
+    if (first_row > last_row - rows)
+        first_row = last_row > rows ? last_row - rows : 0;
+    for (int k = first_row * cols; k < v->count && k < first_row * cols + slots; k++)
+    {
+        int slot = k % slots;
+        int a = albums_order()[k];
+        if (v->indexes[slot] == k && album_q && album_q_lib == sl_lib.albums &&
+            album_q_n == sl_lib.n_albums && a >= 0 && a < sl_lib.n_albums && album_q[a])
+            continue;
         if (v->cells[slot]) lv_obj_delete(v->cells[slot]);
         v->cells[slot] = album_virtual_cell(v->host, k);
         v->indexes[slot] = k;
@@ -11901,8 +12017,17 @@ static void periodic(lv_timer_t *t)
     if (wallpaper_screen_dark) sl_idle_rest = 1;
     sl_mem_watch();                      /* dark too: the music plays on */
     per_mark("memory");
-    q_poll();
-    per_mark("queue");
+    static uint32_t per_deferred_since;
+    bool defer_bg = false;
+    if (!wallpaper_screen_dark && (touch_down_since != 0 || anims_moving()))
+    {
+        if (!per_deferred_since) per_deferred_since = per_start | 1;
+        if ((uint32_t)(per_start - per_deferred_since) < 1500)
+            defer_bg = true;
+    }
+    else
+        per_deferred_since = 0;
+    if (!defer_bg) { q_poll(); per_mark("queue"); }
     wv_poll();                           /* the waveform hears the song with the screen dark too */
     per_mark("waveform");
     np_ab_poll();                        /* an A-B loop whose song has gone */
@@ -11914,28 +12039,34 @@ static void periodic(lv_timer_t *t)
     dry_poll();
     sl_hold_watch();
     per_mark("playback watch");
-    if (db_update_state != DBU_IDLE) db_update_poll();
-    per_mark("library update");
+    if (!defer_bg)
+    {
+        if (db_update_state != DBU_IDLE) db_update_poll();
+        per_mark("library update");
+    }
     pet_tick();
     per_mark("pet");
-    hist_poll();
-    per_mark("history");
-    scr_poll();
-    rx_poll();
-    lb_poll();
-    per_mark("scrobbles");
-    pod_poll();
-    sub_poll();
-    per_mark("podcasts");
-    abs_poll();
-    up_poll();
-    per_mark("updates");
-    album_chain_poll();
-    sr_poll();
-    db_auto_poll();
-    per_mark("albums and library");
+    if (!defer_bg)
+    {
+        hist_poll();
+        per_mark("history");
+        scr_poll();
+        rx_poll();
+        lb_poll();
+        per_mark("scrobbles");
+        pod_poll();
+        sub_poll();
+        per_mark("podcasts");
+        abs_poll();
+        up_poll();
+        per_mark("updates");
+        album_chain_poll();
+        sr_poll();
+        db_auto_poll();
+        per_mark("albums and library");
+    }
     vnl_needle_poll();
-    cf_art_trim();
+    if (!defer_bg) cf_art_trim();
     per_mark("covers");
     static uint32_t per_told;
     uint32_t per_ms = sl_ms() - per_start;
@@ -12332,6 +12463,41 @@ static void *sl_watchdog(void *arg)
     }
     return NULL;
 }
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+static void sl_log_sync(uint32_t now)
+{
+    static uint32_t synced_at;
+    if (!log_unsynced || log_held || (current_tick >= 120 * HZ && now - synced_at < 2000)) return;
+    log_unsynced = false;
+    int fd = log_fd;
+    if (fd >= 0) syscall(SYS_fsync, fd);
+    synced_at = now;
+}
+static void *m6_log_sync_worker(void *arg)
+{
+    (void)arg;
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
+    for (;;)
+    {
+        usleep(250000);
+        sl_log_sync(sl_ms());
+        if (__atomic_exchange_n(&m6_saved_song_unsynced, 0, __ATOMIC_ACQ_REL))
+        {
+            const char *root = sl_net_card_root();
+            char real_saved[MAX_PATH];
+            if (root && snprintf(real_saved, sizeof real_saved, "%s%s", root, SAVED_FILE) < (int)sizeof real_saved)
+            {
+                int sfd = syscall(SYS_openat, AT_FDCWD, real_saved, O_RDONLY | O_CLOEXEC, 0);
+                if (sfd >= 0)
+                {
+                    syscall(SYS_fsync, sfd);
+                    syscall(SYS_close, sfd);
+                }
+            }
+        }
+    }
+    return NULL;
+}
 #endif
 
 /* A Mac writes its Spotlight index and file-event log to the card on its own; unplugged before those
@@ -12450,6 +12616,24 @@ static void sloppy_run(void)
         if (os != stuck_os_path) strlcpy(stuck_os_path, os, sizeof stuck_os_path);
         pthread_t wd;
         if (pthread_create(&wd, NULL, sl_watchdog, NULL) == 0) { pthread_detach(wd); log_sync_thread = true; }
+    }
+#elif defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    static bool m6_log_watching;
+    if (!m6_log_watching)
+    {
+        m6_log_watching = true;
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) == 0)
+        {
+            pthread_attr_setstacksize(&attr, 64 * 1024);
+            pthread_t lt;
+            if (pthread_create(&lt, &attr, m6_log_sync_worker, NULL) == 0)
+            {
+                pthread_detach(lt);
+                log_sync_thread = true;
+            }
+            pthread_attr_destroy(&attr);
+        }
     }
 #endif
     static bool erase_checked;           /* first: an erase asked for happens before anything of ours is read */
@@ -12586,7 +12770,7 @@ static void sloppy_run(void)
 
         static uint32_t next_lib_step_ms;
         if (lib_state == SL_LIB_LOADING &&
-            (int32_t)(sl_ms() - next_lib_step_ms) >= 0)
+            (!next_lib_step_ms || (int32_t)(sl_ms() - next_lib_step_ms) >= 0))
         {
             static long next_banner;
             /* Bound database I/O to one small batch per display interval.
@@ -12709,7 +12893,7 @@ static void sloppy_run(void)
          * in Cover Flow as soon as the row has come to rest */
         if (lib_state == SL_LIB_READY && g_state == G_IDLE &&
             !anims_moving() && (now - last_touch_ms > 1200 || cf_settled()) &&
-            (int32_t)(now - next_art_ms) >= 0)
+            (!next_art_ms || (int32_t)(now - next_art_ms) >= 0))
         {
             /* A cover can take 1.5 s and the decoder runs only while this loop waits. With music on it goes
              * first: no step under a second buffered, and a gap after each step as long as the step. */

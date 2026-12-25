@@ -2,7 +2,7 @@
 size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
 {
     size_t i = 0;
-    unsigned int val = 0;   /* four sextets: a signed shift here is undefined */
+    unsigned int val = 0;   /* four sextets / never reset: a signed shift here is undefined */
     size_t len = 0;
 
     while (i < in_len)
@@ -22,7 +22,8 @@ size_t base64_decode(const char *in, size_t in_len, unsigned char *out)
             break;
         }
         /* Every target needs the bounds check, not just the simulator: a
-         * code below '+' wraps unsigned and would index past the table. */
+         * code below '+' wraps unsigned and would index past the table.
+         * Also a picture's last read runs into the next comment's length bytes. */
         int index = (unsigned char)in[i] - B64_START_CHAR;
         if (index < 0 || index >= (int)ARRAYLEN(b64_codes) || b64_codes[index] < 0)
         {

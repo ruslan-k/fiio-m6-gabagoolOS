@@ -52,7 +52,7 @@ if [ -d "$GOV" ]; then
     echo 90 > "$GOV/go_hispeed_load" 2>/dev/null || true
     echo 30000 > "$GOV/timer_rate" 2>/dev/null || true
     echo 30000 > "$GOV/min_sample_time" 2>/dev/null || true
-    echo 80000 > "$GOV/boostpulse_duration" 2>/dev/null || true
+    echo 120000 > "$GOV/boostpulse_duration" 2>/dev/null || true
 fi
 
 "$LAUNCH" --keep-card >> "$LOG" 2>&1 &

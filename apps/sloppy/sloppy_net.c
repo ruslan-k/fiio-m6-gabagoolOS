@@ -64,9 +64,19 @@ static int pipe2(int fd[2], int flags)
 
 static uint32_t net_ms(void)
 {
+    static uint64_t t0;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+    uint64_t ms = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    uint64_t base = __atomic_load_n(&t0, __ATOMIC_RELAXED);
+    if (!base)
+    {
+        base = ms ? ms : 1;
+        uint64_t zero = 0;
+        if (!__atomic_compare_exchange_n(&t0, &zero, base, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            base = zero;
+    }
+    return (uint32_t)(ms - base + 1u);
 }
 
 static void net_sleep_ms(int ms)

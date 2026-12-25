@@ -969,6 +969,11 @@ static bool fe_ready(int fd)
         fe_names[fe_count].hash = fe_hash(name);
         fe_names[fe_count].pos = pos;
         fe_count++;
+        if ((fe_count & 63) == 63)
+        {
+            do_timed_yield();
+            scan_give_way();
+        }
         at += sizeof(tfe) + tfe.tag_length;
         pos += sizeof(tfe) + tfe.tag_length;
     }

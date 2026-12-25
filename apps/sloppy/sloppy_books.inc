@@ -385,7 +385,9 @@ static void bk_bm_load(int book)
     int n = ab_db_list_files(ab_db_str(bk, AB_S_PATH), bk->single, &names);
     int fd = open(path, O_RDONLY);
     if (fd < 0) return;
-    while (bk_nbm < BK_BM_MAX && read_line(fd, line, sizeof line) > 0)
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, fd);
+    while (bk_nbm < BK_BM_MAX && sl_lbuf_line(&lb, line, sizeof line) > 0)
         if (bk_bm_parse(line, names, n, &bk_bms[bk_nbm]) >= 0) bk_nbm++;
     close(fd);
     qsort(bk_bms, bk_nbm, sizeof *bk_bms, bk_bm_cmp);
@@ -423,7 +425,9 @@ static bool bk_bm_save(int book)
     if (in >= 0)
     {
         struct bk_bm b;
-        while (ok && read_line(in, line, sizeof line) > 0)
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, in);
+        while (ok && sl_lbuf_line(&lb, line, sizeof line) > 0)
         {
             if (!line[0] || bk_bm_parse(line, names, n, &b) >= 0) continue;   /* this book's: written below */
             ok = bk_put(out, "%s\n", line);

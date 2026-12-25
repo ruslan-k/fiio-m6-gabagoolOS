@@ -33,7 +33,9 @@ static void ts_load(void)
     int fd = open(TS_HIDDEN, O_RDONLY);
     if (fd >= 0)
     {
-        while (ts.n_hidden < TS_HIDDEN_MAX && read_line(fd, line, sizeof line) > 0)
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, fd);
+        while (ts.n_hidden < TS_HIDDEN_MAX && sl_lbuf_line(&lb, line, sizeof line) > 0)
             if (line[0] && line[0] != '#') strlcpy(ts.hidden[ts.n_hidden++], line, SP_FIELD);
         close(fd);
     }
@@ -43,7 +45,9 @@ static void ts_load(void)
     {
         ts.asked = true;
         int lines = 0;
-        while (ts.rated && read_line(fd, line, sizeof line) > 0)
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, fd);
+        while (ts.rated && sl_lbuf_line(&lb, line, sizeof line) > 0)
             if ((line[0] == '+' || line[0] == '-' || line[0] == '*') && line[1] == '/')
             {
                 if (ts.n_rated == TS_RATED_MAX) ts_make_room();   /* a file grown past the cap by appending: the newest kept */
@@ -302,10 +306,7 @@ static bool tm_ready(void)
     memset(tm.f, 0, TM_CAP * sizeof *tm.f);
     tm.n = 0;
     for (int a = 0; a < na; a++)
-    {
         tm_album_keys(a, tm.al[a]);
-        if ((a & 511) == 511) yield();
-    }
     for (int j = 0; j < 2; j++)
     {
         free(tm.by[j]);
@@ -323,26 +324,40 @@ static bool tm_ready(void)
     if (v)
     {
         for (int t = 0; t < nt; t++)
-        {
             if (v->count[t]) tm_add(t, 0.2f * (v->count[t] < 5 ? v->count[t] : 5), 0, false);
-            if ((t & 1023) == 1023) yield();
-        }
         hist_view_free(v);
     }
     /* what you skip: the Skip Graveyard's counts, against the song and the rest */
     graves_load();
-    if (graves.n)
+    if (graves.n && nt > 0)
     {
-        static struct sl_grave sorted[SL_GRAVE_MAX];
+        const struct hist_key *keys = hist_keys_ensure(nt);
         int n = graves.n < SL_GRAVE_MAX ? graves.n : SL_GRAVE_MAX;
-        memcpy(sorted, graves.g, n * sizeof *sorted);
-        qsort(sorted, n, sizeof *sorted, tm_grave_cmp);
-        for (int t = 0; t < nt; t++)
+        if (keys)
         {
-            struct sl_grave want = { .hash = sl_track_hist_hash(t) };
-            const struct sl_grave *g = bsearch(&want, sorted, n, sizeof *sorted, tm_grave_cmp);
-            if (g && g->skips) tm_add(t, 0, 0.35f * (g->skips < 4 ? g->skips : 4), true);
-            if ((t & 1023) == 1023) yield();
+            for (int gi = 0; gi < n; gi++)
+            {
+                if (!graves.g[gi].skips) continue;
+                struct hist_key want = { .hash = graves.g[gi].hash };
+                const struct hist_key *hit = bsearch(&want, keys, (size_t)nt, sizeof *keys, hist_key_cmp);
+                if (!hit) continue;
+                while (hit > keys && hit[-1].hash == want.hash) hit--;
+                float pen = 0.35f * (graves.g[gi].skips < 4 ? graves.g[gi].skips : 4);
+                for (; hit < keys + nt && hit->hash == want.hash; hit++)
+                    tm_add(hit->track, 0, pen, true);
+            }
+        }
+        else
+        {
+            static struct sl_grave sorted[SL_GRAVE_MAX];
+            memcpy(sorted, graves.g, n * sizeof *sorted);
+            qsort(sorted, n, sizeof *sorted, tm_grave_cmp);
+            for (int t = 0; t < nt; t++)
+            {
+                struct sl_grave want = { .hash = sl_track_hist_hash(t) };
+                const struct sl_grave *g = bsearch(&want, sorted, n, sizeof *sorted, tm_grave_cmp);
+                if (g && g->skips) tm_add(t, 0, 0.35f * (g->skips < 4 ? g->skips : 4), true);
+            }
         }
     }
     for (int i = 0; i < TM_CAP; i++)
@@ -506,12 +521,14 @@ static int ts_loved(int **out)
     {
         char line[SP_FIELD * 3 + 64];
         struct sp_song s;
-        int read = 0;
-        while (n < TS_LOVED_MAX && read_line(fd, line, sizeof line) > 0)
+        int read_n = 0;
+        struct sl_lbuf lb;
+        sl_lbuf_init(&lb, fd);
+        while (n < TS_LOVED_MAX && sl_lbuf_line(&lb, line, sizeof line) > 0)
         {
             if (!sp_parse_line(line, &s)) continue;
             TS_ADD(sp_match(&s, spo.lib, spo.lib_n));
-            if ((++read & 31) == 0) yield();
+            if ((++read_n & 31) == 0) yield();
         }
     }
     if (fd >= 0) close(fd);
@@ -2420,7 +2437,9 @@ static void rt_load(void)
     int fd = open(RT_FILE, O_RDONLY);
     if (fd < 0) return;
     char line[MAX_PATH + 8];
-    while (read_line(fd, line, sizeof line - 1) > 0)
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, fd);
+    while (sl_lbuf_line(&lb, line, sizeof line - 1) > 0)
     {
         if (!rt_line(line)) continue;
         int t = sl_lib_find_path(line + 2);
@@ -2435,7 +2454,9 @@ static void rt_save(void)
     int in = open(RT_FILE, O_RDONLY);
     int fd = open(RT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     bool ok = fd >= 0;
-    while (ok && in >= 0 && read_line(in, line, sizeof line - 1) > 0)
+    struct sl_lbuf lb;
+    sl_lbuf_init(&lb, in);
+    while (ok && in >= 0 && sl_lbuf_line(&lb, line, sizeof line - 1) > 0)
         if (rt_line(line) && sl_lib_find_path(line + 2) < 0)   /* not in the library now: kept as it was */
         {
             size_t n = strlen(line);

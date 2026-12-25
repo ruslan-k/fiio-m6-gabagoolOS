@@ -298,4 +298,55 @@ void sl_log(const char *fmt, ...);
 /* where the UI loop is, for the watchdog's log line (sloppy.c) */
 extern const char *volatile sl_at_where;
 #define SL_AT(where) (sl_at_where = (where))
+
+/* Buffered line reader (replaces Rockbox's 1-byte-per-syscall read_line).
+ * Strips '\r', stops at '\n', consumes remainder of overlong lines, returns
+ * bytes consumed (> 0 on every non-EOF line including blank lines, 0 at EOF). */
+#ifndef read
+#include <unistd.h>
+#endif
+struct sl_lbuf {
+    int fd;
+    size_t pos, len;
+    char buf[8192];
+};
+static inline void sl_lbuf_init(struct sl_lbuf *lb, int fd)
+{
+    lb->fd = fd;
+    lb->pos = 0;
+    lb->len = 0;
+}
+static inline int sl_lbuf_line(struct sl_lbuf *lb, char *dst, int cap)
+{
+    if (!dst || cap <= 0 || lb->fd < 0) return 0;
+    int out = 0, total = 0;
+    for (;;)
+    {
+        if (lb->pos >= lb->len)
+        {
+            ssize_t r = read(lb->fd, lb->buf, sizeof lb->buf);
+            if (r <= 0)
+            {
+                dst[out] = '\0';
+                return total;
+            }
+            lb->pos = 0;
+            lb->len = (size_t)r;
+        }
+        char c = lb->buf[lb->pos++];
+        if (total < 0x3fffffff) total++;
+        if (c == '\n')
+        {
+            dst[out] = '\0';
+            return total;
+        }
+        if (c != '\r' && out < cap - 1)
+            dst[out++] = c;
+        if (total >= 65536)
+        {
+            dst[out] = '\0';
+            return total;
+        }
+    }
+}
 #endif

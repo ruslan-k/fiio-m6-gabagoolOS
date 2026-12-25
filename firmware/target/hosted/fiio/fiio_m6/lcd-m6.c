@@ -50,6 +50,10 @@ void lcd_enable(bool on)
     if (m6_display_blank(d, !on) == 0)
         lcd_set_active(on);
 }
+bool m6_lcd_unblanking(void)
+{
+    return display && m6_display_unblanking(display);
+}
 #endif
 
 #ifdef HAVE_LCD_SHUTDOWN

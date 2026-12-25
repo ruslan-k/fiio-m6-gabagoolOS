@@ -33,6 +33,7 @@
 /* Keep only the two root-opened backlight nodes writable after cap drop. */
 #define M6_BRIGHTNESS_FD 70
 #define M6_POWER_FD 71
+#define M6_BOOSTPULSE_FD 72
 static volatile sig_atomic_t child_pid;
 static void fail(const char *s) { perror(s);_exit(1); }
 /* Namespace PID 1 can ignore TERM; stop it before waitid can block. */
@@ -54,7 +55,7 @@ static void close_inherited_fds(void) {
     if(getrlimit(RLIMIT_NOFILE,&rl)==0 && rl.rlim_cur!=RLIM_INFINITY && (int)rl.rlim_cur<max)
         max=(int)rl.rlim_cur;
     for(int fd=3;fd<max;fd++)
-        if(fd!=M6_BRIGHTNESS_FD&&fd!=M6_POWER_FD)close(fd);
+        if(fd!=M6_BRIGHTNESS_FD&&fd!=M6_POWER_FD&&fd!=M6_BOOSTPULSE_FD)close(fd);
 }
 /* The sweep, proved with a real exec: the list below is what the shell
  * inherited after close_inherited_fds(), not what we think it should be. */
@@ -155,6 +156,17 @@ static void keep_backlight_fd(const char *path, int target) {
     if(!realpath(path,resolved) || strncmp(resolved,"/sys/",5))fail("backlight path");
     int fd=open(resolved,O_WRONLY);if(fd<0)fail(path);
     if(fd!=target){if(dup2(fd,target)<0)fail("backlight fd");close(fd);}
+}
+static int keep_boostpulse_fd(const char *path, int target) {
+    char resolved[PATH_MAX];
+    if(!realpath(path,resolved) || strncmp(resolved,"/sys/",5))return 0;
+    int fd=open(resolved,O_WRONLY|O_CLOEXEC);
+    if(fd<0)return 0;
+    if(fd!=target){if(dup2(fd,target)<0){close(fd);return 0;}close(fd);}
+    /* Clear CLOEXEC so the child player inherits the single write-only fd. */
+    int fl=fcntl(target,F_GETFD);
+    if(fl>=0)fcntl(target,F_SETFD,fl&~FD_CLOEXEC);
+    return 1;
 }
 
 /* SHA-256 of the candidate, so a session record names the artifact rather than
@@ -620,6 +632,7 @@ int main(int argc,char **argv) {
     join(path,"sys");if(mount("/sys",path,NULL,MS_BIND,NULL)<0)fail("bind sys");
     keep_backlight_fd("/sys/class/backlight/pwm_backlight/brightness",M6_BRIGHTNESS_FD);
     keep_backlight_fd("/sys/class/backlight/pwm_backlight/bl_power",M6_POWER_FD);
+    int have_boostpulse = keep_boostpulse_fd("/sys/devices/system/cpu/cpu0/cpufreq/interactive/boostpulse",M6_BOOSTPULSE_FD);
     if(mount(NULL,path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)<0)fail("readonly sys");
     /* Only the supplicant control directory crosses the sandbox; it may be empty at boot.
      * It is the host's own directory: made root:1023 0775 here so the gid-1023 player
@@ -877,6 +890,12 @@ int main(int argc,char **argv) {
            (fcntl(M6_BRIGHTNESS_FD,F_GETFL)&O_ACCMODE)!=O_WRONLY ||
            fcntl(M6_POWER_FD,F_GETFL)<0 ||
            (fcntl(M6_POWER_FD,F_GETFL)&O_ACCMODE)!=O_WRONLY)fail("backlight fds");
+        if(have_boostpulse) {
+            int bfl=fcntl(M6_BOOSTPULSE_FD,F_GETFL);
+            if(bfl<0 || (bfl&O_ACCMODE)!=O_WRONLY)fail("boostpulse fd");
+            if(statvfs("/sys/devices/system/cpu/cpu0/cpufreq/interactive/boostpulse",&fs)==0 &&
+               !(fs.f_flag&ST_RDONLY))fail("boostpulse mount writable");
+        }
         if(statvfs("/sys/class/graphics/fb0/blank",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("blank sysfs writable");
         puts("M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro raw_devices=absent backlight=fds pdeath=SIGKILL");
         return 0;

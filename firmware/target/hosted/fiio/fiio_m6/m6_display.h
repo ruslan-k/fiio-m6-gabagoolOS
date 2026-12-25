@@ -21,6 +21,8 @@ int m6_display_present_rgb565(struct m6_display *, unsigned x, unsigned y,
                               const uint16_t *fb_base, size_t stride_pixels);
 /* Power-gate DECON/MIPI-DSI via FBIOBLANK (1=POWERDOWN, 0=UNBLANK). */
 int m6_display_blank(struct m6_display *, int blank);
+int m6_display_unblanking(struct m6_display *);
+int m6_display_is_blanked(void);
 struct m6_cmd { uint8_t kind, value; int16_t x, y; int32_t code; };
 extern struct m6_cmd m6_pending;
 extern volatile int m6_shot;

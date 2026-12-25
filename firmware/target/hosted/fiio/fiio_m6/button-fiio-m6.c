@@ -50,6 +50,30 @@ static int trail_pos[TOUCH_TRAIL];
 static bool trail_down[TOUCH_TRAIL];
 static volatile unsigned trail_n;
 
+/* Pre-opened write-only cpufreq boostpulse descriptor inherited from m6-gaba-launch. */
+#define M6_BOOSTPULSE_FD 72
+static int boost_fd = -2;
+static int64_t boost_last_ns;
+static void m6_cpu_boost_locked(void)
+{
+    if (boost_fd == -2)
+    {
+        int fl = fcntl(M6_BOOSTPULSE_FD, F_GETFL);
+        boost_fd = (fl >= 0 && (fl & O_ACCMODE) == O_WRONLY) ? M6_BOOSTPULSE_FD : -1;
+    }
+    if (boost_fd < 0)
+        return;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return;
+    int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    if (boost_last_ns && now_ns - boost_last_ns < 60000000LL)
+        return;
+    boost_last_ns = now_ns;
+    ssize_t wr = write(boost_fd, "1", 1);
+    (void)wr;
+}
+
 static int scale_abs(int raw, const struct input_absinfo *abs, int max)
 {
     long span = (long)abs->maximum - abs->minimum;
@@ -198,6 +222,8 @@ static void drain_evdev_locked(int first, int last)
                             touch_down = down;
                             button_bitmap = down ? (button_bitmap | BUTTON_TOUCHSCREEN)
                                                  : (button_bitmap & ~BUTTON_TOUCHSCREEN);
+                            if (down)
+                                m6_cpu_boost_locked();
                         }
                         continue;
                     }
@@ -206,7 +232,10 @@ static void drain_evdev_locked(int first, int last)
                         continue;
                     bool pressed = event.value != 0;
                     if (pressed)
+                    {
                         button_bitmap |= map;
+                        m6_cpu_boost_locked();
+                    }
                     else
                         button_bitmap &= ~map;
                 }
@@ -294,7 +323,10 @@ void touchscreen_inject(int x, int y, bool down)
     last_y = y;
     touch_down = down;
     if (down)
+    {
         button_bitmap |= BUTTON_TOUCHSCREEN;
+        m6_cpu_boost_locked();
+    }
     else
     {
         button_bitmap &= ~BUTTON_TOUCHSCREEN;

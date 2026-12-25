@@ -53,6 +53,116 @@ static bool search_hides_mini(void)
 }
 
 /* results */
+/* Ephemeral pre-folded search arena kept while the Search page is open
+ * and freed in sq_deleted(). */
+struct sq_idx_arena {
+    unsigned epoch;
+    int n_tracks, n_albums;
+    const struct sl_track *tracks_ptr;
+    const struct sl_album *albums_ptr;
+    const char *first_title, *last_title;
+    char *pool;
+    size_t pool_n, pool_cap;
+    uint32_t *alb_ar, *alb_ti, *tr_ti, *tr_ar;
+};
+static struct sq_idx_arena sq_idx;
+static void sq_idx_free(void)
+{
+    free(sq_idx.pool);
+    free(sq_idx.alb_ar);
+    free(sq_idx.alb_ti);
+    free(sq_idx.tr_ti);
+    free(sq_idx.tr_ar);
+    memset(&sq_idx, 0, sizeof sq_idx);
+}
+static uint32_t sq_idx_add(const char *s, bool *ok)
+{
+    if (!*ok || !s || !s[0]) return 0;
+    char buf[256];
+    int len = sl_q_fold(s, buf, sizeof buf);
+    if (len <= 0) return 0;
+    size_t need = (size_t)len + 1;
+    if (sq_idx.pool_n + need > sq_idx.pool_cap)
+    {
+        size_t nc = sq_idx.pool_cap ? sq_idx.pool_cap * 2 : 16384;
+        while (nc < sq_idx.pool_n + need) nc *= 2;
+        char *np = realloc(sq_idx.pool, nc);
+        if (!np) { *ok = false; return 0; }
+        sq_idx.pool = np;
+        sq_idx.pool_cap = nc;
+    }
+    uint32_t off = (uint32_t)sq_idx.pool_n;
+    memcpy(sq_idx.pool + off, buf, need);
+    sq_idx.pool_n += need;
+    return off;
+}
+static bool sq_idx_ensure(void)
+{
+    int nt = sl_lib.n_tracks, na = sl_lib.n_albums;
+    if (nt <= 0 || na <= 0) return false;
+    const char *ft = sl_lib.tracks[0].title, *lt = sl_lib.tracks[nt - 1].title;
+    if (sq_idx.pool && sq_idx.epoch == lib_epoch &&
+        sq_idx.n_tracks == nt && sq_idx.n_albums == na &&
+        sq_idx.tracks_ptr == sl_lib.tracks && sq_idx.albums_ptr == sl_lib.albums &&
+        sq_idx.first_title == ft && sq_idx.last_title == lt)
+        return true;
+    sq_idx_free();
+    sq_idx.pool_cap = (size_t)(nt * 20 + na * 32 + 4096);
+    sq_idx.pool = malloc(sq_idx.pool_cap);
+    sq_idx.alb_ar = malloc((size_t)na * sizeof *sq_idx.alb_ar);
+    sq_idx.alb_ti = malloc((size_t)na * sizeof *sq_idx.alb_ti);
+    sq_idx.tr_ti = malloc((size_t)nt * sizeof *sq_idx.tr_ti);
+    sq_idx.tr_ar = calloc((size_t)nt, sizeof *sq_idx.tr_ar);
+    if (!sq_idx.pool || !sq_idx.alb_ar || !sq_idx.alb_ti || !sq_idx.tr_ti || !sq_idx.tr_ar)
+    { sq_idx_free(); return false; }
+    sq_idx.pool[0] = '\0';
+    sq_idx.pool_n = 1;
+    bool ok = true;
+    for (int a = 0; a < na && ok; a++)
+    {
+        sq_idx.alb_ar[a] = sq_idx_add(sl_lib.albums[a].artist, &ok);
+        sq_idx.alb_ti[a] = sq_idx_add(sl_lib.albums[a].title, &ok);
+        if ((a & 511) == 511) yield();
+    }
+    for (int i = 0; i < nt && ok; i++)
+    {
+        const struct sl_track *tr = &sl_lib.tracks[i];
+        sq_idx.tr_ti[i] = sq_idx_add(tr->title, &ok);
+        if (tr->artist && tr->artist[0])
+        {
+            char own[256];
+            int len = sl_q_fold(tr->artist, own, sizeof own);
+            const char *aar = sq_idx.pool + sq_idx.alb_ar[tr->album];
+            if (len > 0 && strcmp(own, aar) != 0)
+            {
+                size_t need = (size_t)len + 1;
+                if (sq_idx.pool_n + need > sq_idx.pool_cap)
+                {
+                    size_t nc = sq_idx.pool_cap * 2;
+                    while (nc < sq_idx.pool_n + need) nc *= 2;
+                    char *np = realloc(sq_idx.pool, nc);
+                    if (!np) { ok = false; break; }
+                    sq_idx.pool = np;
+                    sq_idx.pool_cap = nc;
+                }
+                sq_idx.tr_ar[i] = (uint32_t)sq_idx.pool_n;
+                memcpy(sq_idx.pool + sq_idx.pool_n, own, need);
+                sq_idx.pool_n += need;
+            }
+        }
+        if ((i & 511) == 511) yield();
+    }
+    if (!ok) { sq_idx_free(); return false; }
+    sq_idx.epoch = lib_epoch;
+    sq_idx.n_tracks = nt;
+    sq_idx.n_albums = na;
+    sq_idx.tracks_ptr = sl_lib.tracks;
+    sq_idx.albums_ptr = sl_lib.albums;
+    sq_idx.first_title = ft;
+    sq_idx.last_title = lt;
+    return true;
+}
+
 static int *sq_scores;
 static int sq_cmp(const void *a, const void *b)
 {
@@ -329,32 +439,81 @@ static void sq_run(void)
     if (!scores || !songs || !album_hit)
     { free(scores); free(songs); free(album_hit); toast_warn("Not enough memory to search"); return; }
 
-    /* tracks of an album usually sit together: fold its names only when
-     * the album changes */
+    bool have_idx = sq_idx_ensure();
     char t[256], ar[256], al[256];
     int count = 0, folded_album = -1;
-    for (int i = 0; i < n; i++)
+    if (have_idx)
     {
-        const struct sl_track *tr = &sl_lib.tracks[i];
-        sl_q_fold(tr->title, t, sizeof t);
-        if (tr->album != folded_album)
+        const char *pool = sq_idx.pool;
+        int na = sl_lib.n_albums;
+        uint8_t *alb_w = malloc((size_t)(na ? na : 1) * 6);
+        if (alb_w)
         {
-            folded_album = tr->album;
-            sl_q_fold(sl_lib.albums[tr->album].artist, ar, sizeof ar);
-            sl_q_fold(sl_lib.albums[tr->album].title, al, sizeof al);
+            for (int a = 0; a < na; a++)
+            {
+                const char *af = pool + sq_idx.alb_ar[a];
+                const char *bf = pool + sq_idx.alb_ti[a];
+                for (int w = 0; w < nw; w++)
+                {
+                    int asc = sl_q_word_score(af, words[w]);
+                    int bsc = asc ? 0 : sl_q_word_score(bf, words[w]);
+                    alb_w[a * 6 + w] = (uint8_t)(asc ? 5 + asc : bsc ? 2 + bsc : 0);
+                }
+            }
         }
-        int s;
-        if (tr->artist)                     /* its own artist finds it too: a guest, a compilation */
+        for (int i = 0; i < n; i++)
         {
-            char own[256];
-            sl_q_fold(tr->artist, own, sizeof own);
-            s = sl_q_score(words, nw, t, own, al);
-            int as_album = sl_q_score(words, nw, t, ar, al);
-            if (as_album > s) s = as_album;
+            int a = sl_lib.tracks[i].album;
+            const char *tf = pool + sq_idx.tr_ti[i];
+            int s = 0;
+            if (alb_w)
+            {
+                const uint8_t *aw = &alb_w[a * 6];
+                for (int w = 0; w < nw; w++)
+                {
+                    int tsc = sl_q_word_score(tf, words[w]);
+                    int best = tsc ? 10 + tsc : aw[w];
+                    if (!best) { s = 0; break; }
+                    s += best;
+                }
+            }
+            else
+                s = sl_q_score(words, nw, tf, pool + sq_idx.alb_ar[a], pool + sq_idx.alb_ti[a]);
+            if (sq_idx.tr_ar[i])
+            {
+                int own_s = sl_q_score(words, nw, tf, pool + sq_idx.tr_ar[i], pool + sq_idx.alb_ti[a]);
+                if (own_s > s) s = own_s;
+            }
+            if (s) { scores[i] = s; songs[count++] = i; }
         }
-        else s = sl_q_score(words, nw, t, ar, al);
-        if (s) { scores[i] = s; songs[count++] = i; }
-        if ((i & 511) == 511) yield();
+        free(alb_w);
+    }
+    else
+    {
+        /* Fallback when arena could not be allocated: fold on the fly */
+        for (int i = 0; i < n; i++)
+        {
+            const struct sl_track *tr = &sl_lib.tracks[i];
+            sl_q_fold(tr->title, t, sizeof t);
+            if (tr->album != folded_album)
+            {
+                folded_album = tr->album;
+                sl_q_fold(sl_lib.albums[tr->album].artist, ar, sizeof ar);
+                sl_q_fold(sl_lib.albums[tr->album].title, al, sizeof al);
+            }
+            int s;
+            if (tr->artist)                     /* its own artist finds it too: a guest, a compilation */
+            {
+                char own[256];
+                sl_q_fold(tr->artist, own, sizeof own);
+                s = sl_q_score(words, nw, t, own, al);
+                int as_album = sl_q_score(words, nw, t, ar, al);
+                if (as_album > s) s = as_album;
+            }
+            else s = sl_q_score(words, nw, t, ar, al);
+            if (s) { scores[i] = s; songs[count++] = i; }
+            if ((i & 511) == 511) yield();
+        }
     }
     /* artists and albums whose own names match (ar and al are reused) */
     /* four of each are shown; up to SQ_ALL_MAX kept for "See all" */
@@ -366,10 +525,11 @@ static void sq_run(void)
     int artist_k[4], n_artists = 0, albums[4], n_albums = 0, all_artists = 0, all_albums = 0;
     for (int k = 0; k < sl_lib.n_albums; k++)
     {
-        const struct sl_album *a = &sl_lib.albums[sl_lib.albums_by_artist[k]];
+        int ai = sl_lib.albums_by_artist[k];
+        const struct sl_album *a = &sl_lib.albums[ai];
         if (k && !strcasecmp(a->artist, sl_lib.albums[sl_lib.albums_by_artist[k - 1]].artist)) continue;
-        sl_q_fold(a->artist, ar, sizeof ar);
-        if (!sl_q_score(words, nw, ar, "", "")) continue;
+        const char *af = have_idx ? (sq_idx.pool + sq_idx.alb_ar[ai]) : (sl_q_fold(a->artist, ar, sizeof ar), ar);
+        if (!sl_q_score(words, nw, af, "", "")) continue;
         if (n_artists < 4) artist_k[n_artists++] = k;
         if (sq_all_artists && sq_n_all_artists < SQ_ALL_MAX) sq_all_artists[sq_n_all_artists++] = k;
         all_artists++;
@@ -377,16 +537,36 @@ static void sq_run(void)
     for (int k = 0; k < sl_lib.n_albums; k++)
     {
         int a = sl_lib.albums_by_title[k];
-        sl_q_fold(sl_lib.albums[a].title, al, sizeof al);
-        if (!sl_q_score(words, nw, al, "", "") || album_hit[a]) continue;
+        const char *bf = have_idx ? (sq_idx.pool + sq_idx.alb_ti[a]) : (sl_q_fold(sl_lib.albums[a].title, al, sizeof al), al);
+        if (!sl_q_score(words, nw, bf, "", "") || album_hit[a]) continue;
         album_hit[a] = 1;
         if (n_albums < 4) albums[n_albums++] = a;
         if (sq_all_albums && sq_n_all_albums < SQ_ALL_MAX) sq_all_albums[sq_n_all_albums++] = a;
         all_albums++;
     }
     free(album_hit);
+    int total_songs = count, sorted_n = count;
+    if (count > SQ_SONGS_MAX)
+    {
+        int bucket[128] = {0};
+        for (int k = 0; k < count; k++)
+        {
+            int sc = scores[songs[k]];
+            if (sc > 127) sc = 127;
+            if (sc > 0) bucket[sc]++;
+        }
+        int acc = 0, cutoff = 1;
+        for (int sc = 127; sc >= 1; sc--)
+        {
+            acc += bucket[sc];
+            if (acc >= SQ_SONGS_MAX) { cutoff = sc; break; }
+        }
+        sorted_n = 0;
+        for (int k = 0; k < count; k++)
+            if (scores[songs[k]] >= cutoff) songs[sorted_n++] = songs[k];
+    }
     sq_scores = scores;
-    if (count > 1) qsort(songs, count, sizeof *songs, sq_cmp);
+    if (sorted_n > 1) qsort(songs, sorted_n, sizeof *songs, sq_cmp);
     free(scores);
 
     char b[96];
@@ -412,11 +592,11 @@ static void sq_run(void)
     int pls_before = (int)lv_obj_get_child_count(sq_body);
     sq_run_playlists(words, nw);
     bool any_pls = (int)lv_obj_get_child_count(sq_body) > pls_before;
-    if (count)
+    if (total_songs)
     {
-        int shown = count < SQ_SONGS_MAX ? count : SQ_SONGS_MAX;
-        if (count > shown) snprintf(b, sizeof b, sl_tr("SONGS · BEST %d OF %d"), shown, count);
-        else snprintf(b, sizeof b, sl_tr("SONGS · %d"), count);
+        int shown = total_songs < SQ_SONGS_MAX ? total_songs : SQ_SONGS_MAX;
+        if (total_songs > shown) snprintf(b, sizeof b, sl_tr("SONGS · BEST %d OF %d"), shown, total_songs);
+        else snprintf(b, sizeof b, sl_tr("SONGS · %d"), total_songs);
         section(sq_body, b);
         int *list = realloc(songs, shown * sizeof *songs);
         if (!list) list = songs;
@@ -425,14 +605,14 @@ static void sq_run(void)
         if (v) v->owned = list; else free(list);
     }
     free(songs);
-    if (!count && !n_artists && !n_albums && !any_pls)
+    if (!total_songs && !n_artists && !n_albums && !any_pls)
     {
         snprintf(b, sizeof b, "Nothing matches \"%s\"", sq_text);
         lv_obj_t *e = text(sq_body, b, &ss_regular_18, C_SUB);
         lv_obj_set_style_pad_all(e, 10, 0);
     }
     lv_obj_scroll_to_y(sq_body, 0, LV_ANIM_OFF);
-    sl_log("search \"%s\": %d songs, %d artists, %d albums in %lu ms", sq_text, count, n_artists, n_albums,
+    sl_log("search \"%s\": %d songs, %d artists, %d albums in %lu ms", sq_text, total_songs, n_artists, n_albums,
            (unsigned long)(sl_ms() - started));
 }
 
@@ -485,6 +665,7 @@ static void sq_clear_cb(lv_event_t *e)
  * waits for all of it. */
 static bool sq_kb_more(struct kb *kb)
 {
+    if (sq_search_at || anims_moving()) return true;
     if (kb->voc_more == 0)
         for (int i = 0; i < (int)ARRAYLEN(sq_settings); i++)
         {
@@ -709,6 +890,7 @@ static void sq_deleted(lv_event_t *e)
     sq_kbd = NULL;
     sq_drawing = false;
     sq_pls_free();
+    sq_idx_free();
     sq_kb_shown = false;
 }
 
@@ -779,6 +961,11 @@ static void search_page_in(int scope)
     sq_timer = lv_timer_create(sq_tick, 40, NULL);
     lv_timer_pause(sq_timer);
     sq_kb_shown = true;
+    if (scope == SQ_SCOPE_MUSIC)
+    {
+        sq_idx_ensure();
+        if (sq_pls_n < 0) sq_pls_n = pls_list_names(&sq_pls);
+    }
     sq_layout();
     sq_run();
     page_push(p);

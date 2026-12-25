@@ -4,6 +4,71 @@ M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
 published. The alpha sections below are historical evidence of withdrawn
 pre-releases, not download links.
 
+## v1.6.5-m6 (2026-12-25 — upstream 1.6.5 sync & full-UI 60 Hz responsiveness overhaul)
+
+Synced upstream **GabagoolOS 1.6.4 – 1.6.5** into the FiiO M6 port while
+preserving all M6 customizations (`Offline Radio`, `Online Radio`, zero-daemon
+`.local` mDNS, full Subsonic library sync, and disabled `.gabagool-backups` on
+microSD root), and eliminated UI stalls across every menu on real FiiO M6
+hardware (~19,000 tracks / ~2,740 albums on `ext4` microSD; see
+`docs/m6/PERFORMANCE.md`).
+
+Changed:
+- **Upstream 1.6.4 – 1.6.5 integration:**
+  - Merged upstream `SmallGaps/gabagoolOS` `v1.6.5` updates and host regression
+    suites (`run-cardmove-test.sh`, `run-savebackup-test.sh`,
+    `run-net-caller-test.sh`, `run-net-link-test.sh` — **30/30** host/simulator
+    suites passing).
+  - Fixed signed 32-bit `CLOCK_MONOTONIC` wrap (>24.85 days host/device uptime)
+    by anchoring `sl_ms()`, `lj_ms()`, `net_ms()`, and `sh_ms()` atomically to
+    process start so library loading, cover-art ticks, and network deadlines
+    never stall when OS monotonic uptime exceeds `INT32_MAX` ms.
+- **Hardware-profiled UI smoothness & latency optimizations:**
+  - **Eliminated 784–1,322 ms screen wake/sleep freezes (`m6_display.c`,
+    `backlight-unix.c`, `sloppy.c`):** Moved Exynos DECON/MIPI-DSI
+    `ioctl(FBIOBLANK, FB_BLANK_UNBLANK / FB_BLANK_POWERDOWN)` off the UI thread
+    onto a dedicated 64 KiB `m6_blank_worker` pthread, cutting PWM `bl_power`
+    immediately on sleep and presenting the fresh RGB565 frame before re-lighting
+    PWM on wake (`0` wake stalls; `8.7 ms` worst wake/unlock frame).
+  - **Eliminated ~240 ms cold UI-sound DAC power-up stalls (`pcm-m6.c`):**
+    Moved `m6_open("/dev/snd/pcmC0D0p")` + `DROP` + `PREPARE` off the calling UI
+    thread (`sfx_play()`) onto the `m6pcm` writer thread without holding
+    `pcm_mtx` across the ~230 ms ES9018Q2C kernel wake, added interruptible
+    `pthread_cond_timedwait` pacing for instant track skips, and held the DAC
+    warm for 15 s while the screen is lit (dropping immediately to 3 s when
+    blanked so dark battery draw stays unchanged).
+  - **Live NEON two-page transitions (`sloppy.c`):** Disabled double 480×800
+    software `lv_snapshot_take()` in `ps_room()` / `ps_slide_back()` on FiiO M6
+    in favor of live NEON two-page slides (`back from a page` worst frame
+    **310.2 ms → 55.6 ms** across 19 transitions, **26.3 ms** warm).
+  - **Instant touch/button `cpufreq` `boostpulse` (`m6_gaba_launch.c`,
+    `button-fiio-m6.c`, `m6-gabagool.sh`, `start-player.sh`):** Preserved
+    write-only `fd 72` to `/sys/devices/system/cpu/cpu0/cpufreq/interactive/boostpulse`
+    (`120 ms` duration, 60 ms rate limit) inside the capless `sys=ro` sandbox so
+    both Cortex-A53 cores ramp on the very first touch press before frame 1 draws.
+  - **Fast `Offline Radio`, `For you`, `Search`, `Files`, and `Albums`:**
+    - `sloppy_int.h`: 8 KiB buffered `sl_lbuf` line reader replacing 1-byte
+      `read()` syscall loops across `Offline Radio`, `Browse`, `Taste`,
+      `Playback`, `Books`, `Song Radio`, and `Spotify` importers.
+    - `sloppy_offradio.inc`: open-addressing FNV-1a hash tables (`mht[128]`,
+      `ght[512]`) + virtualized `song_list` (`Offline Radio` cold open
+      **456.9 → 94.9 ms**, warm **29.2 ms**; `Library Mix` **412.8 → 129.2 ms**).
+    - `sloppy_history.inc` & `sloppy_taste.inc`: cached `hist_keys_cache` +
+      single-pass `smart_counts()` + `O(graves · log N)` graveyard lookup in
+      `tm_ready()` (`For you` open **243.5 → 105.4 ms**, `Loved` **126.4 → 19.9 ms**).
+    - `sloppy_search.inc`: ephemeral pre-folded `sq_idx` arena, per-album word
+      pre-scoring (`alb_w`), O(N) top-300 bucket cutoff before `qsort`, and
+      paused background glide-vocab scanning during active typing.
+    - `sloppy_files.inc`: `DT_DIR`/`DT_REG` + `stat()` fast path without opening
+      files (`Files` open **57.2 → 38.9 ms**).
+    - `sloppy_art.c` & `sloppy.c`: background `find_worker` pthread for cover-art
+      discovery, fast-skip when `attempted[album] == 2`, deferred cold lossless
+      badge reads during fast scroll, `madvise(MADV_DONTNEED)` arena release,
+      cooperative `fe_ready()` yielding + immediate touch hold (`DB_HOLD_MS=10s`)
+      for startup `tagcache` checks, and off-thread `fsync()` in
+      `m6_log_sync_worker` for `sloppy.log` and `last-song` (eliminating 130 ms
+      track-change `fsync` hitches).
+
 ## v1.6.3-m6 (2026-12-20 — upstream 1.6.3 sync, HTTPS/AID_INET, playback & Wi-Fi battery optimizations)
 
 Synced upstream **GabagoolOS 1.6.3 ("Woke up this morning")** into the FiiO M6

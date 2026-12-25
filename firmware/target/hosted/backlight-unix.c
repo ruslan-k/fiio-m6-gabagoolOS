@@ -138,7 +138,18 @@ void backlight_hw_on(void)
         lcd_enable(true);
 #endif
         last_bl = BACKLIGHT_POWER_ON;
+#ifdef BACKLIGHT_FIIO_M6
+        {
+            /* While DECON is still powering up on its async worker, let the
+             * worker turn PWM bl_power on right after presenting the woken
+             * frame so the old picture never flashes first. */
+            extern bool m6_lcd_unblanking(void);
+            if (!m6_lcd_unblanking())
+                backlight_set_int(sysfs_bl_power, last_bl);
+        }
+#else
         backlight_set_int(sysfs_bl_power, last_bl);
+#endif
 #ifdef BL_DARK_FIRST
         if (bl_raw > 0)
             backlight_set_int(sysfs_bl_brightness, bl_raw);
