@@ -7,7 +7,7 @@ D="$(mktemp -d)"; trap 'kill $SP 2>/dev/null || true; wait $SP 2>/dev/null || tr
 mkdir "$D/inc"; : > "$D/inc/config.h"
 sed 's#"/data/mnt/sd_0"#getenv("CARD")#' "$A/sloppy_net.c" > "$D/net.c"
 awk '/^static char \*sj_tmp_read/{p=1} /^struct sj_pic /{print} /^static bool sj_pic_sink/{p=1} /^static void sj_folder_cover/{p=1} p{print} /^}/{p=0}' "$A/sloppy_subjob.inc" > "$D/cover.inc"
-case "$(uname)" in Darwin) U="-Wl,-undefined,dynamic_lookup" ;; *) U="-Wl,--unresolved-symbols=ignore-all -Wl,-z,lazy" ;; esac
+case "$(uname)" in Darwin) U="-Wl,-undefined,dynamic_lookup" ;; *) U="-no-pie -fno-pie -Wl,--unresolved-symbols=ignore-all -Wl,-z,lazy" ;; esac
 ${CC:-cc} -std=gnu99 -g -O1 -w ${CFLAGS:--fsanitize=address,undefined} ${INC:--I"$D/inc"} -I"$A" -DNETFILE="\"$D/net.c\"" -DCOVERFILE="\"$D/cover.inc\"" \
     "$HERE/net_link_test.c" -o "$D/t" $U -lpthread -lm -ldl
 mkdir -p "$D/card/.rockbox/certs" "$D/card/.rockbox/gabagool"
