@@ -89,6 +89,7 @@ int main(void)
     assert(!nw_cfg_parse("BAD\nwhite=50\n", 13, &c2));
     assert(nw_cfg_parse("SLN1\nwhite=999\nblack=-5\ntimer=99\n", 34, &c2));
     assert(c2.ch[NW_CH_WHITE] == 100 && c2.ch[NW_CH_BLACK] == 0 && c2.timer == NW_TIMER_CHOICES - 1);
+    assert(nw_timer_mins[NW_TIMER_CHOICES - 1] == 720 && nw_timer_mins[4] == 60 && nw_timer_mins[5] == 120);
 
     /* Preset matching */
     nw_cfg_defaults(&c);

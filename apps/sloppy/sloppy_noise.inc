@@ -20,7 +20,7 @@ static unsigned nw_buf_idx;
 
 /* Live page widget handles (cleared on LV_EVENT_DELETE; playback continues in background) */
 static lv_obj_t *nw_page_obj, *nw_status_dot, *nw_status_lbl;
-static lv_obj_t *nw_go_btn, *nw_go_lbl, *nw_timer_btn, *nw_timer_lbl, *nw_reset_btn;
+static lv_obj_t *nw_go_btn, *nw_go_lbl, *nw_timer_btn, *nw_timer_lbl, *nw_reset_btn, *nw_timer_menu;
 static lv_obj_t *nw_preset_btns[NW_PRESET_N];
 static lv_obj_t *nw_ch_sl[NW_CH_N], *nw_ch_val[NW_CH_N];
 static lv_obj_t *nw_tone_sl, *nw_tone_val, *nw_master_sl, *nw_master_val;
@@ -111,18 +111,37 @@ static void nw_mix_summary(char *out, size_t cap)
         snprintf(out, cap, "%s (%d)", sl_tr("Custom mix"), active);
 }
 
+static void nw_format_choice(int idx, char *out, size_t cap)
+{
+    if (idx <= 0 || idx >= NW_TIMER_CHOICES)
+    {
+        strlcpy(out, sl_tr("Off"), cap);
+        return;
+    }
+    int m = nw_timer_mins[idx];
+    if (m >= 60 && (m % 60) == 0)
+        snprintf(out, cap, sl_tr("%d h"), m / 60);
+    else
+        snprintf(out, cap, "%d %s", m, sl_tr("min"));
+}
+
 static void nw_format_timer_btn(char *out, size_t cap)
 {
     if (nw_active && nw_timer_end_ms)
     {
         int32_t left_ms = (int32_t)(nw_timer_end_ms - sl_ms());
         int secs = left_ms > 0 ? (int)((left_ms + 999) / 1000) : 0;
-        snprintf(out, cap, LV_SYMBOL_BELL "  %d:%02d", secs / 60, secs % 60);
+        if (secs >= 3600)
+            snprintf(out, cap, LV_SYMBOL_BELL "  %d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60);
+        else
+            snprintf(out, cap, LV_SYMBOL_BELL "  %d:%02d", secs / 60, secs % 60);
     }
-    else if (nw_cfg.timer > 0 && nw_cfg.timer < NW_TIMER_CHOICES)
-        snprintf(out, cap, LV_SYMBOL_BELL "  %d %s", nw_timer_mins[nw_cfg.timer], sl_tr("min"));
     else
-        snprintf(out, cap, LV_SYMBOL_BELL "  %s", sl_tr("Off"));
+    {
+        char choice[24];
+        nw_format_choice(nw_cfg.timer, choice, sizeof choice);
+        snprintf(out, cap, LV_SYMBOL_BELL "  %s  " LV_SYMBOL_DOWN, choice);
+    }
 }
 
 static const char *nw_tone_word(int tone)
@@ -309,10 +328,18 @@ static void nw_poll(void)
 
 static void nw_go_cb(lv_event_t *e) { (void)e; nw_toggle(); }
 
-static void nw_timer_cb(lv_event_t *e)
+static void nw_timer_menu_close(void)
 {
-    (void)e;
-    nw_cfg.timer = (uint8_t)((nw_cfg.timer + 1) % NW_TIMER_CHOICES);
+    if (!nw_timer_menu) return;
+    lv_obj_t *m = nw_timer_menu;
+    nw_timer_menu = NULL;
+    lv_obj_delete(m);
+}
+
+static void nw_timer_select(int idx)
+{
+    if (idx < 0 || idx >= NW_TIMER_CHOICES) return;
+    nw_cfg.timer = (uint8_t)idx;
     nw_dirty = true;
     if (nw_active)
     {
@@ -321,7 +348,117 @@ static void nw_timer_cb(lv_event_t *e)
         if (was_fading) nw_dsp_fade(&nw_dsp, true, 220);   /* timer extended during fade: come back smoothly */
     }
     nw_flush();
+    nw_timer_menu_close();
     nw_ui_refresh();
+}
+
+static void nw_timer_item_cb(lv_event_t *e)
+{
+    nw_timer_select((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void nw_timer_scrim_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == nw_timer_menu)
+        nw_timer_menu_close();
+}
+
+static void nw_timer_menu_open(void)
+{
+    if (!nw_page_obj) return;
+    if (nw_timer_menu) { nw_timer_menu_close(); return; }
+
+    /* Full-page dim scrim; tapping outside dismisses the dropdown */
+    lv_obj_t *scrim = box(nw_page_obj);
+    nw_timer_menu = scrim;
+    lv_obj_set_pos(scrim, 0, 0);
+    lv_obj_set_size(scrim, W, H);
+    lv_obj_set_style_bg_color(scrim, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(scrim, LV_OPA_40, 0);
+    lv_obj_remove_flag(scrim, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(scrim, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_USER_1);
+    lv_obj_add_event_cb(scrim, nw_timer_scrim_cb, LV_EVENT_CLICKED, NULL);
+
+    /* Anchored scrollable dropdown directly beneath the Timer pill */
+    lv_area_t ba;
+    lv_obj_update_layout(nw_page_obj);
+    lv_obj_get_coords(nw_timer_btn, &ba);
+    int mw = 216;
+    int mx = ba.x2 - mw + 1;
+    if (mx < SL_GUTTER) mx = SL_GUTTER;
+    if (mx + mw > W - SL_GUTTER) mx = W - SL_GUTTER - mw;
+    int my = ba.y2 + 8;
+    int mh = H - my - 24;
+    if (mh > 366) mh = 366;   /* 7 * 52 px rows + 2 px hairline border */
+    if (mh < 210) { mh = 262; my = H - mh - 24; }
+
+    lv_obj_t *menu = box(scrim);
+    lv_obj_set_pos(menu, mx, my);
+    lv_obj_set_size(menu, mw, mh);
+    lv_obj_set_style_radius(menu, sl_zune() ? 0 : SL_R_LG, 0);
+    lv_obj_set_style_bg_color(menu, lv_color_hex(C_CARD), 0);
+    lv_obj_set_style_bg_opa(menu, LV_OPA_COVER, 0);
+    lv_obj_set_style_clip_corner(menu, true, 0);
+    hairline(menu);
+    sl_elevate(menu, SL_E2, 0);
+    lv_obj_remove_flag(menu, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(menu, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_USER_1);
+    lv_obj_set_flex_flow(menu, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(menu, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(menu, LV_SCROLLBAR_MODE_ON);
+    lv_obj_set_style_bg_color(menu, lv_color_hex(C_SUB), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(menu, LV_OPA_50, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(menu, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(menu, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(menu, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_ver(menu, 8, LV_PART_SCROLLBAR);
+    lv_obj_add_flag(menu, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_MOMENTUM | LV_OBJ_FLAG_SCROLL_ELASTIC);
+
+    lv_obj_t *sel_row = NULL;
+    for (int i = 0; i < NW_TIMER_CHOICES; i++)
+    {
+        bool on = (i == nw_cfg.timer);
+        lv_obj_t *r = box(menu);
+        lv_obj_set_size(r, lv_pct(100), 52);
+        lv_obj_set_style_pad_hor(r, 16, 0);
+        lv_obj_set_style_bg_color(r, lv_color_hex(C_CARD_P), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(r, LV_OBJ_FLAG_EVENT_BUBBLE);
+        if (sl_ui_rtl()) lv_obj_set_style_base_dir(r, LV_BASE_DIR_RTL, 0);
+
+        char label[24];
+        nw_format_choice(i, label, sizeof label);
+        lv_obj_t *t = text(r, label, &ss_semibold_21, on ? C_ACCENT : C_TEXT);
+        sl_label_deep(t);
+        if (on)
+        {
+            text(r, LV_SYMBOL_OK, &sl_sym_18, C_ACCENT);
+            sel_row = r;
+        }
+        if (i > 0 && !sl_zune())
+        {
+            lv_obj_t *rule = box(r);
+            lv_obj_add_flag(rule, LV_OBJ_FLAG_IGNORE_LAYOUT);
+            lv_obj_set_size(rule, mw - 34, 1);
+            lv_obj_align(rule, LV_ALIGN_TOP_LEFT, 0, 0);
+            lv_obj_set_style_bg_color(rule, lv_color_hex(C_SUB), 0);
+            lv_obj_set_style_bg_opa(rule, 40, 0);
+        }
+        on_click(r, nw_timer_item_cb, (void *)(intptr_t)i);
+    }
+    if (sel_row)
+    {
+        lv_obj_update_layout(menu);
+        lv_obj_scroll_to_view(sel_row, LV_ANIM_OFF);
+    }
+}
+
+static void nw_timer_cb(lv_event_t *e)
+{
+    (void)e;
+    nw_timer_menu_open();
 }
 
 static void nw_apply_preset(int p)
@@ -457,7 +594,7 @@ static void nw_page_deleted(lv_event_t *e)
 {
     if (lv_event_get_target(e) != nw_page_obj) return;
     nw_page_obj = nw_status_dot = nw_status_lbl = NULL;
-    nw_go_btn = nw_go_lbl = nw_timer_btn = nw_timer_lbl = nw_reset_btn = NULL;
+    nw_go_btn = nw_go_lbl = nw_timer_btn = nw_timer_lbl = nw_reset_btn = nw_timer_menu = NULL;
     nw_tone_sl = nw_tone_val = nw_master_sl = nw_master_val = NULL;
     for (int i = 0; i < NW_PRESET_N; i++) nw_preset_btns[i] = NULL;
     for (int i = 0; i < NW_CH_N; i++) nw_ch_sl[i] = nw_ch_val[i] = NULL;
@@ -510,12 +647,13 @@ static void nw_page(void)
     lv_obj_set_flex_align(brow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(brow, 10, 0);
     int inner_w = iw - 28;
-    int go_w = (inner_w - 10) * 58 / 100;
+    int go_w = (inner_w - 10) * 53 / 100;
     int tm_w = inner_w - 10 - go_w;
     nw_go_btn = mn_pill(brow, "", go_w, 54, true, nw_go_cb, NULL);
     nw_go_lbl = lv_obj_get_child(nw_go_btn, 0);
     nw_timer_btn = mn_pill(brow, "", tm_w, 54, false, nw_timer_cb, NULL);
     nw_timer_lbl = lv_obj_get_child(nw_timer_btn, 0);
+    lv_obj_set_style_text_font(nw_timer_lbl, &ss_semibold_18, 0);
 
     /* Quick mix presets */
     lv_obj_t *prow = box(body);

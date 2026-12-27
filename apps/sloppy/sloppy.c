@@ -993,6 +993,8 @@ static bool nw_active;
 static bool nw_on_top(void);
 static void nw_toggle(void);
 static void nw_apply_preset(int p);
+static void nw_timer_menu_open(void);
+static void nw_timer_select(int idx);
 static void nw_poll(void);
 static void eq_page(void);
 static void play_settings_page(void);
@@ -9884,6 +9886,8 @@ static void m6_cmd_run(char *w)
     else if (!strcmp(w, "noise")) nw_page();
     else if (!strcmp(w, "noise toggle")) nw_toggle();
     else if (!strncmp(w, "noise preset ", 13)) nw_apply_preset(atoi(w + 13));
+    else if (!strcmp(w, "noise timer")) nw_timer_menu_open();
+    else if (!strncmp(w, "noise timer ", 12)) nw_timer_select(atoi(w + 12));
 #if defined(FIIO_M6_LINUX)
     /* Same entry points as the UI controls, so a command exercises the shipped
      * path. Gated by M6_CMD like every other verb here: a diagnostics channel,

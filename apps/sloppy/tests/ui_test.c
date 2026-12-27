@@ -5325,9 +5325,12 @@ int main(void) {
         lv_obj_send_event(nw_reset_btn, LV_EVENT_CLICKED, NULL); frame(100);
         assert(nw_cfg_all_zero(&nw_cfg));
         lv_obj_send_event(nw_preset_btns[2], LV_EVENT_CLICKED, NULL); frame(100);
-        /* Cycle sleep timer -> 15 min active */
+        /* Open scrollable timer dropdown and select 12 h (last item) -> H:MM:SS countdown active */
         lv_obj_send_event(nw_timer_btn, LV_EVENT_CLICKED, NULL); frame(100);
-        assert(nw_cfg.timer == 1 && nw_timer_end_ms != 0);
+        assert(nw_timer_menu != NULL);
+        nw_timer_select(NW_TIMER_CHOICES - 1); frame(100);
+        assert(!nw_timer_menu && nw_cfg.timer == NW_TIMER_CHOICES - 1 && nw_timer_end_ms != 0);
+        assert(strstr(lv_label_get_text(nw_timer_lbl), "11:59:") || strstr(lv_label_get_text(nw_timer_lbl), "12:00:"));
         shot("noise-wall-playing.ppm");
         /* Leaving the page keeps Noise Wall running in the background */
         page_pop(); frame(400);

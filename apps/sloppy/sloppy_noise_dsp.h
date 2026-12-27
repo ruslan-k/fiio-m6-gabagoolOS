@@ -27,8 +27,10 @@ enum {
     NW_CH_N
 };
 
-#define NW_TIMER_CHOICES 6
-static const int nw_timer_mins[NW_TIMER_CHOICES] = { 0, 15, 30, 45, 60, 90 };
+#define NW_TIMER_CHOICES 16
+static const int nw_timer_mins[NW_TIMER_CHOICES] = {
+    0, 15, 30, 45, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 660, 720
+};
 
 struct nw_cfg {
     uint8_t ch[NW_CH_N];   /* 0..100 per channel */

@@ -2714,6 +2714,7 @@
 { "Soft", "Мягкий" },
 { "Warm", "Тёплый" },
 { "min", "мин" },
+{ "%d h", "%d ч" },
 { "Generated live with no loops. Plays in the background and with the screen off.", "Генерируется в реальном времени без зацикливания. Работает в фоне и с выключенным экраном." },
 { "Noise Wall off: your music is playing", "Стена шума выкл.: играет ваша музыка" },
 { "Noise Wall: timer finished", "Стена шума: таймер завершён" },
