@@ -333,8 +333,10 @@ static inline void nw_dsp_set_rate(struct nw_dsp *d, uint32_t fs)
         double h1 = 1.0 / (1.0 + a_bk1 * a_bk1 - 2.0 * a_bk1 * cw);   /* unit input gain into bk1 */
         bk_p += h1 * nw_lp_mag2(a_bk2, cw) * nw_lp_mag2(a_bk3, cw) * nw_hp_mag2(a_bkhp, cw);
     }
+    /* Target ~13600 raw (~+6 dB over previous 6800) to match Fletcher-Munson
+     * loudness at 30-90 Hz on IEMs/headphones without changing spectral shape. */
     double bk_rms = sqrt(bk_p / 512.0);
-    double g_bk1 = (6800.0 / (18918.0 * bk_rms)) * 16.0;
+    double g_bk1 = (13600.0 / (18918.0 * bk_rms)) * 16.0;
     d->bk1_a = (int32_t)llround(a_bk1 * 32768.0);
     d->bk1_g = (int32_t)llround(g_bk1 * 32768.0);
     d->bk2_b = (int32_t)llround((1.0 - a_bk2) * 32768.0);

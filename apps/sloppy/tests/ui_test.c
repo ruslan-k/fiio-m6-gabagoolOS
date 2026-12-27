@@ -5302,7 +5302,7 @@ int main(void) {
         int st0 = test_status;
         test_status = 0;
         nw_page(); frame(400);
-        assert(nw_page_obj && find_label(pages[npages - 1], "Noise channels") &&
+        assert(nw_page_obj && nw_reset_btn && find_label(pages[npages - 1], "NOISE CHANNELS") &&
                find_label(pages[npages - 1], "White noise") && find_label(pages[npages - 1], "Grey noise") &&
                find_label(pages[npages - 1], "Pink noise") && find_label(pages[npages - 1], "Green noise") &&
                find_label(pages[npages - 1], "Brown noise") && find_label(pages[npages - 1], "Red noise") &&
@@ -5321,6 +5321,10 @@ int main(void) {
         /* Preset selection updates all seven channels + tone atomically */
         lv_obj_send_event(nw_preset_btns[2], LV_EVENT_CLICKED, NULL); frame(100);
         assert(nw_cfg_match_preset(&nw_cfg) == 2 && nw_cfg.ch[NW_CH_BLACK] == 75 && nw_cfg.ch[NW_CH_RED] == 50);
+        /* Reset zeroes every channel slider cleanly */
+        lv_obj_send_event(nw_reset_btn, LV_EVENT_CLICKED, NULL); frame(100);
+        assert(nw_cfg_all_zero(&nw_cfg));
+        lv_obj_send_event(nw_preset_btns[2], LV_EVENT_CLICKED, NULL); frame(100);
         /* Cycle sleep timer -> 15 min active */
         lv_obj_send_event(nw_timer_btn, LV_EVENT_CLICKED, NULL); frame(100);
         assert(nw_cfg.timer == 1 && nw_timer_end_ms != 0);

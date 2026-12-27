@@ -20,7 +20,7 @@ static unsigned nw_buf_idx;
 
 /* Live page widget handles (cleared on LV_EVENT_DELETE; playback continues in background) */
 static lv_obj_t *nw_page_obj, *nw_status_dot, *nw_status_lbl;
-static lv_obj_t *nw_go_btn, *nw_go_lbl, *nw_timer_btn, *nw_timer_lbl;
+static lv_obj_t *nw_go_btn, *nw_go_lbl, *nw_timer_btn, *nw_timer_lbl, *nw_reset_btn;
 static lv_obj_t *nw_preset_btns[NW_PRESET_N];
 static lv_obj_t *nw_ch_sl[NW_CH_N], *nw_ch_val[NW_CH_N];
 static lv_obj_t *nw_tone_sl, *nw_tone_val, *nw_master_sl, *nw_master_val;
@@ -167,6 +167,13 @@ static void nw_ui_refresh(void)
         lv_obj_set_style_bg_color(nw_preset_btns[p], lv_color_hex(on ? C_ACCENT : C_CARD), 0);
         lv_obj_set_style_text_color(lv_obj_get_child(nw_preset_btns[p], 0),
                                     lv_color_hex(on ? sl_accent_ink() : C_TEXT), 0);
+    }
+
+    if (nw_reset_btn)
+    {
+        bool any = !nw_cfg_all_zero(&nw_cfg);
+        lv_obj_set_style_text_color(lv_obj_get_child(nw_reset_btn, 0),
+                                    lv_color_hex(any ? C_TEXT : C_DIM), 0);
     }
 
     for (int i = 0; i < NW_CH_N; i++)
@@ -334,6 +341,16 @@ static void nw_preset_cb(lv_event_t *e)
     nw_apply_preset((int)(intptr_t)lv_event_get_user_data(e));
 }
 
+static void nw_reset_cb(lv_event_t *e)
+{
+    (void)e;
+    for (int i = 0; i < NW_CH_N; i++) nw_cfg.ch[i] = 0;
+    nw_dsp_apply_cfg(&nw_dsp, &nw_cfg);
+    nw_dirty = true;
+    nw_flush();
+    nw_ui_refresh();
+}
+
 static void nw_ch_toggle_cb(lv_event_t *e)
 {
     int ch = (int)(intptr_t)lv_event_get_user_data(e);
@@ -440,7 +457,7 @@ static void nw_page_deleted(lv_event_t *e)
 {
     if (lv_event_get_target(e) != nw_page_obj) return;
     nw_page_obj = nw_status_dot = nw_status_lbl = NULL;
-    nw_go_btn = nw_go_lbl = nw_timer_btn = nw_timer_lbl = NULL;
+    nw_go_btn = nw_go_lbl = nw_timer_btn = nw_timer_lbl = nw_reset_btn = NULL;
     nw_tone_sl = nw_tone_val = nw_master_sl = nw_master_val = NULL;
     for (int i = 0; i < NW_PRESET_N; i++) nw_preset_btns[i] = NULL;
     for (int i = 0; i < NW_CH_N; i++) nw_ch_sl[i] = nw_ch_val[i] = NULL;
@@ -515,8 +532,37 @@ static void nw_page(void)
         lv_obj_set_style_text_font(lv_obj_get_child(nw_preset_btns[i], 0), &ss_semibold_18, 0);
     }
 
-    /* Four real-time noise channels */
-    lv_obj_t *cg = set_group(body, "Noise channels");
+    /* Seven real-time colored noise channels, with Reset-to-0 pill in header */
+    lv_obj_t *ch_hdr = box(body);
+    lv_obj_set_size(ch_hdr, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_top(ch_hdr, SL_GUTTER, 0);
+    lv_obj_set_style_pad_bottom(ch_hdr, SL_SP_S, 0);
+    lv_obj_set_style_pad_left(ch_hdr, sl_zune() ? SL_SP_XS : SL_INSET + 1, 0);
+    lv_obj_set_style_pad_right(ch_hdr, 2, 0);
+    lv_obj_set_flex_flow(ch_hdr, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ch_hdr, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(ch_hdr, LV_BASE_DIR_RTL, 0);
+
+    char ch_up[64];
+    const char *ch_s = set_caps(sl_tr("Noise channels"), ch_up, sizeof ch_up);
+    lv_obj_t *ch_title = text(ch_hdr, ch_s, &ss_semibold_18, C_DIM);
+    lv_obj_set_style_text_letter_space(ch_title, sl_has_arabic(ch_s) ? 0 : 1, 0);
+    sl_label_deep(ch_title);
+
+    nw_reset_btn = box(ch_hdr);
+    lv_obj_set_size(nw_reset_btn, LV_SIZE_CONTENT, 36);
+    lv_obj_set_style_pad_hor(nw_reset_btn, 14, 0);
+    lv_obj_set_style_radius(nw_reset_btn, sl_zune() ? 0 : SL_R_FULL, 0);
+    lv_obj_set_style_bg_color(nw_reset_btn, lv_color_hex(C_CARD), 0);
+    lv_obj_set_style_bg_color(nw_reset_btn, lv_color_hex(C_CARD_P), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(nw_reset_btn, LV_OPA_COVER, 0);
+    hairline(nw_reset_btn);
+    press_motion(nw_reset_btn);
+    lv_obj_center(text(nw_reset_btn, "Reset", &ss_semibold_18, C_TEXT));
+    on_click(nw_reset_btn, nw_reset_cb, NULL);
+
+    lv_obj_t *cg = set_group(body, NULL);
+    lv_obj_set_style_margin_top(cg, 0, 0);
     for (int i = 0; i < NW_CH_N; i++)
         nw_slider_row(cg, nw_ch_names[i], nw_ch_color(i), true, nw_cfg.ch[i],
                       nw_ch_toggle_cb, nw_ch_slider_cb, (void *)(intptr_t)i,

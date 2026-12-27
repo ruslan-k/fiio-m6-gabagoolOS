@@ -111,8 +111,11 @@ int main(void)
         printf("  %-5s: rms L=%.0f R=%.0f  mean=%.1f  corr=%.4f  hf=%.6f  peak=%d\n",
                names[ch], st[ch].rms_l, st[ch].rms_r, st[ch].mean_l,
                st[ch].corr_lr, st[ch].hf_ratio, st[ch].peak);
-        assert(st[ch].rms_l > 2500.0 && st[ch].rms_l < 11000.0);
-        assert(st[ch].rms_r > 2500.0 && st[ch].rms_r < 11000.0);
+        double max_rms = (ch == NW_CH_BLACK) ? 16000.0 : 11000.0;
+        assert(st[ch].rms_l > 2500.0 && st[ch].rms_l < max_rms);
+        assert(st[ch].rms_r > 2500.0 && st[ch].rms_r < max_rms);
+        if (ch == NW_CH_BLACK)
+            assert(st[ch].rms_l > 9500.0 && st[ch].rms_r > 9500.0);   /* strong audible sub-bass loudness */
         assert(fabs(st[ch].mean_l) < 400.0 && fabs(st[ch].mean_r) < 400.0);
         assert(fabs(st[ch].corr_lr) < 0.25);
         assert(st[ch].peak <= 32767);
