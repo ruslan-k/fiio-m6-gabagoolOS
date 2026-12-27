@@ -21,6 +21,7 @@ struct wf_result {
 };
 static struct wf_result wf_res;
 static bool wf_done, wf_busy, wf_scan_requested;
+static bool wf_power_pending, wf_power_want;
 static int wf_job;
 static bool wf_arg_on;
 static char wf_arg_ssid[33], wf_arg_psk[64];
@@ -50,7 +51,8 @@ static bool wf_scanned, wf_ntp_done, wf_share_on, wf_airplay_on, wf_dlna_on;
 static bool wf_resting;                 /* radio off while unused, see wf_rest_tick */
 static uint32_t wf_next_status, wf_ntp_at, wf_power_retry_at, wf_ls_retry_at;
 static unsigned wf_power_failures;
-static lv_obj_t *wf_page_obj, *wf_body, *wf_share_page_obj, *wf_share_label;
+static lv_obj_t *wf_page_obj, *wf_body, *wf_power_sw, *wf_power_sub, *wf_lower;
+static lv_obj_t *wf_share_page_obj, *wf_share_label;
 static void wf_rebuild(void);
 static void tz_clock_mark(void);         /* the clock is true UTC from here on */
 static void wf_tick_update(void);
@@ -150,42 +152,50 @@ static void wf_job_cb(lv_timer_t *timer)
     wf_busy = false;
     wf_job = WF_JOB_NONE;
     const char *msg = NULL;
+    bool superseded = wf_power_pending;
     switch (r.job)
     {
         case WF_JOB_POWER:
             if (!wf_arg_on) wf_airplay_on = wf_dlna_on = wf_share_on = rx_ls_up = false;
-            if (wf_arg_on && !r.ok && sl_net_wifi_radio_missing()) {
-                /* An older boot menu detached the radio, and only a boot
-                 * through a newer one brings it back: retrying cannot help. */
-                wf_power_failures = 0;
-                wf_power_retry_at = 0;
-                msg = "Wi-Fi needs the latest boot menu update";
-            } else if (wf_arg_on && !r.ok) {
-                /* Keep the saved request on. A failed boot must not silently
-                 * disable Wi-Fi on every later boot. Retry on the worker. */
-                wf_power_failures++;
-                /* a radio that keeps failing is retried less and less:
-                 * each try runs the stock scripts and waits on the chip */
-                wf_power_retry_at = sl_ms() + (wf_power_failures == 1 ? 5000 :
-                                               wf_power_failures == 2 ? 15000 :
-                                               wf_power_failures <= 4 ? 60000 : 600000);
-            } else { wf_power_failures = 0; wf_power_retry_at = 0; }
-            if (!wf_arg_on && !r.ok) {
-                global_settings.sloppy_wifi = r.st.on;
-                settings_save();
+            if (!superseded) {
+                if (wf_arg_on && !r.ok && sl_net_wifi_radio_missing()) {
+                    /* An older boot menu detached the radio, and only a boot
+                     * through a newer one brings it back: retrying cannot help. */
+                    wf_power_failures = 0;
+                    wf_power_retry_at = 0;
+                    msg = "Wi-Fi needs the latest boot menu update";
+                } else if (wf_arg_on && !r.ok) {
+                    /* Keep the saved request on. A failed boot must not silently
+                     * disable Wi-Fi on every later boot. Retry on the worker. */
+                    wf_power_failures++;
+                    /* a radio that keeps failing is retried less and less:
+                     * each try runs the stock scripts and waits on the chip */
+                    wf_power_retry_at = sl_ms() + (wf_power_failures == 1 ? 5000 :
+                                                   wf_power_failures == 2 ? 15000 :
+                                                   wf_power_failures <= 4 ? 60000 : 600000);
+                } else { wf_power_failures = 0; wf_power_retry_at = 0; }
+                if (!wf_arg_on && !r.ok) {
+                    global_settings.sloppy_wifi = r.st.on;
+                    settings_save();
+                }
+                if (!global_settings.sloppy_wifi) { wf_airplay_on = wf_dlna_on = wf_share_on = rx_ls_up = false; wf_count = 0; wf_scanned = false; wf_scan_requested = false; }
+                if (!r.ok && !wf_arg_on && wf_resting) wf_resting = false;   /* stays on; no fuss */
+                else if (!r.ok && !wf_arg_on) msg = "Wi-Fi did not turn off";
+                else if (!r.ok && wf_power_failures == 1) msg = "Wi-Fi did not start. Retrying automatically.";
+                else if (wf_arg_on && r.ok && wf_st.on && !wf_st.connected) wf_next_status = sl_ms() + 1000;
             }
-            if (!global_settings.sloppy_wifi) { wf_airplay_on = wf_dlna_on = wf_share_on = rx_ls_up = false; wf_count = 0; wf_scanned = false; wf_scan_requested = false; }
-            if (!r.ok && !wf_arg_on && wf_resting) wf_resting = false;   /* stays on; no fuss */
-            else if (!r.ok && !wf_arg_on) msg = "Wi-Fi did not turn off";
-            else if (!r.ok && wf_power_failures == 1) msg = "Wi-Fi did not start. Retrying automatically.";
             break;
         case WF_JOB_SCAN:
             if (r.ok) {
-                wf_count = r.count;
-                memcpy(wf_aps, r.aps, sizeof wf_aps);
-                wf_scanned = true;
-                if (!r.count) msg = "No networks found";
-            } else msg = "Could not scan. Please retry.";
+                if (global_settings.sloppy_wifi && !superseded) {
+                    wf_count = r.count;
+                    memcpy(wf_aps, r.aps, sizeof wf_aps);
+                    wf_scanned = true;
+                    if (!r.count) msg = "No networks found";
+                }
+            } else if (r.count != -2 && global_settings.sloppy_wifi && !superseded) {
+                msg = "Could not scan. Please retry.";
+            }
             break;
         case WF_JOB_CONNECT:
             /* the reason is one of sl_net_wifi_connect's, in the lang table */
@@ -252,24 +262,42 @@ static void wf_job_cb(lv_timer_t *timer)
     }
     /* fixed words, or the network layer's error: nothing that names a network */
     if (msg) notify_ex(NS_WIFI, r.ok ? NOTE_INFO : NOTE_WARN, 0, NA_WIFI, NULL, msg);
+    /* A queued user power toggle always runs next so the switch never snaps back. */
+    bool power_next = false;
+    if (wf_power_pending) {
+        bool want = wf_power_want;
+        wf_power_pending = false;
+        if (r.job != WF_JOB_POWER || wf_arg_on != want || !r.ok || wf_st.on != want) {
+            wf_arg_on = want;
+            power_next = wf_begin(WF_JOB_POWER);
+            if (!power_next) {
+                global_settings.sloppy_wifi = wf_st.on;
+                settings_save();
+                toast_warn("Could not start Wi-Fi task");
+            }
+        }
+    }
     /* background checks redraw the page only when they found something new */
     bool joining = wf_join_pending;
-    if (joining && !wf_st.on) {
-        wf_join_pending = false;
-        memset(wf_join_psk, 0, sizeof wf_join_psk);
-        toast("Turn on Wi-Fi first");
+    if (!power_next) {
+        if (joining && !wf_st.on) {
+            wf_join_pending = false;
+            memset(wf_join_psk, 0, sizeof wf_join_psk);
+            toast("Turn on Wi-Fi first");
+        }
+        wf_join_next();                   /* a queued join goes before a scan */
+        if (wf_scan_requested && wf_page_obj && global_settings.sloppy_wifi && wf_st.on && !wf_busy) {
+            wf_scan_requested = false;
+            wf_begin(WF_JOB_SCAN);
+        }
     }
-    wf_join_next();                       /* a queued join goes before a scan */
-    if (wf_page_obj && (changed || joining || (r.job != WF_JOB_STATUS && r.job != WF_JOB_NTP &&
-                                               r.job != WF_JOB_GET))) wf_rebuild();
+    if (changed || r.job == WF_JOB_POWER || power_next) {
+        qp_refresh();
+        statusbar_update();
+    }
+    if (wf_page_obj && (changed || joining || power_next ||
+                        (r.job != WF_JOB_STATUS && r.job != WF_JOB_NTP && r.job != WF_JOB_GET))) wf_rebuild();
     wf_tick_update();
-#ifdef FIIO_M6_LINUX
-    if (!wf_st.on && !wf_busy && !wf_scan_requested) wf_scan_requested = true;   /* the radio never powers */
-#endif
-    if (wf_scan_requested && wf_st.on && !wf_busy) {
-        wf_scan_requested = false;
-        wf_begin(WF_JOB_SCAN);
-    }
 }
 
 static bool wf_online(void) { return wf_st.connected; }
@@ -309,7 +337,7 @@ static bool wf_begin(int job)
 #else
     wf_worker(NULL);                      /* simulator's pretend radio answers at once */
 #endif
-    if (!wf_job_timer) wf_job_timer = lv_timer_create(wf_job_cb, 100, NULL);
+    if (!wf_job_timer) wf_job_timer = lv_timer_create(wf_job_cb, 25, NULL);
     lv_timer_reset(wf_job_timer);
     lv_timer_resume(wf_job_timer);
 #if defined(FIIO_M6_LINUX)
@@ -462,6 +490,7 @@ static bool wf_rest_tick(void)
 {
     static bool was_dark;
     uint32_t now = sl_ms();
+    if (wf_power_pending) return true;
     if (!global_settings.sloppy_wifi) { wf_resting = was_dark = false; return false; }
     if (wallpaper_screen_dark)
     {
@@ -582,44 +611,59 @@ static void wf_tick_start(void) { wf_tick_update(); }
 static void wf_check_soon(void) { wf_next_status = sl_ms(); }
 
 /* the page */
-static void wf_power_cb(lv_event_t *e)
+static void wf_request_power(bool on, bool from_page)
 {
-    bool on = lv_obj_has_state(lv_event_get_current_target(e), LV_STATE_CHECKED);
-    if (wf_busy) { lv_obj_set_state(lv_event_get_current_target(e), LV_STATE_CHECKED, !on); return; }
     global_settings.sloppy_wifi = on;
     settings_save();
     wf_power_failures = 0;
     wf_power_retry_at = 0;
-    wf_arg_on = on;
-    if (!wf_begin(WF_JOB_POWER)) {
-        global_settings.sloppy_wifi = !on;
-        settings_save();
-        lv_obj_set_state(lv_event_get_current_target(e), LV_STATE_CHECKED, !on);
-        toast_warn("Could not start Wi-Fi task");
-        return;
+    wf_resting = false;
+    if (!on) {
+        wf_scan_requested = false;
+        wf_join_pending = false;
+        memset(wf_join_psk, 0, sizeof wf_join_psk);
+        wf_count = 0;
+        wf_scanned = false;
+        sl_net_wifi_cancel_scan();
+    } else if (from_page || wf_page_obj) {
+        wf_scan_requested = true;
+    }
+    if (wf_busy) {
+        /* Never drop or snap back the user's toggle: abort any scan and apply
+         * the latest requested power state as soon as the active job finishes. */
+        wf_power_pending = true;
+        wf_power_want = on;
+        if (wf_job == WF_JOB_SCAN) sl_net_wifi_cancel_scan();
+    } else {
+        wf_power_pending = false;
+        wf_arg_on = on;
+        if (!wf_begin(WF_JOB_POWER)) {
+            global_settings.sloppy_wifi = !on;
+            settings_save();
+            if (wf_power_sw) lv_obj_set_state(wf_power_sw, LV_STATE_CHECKED, !on);
+            toast_warn("Could not start Wi-Fi task");
+            return;
+        }
     }
     wf_tick_start();
-    if (on) wf_scan_requested = true;
+    qp_refresh();
+    statusbar_update();
+    if (wf_page_obj) wf_rebuild();
+}
+
+static void wf_power_cb(lv_event_t *e)
+{
+    bool on = lv_obj_has_state(lv_event_get_current_target(e), LV_STATE_CHECKED);
+    wf_request_power(on, true);
 }
 
 /* the control centre shortcut */
 static void qp_wifi_toggle(void)
 {
-    if (wf_busy) { toast_warn("Wi-Fi is busy. Please retry."); return; }
 #ifndef FIIO_M6_LINUX
     if (sl_net_wireless_unsupported()) { toast_warn("Wi-Fi isn't supported on this R1 yet"); return; }
 #endif
-    global_settings.sloppy_wifi = !global_settings.sloppy_wifi;
-    wf_power_failures = 0;
-    wf_power_retry_at = 0;
-    wf_arg_on = global_settings.sloppy_wifi;
-    if (!wf_begin(WF_JOB_POWER)) {
-        global_settings.sloppy_wifi = !global_settings.sloppy_wifi;
-        toast_warn("Could not start Wi-Fi task");
-        return;
-    }
-    settings_save();
-    wf_tick_start();
+    wf_request_power(!global_settings.sloppy_wifi, false);
 }
 
 static void wf_scan_cb(lv_event_t *e)
@@ -671,6 +715,7 @@ static void wf_join_ex(const char *ssid, const char *psk, bool hidden)
     wf_join_has_psk = psk != NULL;
     strlcpy(wf_join_psk, psk ? psk : "", sizeof wf_join_psk);
     wf_join_pending = true;
+    if (wf_busy && wf_job == WF_JOB_SCAN) sl_net_wifi_cancel_scan();
     wf_join_next();                       /* or when the running job ends */
     lv_async_call(wf_rebuild_async, NULL);   /* the row says Connecting… at once */
 }
@@ -704,7 +749,7 @@ static void wf_dlna_set(int on) { global_settings.sloppy_dlna = on; }
 static void wf_deleted(lv_event_t *e)
 {
     if (lv_event_get_current_target(e) == wf_page_obj) {
-        wf_page_obj = wf_body = NULL;
+        wf_page_obj = wf_body = wf_power_sw = wf_power_sub = wf_lower = NULL;
         wf_scan_requested = false;
     }
 }
@@ -717,41 +762,66 @@ static const char *wf_bars(int dbm)
 static void wf_rebuild(void)
 {
     if (!wf_page_obj) return;
-    int scroll = lv_obj_get_scroll_y(wf_body);
-    lv_obj_clean(wf_body);
+    int scroll = global_settings.sloppy_wifi ? lv_obj_get_scroll_y(wf_body) : 0;
 #ifndef FIIO_M6_LINUX
-    if (sl_net_wireless_unsupported()) { sl_wireless_gone(wf_body, IC_WIFI, "Wi-Fi isn't supported on this R1 yet"); return; }
+    if (sl_net_wireless_unsupported()) {
+        wf_power_sw = wf_power_sub = wf_lower = NULL;
+        lv_obj_clean(wf_body);
+        sl_wireless_gone(wf_body, IC_WIFI, "Wi-Fi isn't supported on this R1 yet");
+        return;
+    }
 #endif
 
     char line[96];
     const char *state;
-    if (wf_job == WF_JOB_POWER) state = global_settings.sloppy_wifi ? "Turning on..." : "Turning off...";
+    bool raw_state = false;
+    if (wf_power_pending || wf_job == WF_JOB_POWER) state = global_settings.sloppy_wifi ? "Turning on..." : "Turning off...";
     else if (wf_job == WF_JOB_CONNECT || wf_join_pending)
     {
         snprintf(line, sizeof line, "%s %s", sl_tr("Joining"), wf_join_pending ? wf_join_ssid : wf_arg_ssid);
         state = line;
+        raw_state = true;
     }
-    else if (wf_st.connected) { snprintf(line, sizeof line, "%s · %s", wf_st.ssid, wf_st.ip); state = line; }
+    else if (wf_st.connected) { snprintf(line, sizeof line, "%s · %s", wf_st.ssid, wf_st.ip); state = line; raw_state = true; }
     else if (global_settings.sloppy_wifi && !wf_st.on) state = "Wi-Fi is unavailable";
     else if (global_settings.sloppy_wifi) state = "Not connected";
     else state = "Off";
-    /* the switch, and what Wi-Fi is doing, in Settings' own rows */
-    lv_obj_t *g = set_group(wf_body, NULL);
-    lv_obj_t *power = set_switch_ex(g, LV_SYMBOL_WIFI, 0x0aa9c7, "Wi-Fi", state, global_settings.sloppy_wifi, NULL);
-    label_lines(lv_obj_get_child(lv_obj_get_parent(power), 1), 1);
-    lv_obj_add_event_cb(power, wf_power_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    /* Keep the power switch widget alive across rebuilds so LVGL's knob-slide
+     * animation finishes smoothly and taps are never disrupted. */
+    if (!wf_power_sw)
+    {
+        lv_obj_clean(wf_body);
+        lv_obj_t *g = set_group(wf_body, NULL);
+        wf_power_sw = set_switch_ex(g, LV_SYMBOL_WIFI, 0x0aa9c7, "Wi-Fi", state, global_settings.sloppy_wifi, NULL);
+        wf_power_sub = lv_obj_get_child(lv_obj_get_parent(wf_power_sw), 1);
+        label_lines(wf_power_sub, 1);
+        lv_obj_add_event_cb(wf_power_sw, wf_power_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
-    if (!global_settings.sloppy_wifi)
-        opt_note(wf_body, "Wi-Fi brings internet radio, AirPlay, the phone remote, scrobbling and music transfer.");
+        wf_lower = box(wf_body);
+        lv_obj_set_size(wf_lower, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(wf_lower, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(wf_lower, 2, 0);
+    }
     else
     {
-        g = set_group(wf_body, "NETWORKS");
+        if (wf_power_sub) label_if_changed(wf_power_sub, raw_state ? state : sl_tr(state));
+        bool want_on = global_settings.sloppy_wifi != 0;
+        if (lv_obj_has_state(wf_power_sw, LV_STATE_CHECKED) != want_on)
+            lv_obj_set_state(wf_power_sw, LV_STATE_CHECKED, want_on);
+        lv_obj_clean(wf_lower);
+    }
+
+    if (!global_settings.sloppy_wifi)
+        opt_note(wf_lower, "Wi-Fi brings internet radio, AirPlay, the phone remote, scrobbling and music transfer.");
+    else
+    {
+        lv_obj_t *g = set_group(wf_lower, "NETWORKS");
         /* Joining takes up to 30 s with nothing moving on the page: say so in the row. */
         char join_label[64];
         if (wf_job == WF_JOB_CONNECT || wf_join_pending)
             snprintf(join_label, sizeof join_label, "Connecting to %s...", wf_arg_ssid[0] ? wf_arg_ssid : wf_join_ssid);
         else
-            strlcpy(join_label, wf_job == WF_JOB_SCAN ? "Looking for networks..." : "Scan for networks", sizeof join_label);
+            strlcpy(join_label, (wf_job == WF_JOB_SCAN || wf_scan_requested) ? "Looking for networks..." : "Scan for networks", sizeof join_label);
         set_action(g, LV_SYMBOL_REFRESH, 0x0aa9c7, join_label, NULL, wf_scan_cb, NULL);
         for (int i = 0; i < wf_count; i++)
         {
@@ -769,13 +839,13 @@ static void wf_rebuild(void)
         /* a network the scan cannot see, or one out of the list: by its name */
         set_link(g, LV_SYMBOL_PLUS, 0x66738a, "Other network", NULL, wf_other_cb, NULL);
 
-        lv_obj_t *c = opt_card(wf_body, "WIRELESS MUSIC", "Shows up as " WF_NAME ".");
+        lv_obj_t *c = opt_card(wf_lower, "WIRELESS MUSIC", "Shows up as " WF_NAME ".");
         opt_switch(c, "AirPlay", global_settings.sloppy_airplay, wf_airplay_set);
         opt_switch(c, "DLNA", global_settings.sloppy_dlna, wf_dlna_set);
         /* the phone remote: a web page, so any phone works and nothing is installed */
         char note[96];
         snprintf(note, sizeof note, "%s http://%s:%d", sl_tr("On a phone on this Wi-Fi, open"), wf_st.ip, SL_REMOTE_PORT);
-        lv_obj_t *rc = opt_card(wf_body, "Phone remote", note);
+        lv_obj_t *rc = opt_card(wf_lower, "Phone remote", note);
         opt_switch(rc, "Remote", sl_net_remote_on(), rm_set);
         {   /* the code to scan, while it is on */
             char url[48];
@@ -784,7 +854,7 @@ static void wf_rebuild(void)
         }
         /* the phones that typed the player's code; forgotten, each must pair again */
         set_action(rc, LV_SYMBOL_CLOSE, 0x66738a, "Forget paired phones", NULL, rm_forget_cb, NULL);
-        g = set_group(wf_body, "FILES");
+        g = set_group(wf_lower, "FILES");
         set_link(g, LV_SYMBOL_UPLOAD, 0x3aa856, "Transfer music", NULL, wf_share_cb, NULL);
     }
     lv_obj_update_layout(wf_body);
@@ -797,17 +867,18 @@ static void sl_wifi_page(void)
     lv_obj_t *p, *body = page_new("Wi-Fi", &p);
     wf_page_obj = p;
     wf_body = body;
+    wf_power_sw = wf_power_sub = wf_lower = NULL;
     lv_obj_add_event_cb(p, wf_deleted, LV_EVENT_DELETE, NULL);
-    wf_rebuild();
-    page_push(p);
-    wf_tick_start();
-    wf_next_status = sl_ms();
     /* always look again: the last list may be from somewhere else; it
      * stays on screen until the new one is in */
     if (global_settings.sloppy_wifi) {
         if (!wf_busy && wf_st.on) wf_begin(WF_JOB_SCAN);
         else wf_scan_requested = true;
     }
+    wf_rebuild();
+    page_push(p);
+    wf_tick_start();
+    wf_next_status = sl_ms();
 }
 
 /* the password */

@@ -28,6 +28,7 @@ struct sl_wifi_ap {
 bool sl_net_wifi_power(bool on);
 void sl_net_wifi_status(struct sl_wifi_status *s);
 int  sl_net_wifi_scan(struct sl_wifi_ap *aps, int max);
+void sl_net_wifi_cancel_scan(void);
 const char *sl_net_wifi_last_error(void);
 const char *sl_net_wifi_detail(void);      /* kernel detail for the last failure, or "" */
 bool sl_net_wifi_radio_missing(void);      /* no wlan0: detached at boot (never blocks) */

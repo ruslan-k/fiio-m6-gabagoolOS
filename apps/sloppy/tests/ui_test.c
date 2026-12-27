@@ -13843,6 +13843,17 @@ int main(void) {
          * the misleading "No networks found" state. */
         wf_busy=true;wf_job=WF_JOB_SCAN;wf_res=(struct wf_result){.job=WF_JOB_SCAN,.count=-1,.st=wf_st};wf_done=true;
         wf_job_cb(wf_job_timer);assert(wf_count==3&&wf_scanned);
+        /* Toggling Wi-Fi off while a scan is busy queues cleanly without snapping back,
+         * and toggling back on while turning off converges to ON. */
+        wf_busy=true;wf_job=WF_JOB_SCAN;
+        wf_request_power(false,true);
+        assert(!global_settings.sloppy_wifi&&wf_power_pending&&!wf_power_want);
+        wf_res=(struct wf_result){.job=WF_JOB_SCAN,.count=-2,.st=wf_st};wf_done=true;
+        wf_job_cb(wf_job_timer);frame(100);
+        assert(!wf_st.on&&!wf_busy&&!wf_power_pending);
+        wf_request_power(true,true);frame(100);
+        while(wf_busy)frame(100);
+        assert(global_settings.sloppy_wifi&&wf_st.on&&wf_count==3);
         while(wf_busy)frame(100);
         wf_join("Home network",NULL);frame(300);assert(wf_st.connected&&!strcmp(wf_st.ssid,"Home network"));
         statusbar_update();assert(strstr(lv_label_get_text(sb_radio),LV_SYMBOL_WIFI));   /* the bar says it is online */

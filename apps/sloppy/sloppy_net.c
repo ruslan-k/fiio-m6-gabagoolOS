@@ -736,6 +736,7 @@ int sl_net_wifi_scan(struct sl_wifi_ap *aps, int max)
     for (; n < max && n < (int)(sizeof demo_aps / sizeof demo_aps[0]); n++) aps[n] = demo_aps[n];
     return n;
 }
+void sl_net_wifi_cancel_scan(void) {}
 bool sl_net_wifi_connect(const char *ssid, const char *psk) { return sl_net_wifi_connect_ex(ssid, psk, false); }
 bool sl_net_wifi_connect_ex(const char *ssid, const char *psk, bool hidden)
 {
@@ -828,8 +829,11 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
         }
         if (wrote_ok && rename(tmpdir, dir) == 0)
         {
-            /* Broker polls every 200 ms; 4 s bounds slow scans/joins without hanging. */
-            for (i = 0; i < 40 && rc != 0; i++)
+            /* Native inotify broker typically replies in <2 ms; poll fast first,
+             * then back off to 50 ms up to the 4 s ceiling for slow scans/joins. */
+            static const useconds_t waits[] = { 2000, 5000, 10000, 20000, 40000, 50000 };
+            unsigned elapsed_us = 0;
+            for (i = 0; rc != 0; i++)
             {
                 size_t n = 0;
                 if ((f = fopen(WIFI_RES, "r")))
@@ -847,8 +851,10 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
                         rc = 0;
                     }
                 }
-                if (!rc) break;
-                usleep(100000);
+                if (!rc || elapsed_us >= 4000000u) break;
+                useconds_t w = waits[i < (int)(sizeof waits / sizeof waits[0]) ? i : (int)(sizeof waits / sizeof waits[0]) - 1];
+                usleep(w);
+                elapsed_us += (unsigned)w;
             }
             /* Best-effort cleanup if the broker never claimed the request. */
             for (i = 0; i < 3; i++)
@@ -1052,10 +1058,10 @@ bool sl_net_wifi_power(bool on)
     if (!wpa_ok("radio_on", NULL, NULL, NULL)) {
         (void)wpa_ok("enable_network", "all", NULL, NULL);
         (void)wpa_ok("reconnect", NULL, NULL, NULL);
-    }
-    if (!wpa_ready()) {
-        wifi_last_error = "wpa_supplicant did not answer";
-        return false;
+        if (!wpa_ready()) {
+            wifi_last_error = "wpa_supplicant did not answer";
+            return false;
+        }
     }
     return true;
 #endif
@@ -1261,9 +1267,13 @@ static int ap_cmp(const void *a, const void *b)
     return ((const struct sl_wifi_ap *)b)->signal - ((const struct sl_wifi_ap *)a)->signal;
 }
 
+static volatile sig_atomic_t wifi_scan_cancel;
+void sl_net_wifi_cancel_scan(void) { wifi_scan_cancel = 1; }
+
 int sl_net_wifi_scan(struct sl_wifi_ap *aps, int max)
 {
     static char out[8192];
+    wifi_scan_cancel = 0;
     wifi_last_error = NULL;
     net_start_error[0] = '\0';
     /* FAIL-BUSY: the supplicant is already scanning (it does right after
@@ -1275,12 +1285,18 @@ int sl_net_wifi_scan(struct sl_wifi_ap *aps, int max)
     }
     for (int tries = 0; ; tries++)
     {
-        net_sleep_ms(3500);
+        for (int ms = 0; ms < 3500; ms += 50)
+        {
+            if (wifi_scan_cancel) return -2;
+            net_sleep_ms(50);
+        }
+        if (wifi_scan_cancel) return -2;
         if (wpa(out, sizeof out, "scan_results", NULL, NULL, NULL) ||
             strncmp(out, "bssid", 5)) {
             wifi_last_error = "wpa_cli scan_results failed";
             return -1;
         }
+        if (wifi_scan_cancel) return -2;
         char *first = strchr(out, '\n');
         if (tries || (first && first[1])) break;    /* none yet: the scan may still run */
     }
