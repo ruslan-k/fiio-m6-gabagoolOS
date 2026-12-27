@@ -66,6 +66,9 @@
 #include <inttypes.h>
 #include <string.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
 
 #include "btstack.h"
 #include "mods/mod.h"
@@ -92,7 +95,7 @@
 
 #define NUM_CHANNELS                2
 #define BYTES_PER_AUDIO_SAMPLE      (2*NUM_CHANNELS)
-#define AUDIO_TIMEOUT_MS            10 
+#define AUDIO_TIMEOUT_MS            20 
 #define TABLE_SIZE_441HZ            100
 
 #define SBC_STORAGE_SIZE 1030
@@ -357,7 +360,12 @@ static int a2dp_source_and_avrcp_services_init(void){
     signal(SIGUSR2, scan_signal_handler);
     signal(SIGPIPE, SIG_IGN);
 #ifdef HAVE_BTSTACK_STDIN
-    btstack_stdin_setup(stdin_process);
+    /* Only attach stdin when running interactively on a TTY: under the M6
+     * supervisor stdin is /dev/null, which select() reports readable forever
+     * and caused btstack_stdin_posix.c to spin at ~95% CPU. */
+    if (isatty(STDIN_FILENO)) {
+        btstack_stdin_setup(stdin_process);
+    }
 #endif
     return 0;
 }
@@ -366,10 +374,6 @@ static int a2dp_source_and_avrcp_services_init(void){
 /* PCM from the player's Bluetooth tap, when one is running. The player's writer
  * thread writes finished S16 stereo 44100 chunks into this FIFO; if nothing is
  * there we keep the sine, so the demo still works on its own. */
-#include <fcntl.h>
-#include <unistd.h>
-#include <errno.h>
-#include <string.h>
 static int pcm_tap_fd = -1;
 static int pcm_tap_tried;
 static int pcm_tap_preroll;
@@ -516,7 +520,7 @@ static bool pcm_tap_read(int16_t * pcm_buffer, int bytes){
      * the next tick or cleanly reset preroll if the player paused/stopped. */
     pcm_empty_streak++;
     if (pcm_empty_streak == 1) bt_stat_underruns++;
-    if (pcm_empty_streak >= 16) {
+    if (pcm_empty_streak >= 8) {
         pcm_ring_reset();
     }
     return false;
@@ -650,7 +654,7 @@ static void pcm_tap_timer_handler(btstack_timer_source_t * timer){
     if (pcm_tap_fd < 0 && pcm_tap_arm_tries++ < 60){
         pcm_tap_arm();
     }
-    btstack_run_loop_set_timer(timer, 250);
+    btstack_run_loop_set_timer(timer, pcm_tap_fd >= 0 ? 500 : 250);
     btstack_run_loop_add_timer(timer);
 }
 

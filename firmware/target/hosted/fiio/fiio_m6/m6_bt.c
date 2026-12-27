@@ -419,6 +419,10 @@ static bool bt_start_locked(void)
             if (lfd > 2)
                 close(lfd);
         }
+        /* Do not leak player-owned sysfs power fds (70..78), ALSA, or evdev
+         * descriptors into the separate Bluetooth helper process. */
+        for (int fd = 3; fd < 256; fd++)
+            close(fd);
 
         /* Keep -l /dev/null so BTstack does not write an unbounded packet log
          * to /tmp.  Pass the selected peer MAC (or --idle when no peer is

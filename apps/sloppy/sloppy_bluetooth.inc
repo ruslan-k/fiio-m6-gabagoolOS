@@ -1302,13 +1302,15 @@ static void sl_bt_rc_result(const struct sl_bt_result *r, bool was_routed)
  * so the player can sleep (on, it keeps the R1 awake). It comes back with the
  * screen and looks for the last headphones; the switch itself never changes. */
 #define SL_BT_REST_AFTER_MS (2u * 60u * 1000u)
+#define SL_BT_REST_LOWBAT_MS (60u * 1000u)
 static void sl_bt_rest_tick(bool dark, uint32_t dark_ms, bool playing)
 {
-    if (sl_net_wireless_unsupported() || sl_bt_busy || sl_bt_scanning || sl_btrx_on) return;
+    if (!sl_bt_supported() || sl_bt_busy || sl_bt_scanning || sl_btrx_on) return;
     if (dark)
     {
+        uint32_t after = sl_lowbat() ? SL_BT_REST_LOWBAT_MS : SL_BT_REST_AFTER_MS;
         if (sl_bt_resting || !sl_bt_known || !sl_bt_state.enabled || sl_bt_state.connected || sl_bt_state.routed ||
-            playing || dark_ms < SL_BT_REST_AFTER_MS)
+            playing || dark_ms < after)
             return;
         sl_bt_resting = true;
         sl_bt_job_rest = true;

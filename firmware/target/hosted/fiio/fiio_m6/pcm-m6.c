@@ -63,6 +63,7 @@ int __clock_gettime64(clockid_t clock_id, struct timespec *ts)
 #include "pcm_sampr.h"
 #include "audiohw.h"
 #include "pcm-alsa.h"
+#include "pcm_m6_mixer.h"
 #include "logf.h"
 
 #ifndef M6_PCM_DEVICE
@@ -71,9 +72,14 @@ int __clock_gettime64(clockid_t clock_id, struct timespec *ts)
 
 #define M6_CHANNELS 2
 #define M6_FRAME_BYTES 4
-/* Stock Android opens this device at period 4096 / buffer 16384 and sounds. */
-#define M6_PERIOD_FRAMES 4096
-#define M6_BUFFER_FRAMES 16384
+/* Hardware HW_REFINE allows period up to 16384 and buffer up to 65536 frames
+ * (256 KiB).  8192 / 32768 (186 ms / 743 ms at 44.1 kHz) halves PDMA IRQs
+ * (10.8 -> 5.4/s) and lets dark-screen playback pace at ~4 Hz while keeping
+ * lit-screen latency snappy; falls back to 4096 / 16384 if refused. */
+#define M6_PERIOD_FRAMES 8192
+#define M6_BUFFER_FRAMES 32768
+#define M6_PERIOD_FALLBACK 4096
+#define M6_BUFFER_FALLBACK 16384
 
 /* Subset of the Linux 3.18 sound/asound.h ABI. The kernel encodes this
  * structure's size into the ioctl request, so every field must match exactly. */
@@ -186,6 +192,23 @@ static long long mono_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+static int64_t mono_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+static int m6_amp_state = -1;
+static void m6_amp_power(bool on)
+{
+    int want = on ? 1 : 0;
+    if (m6_amp_state == want)
+        return;
+    static const struct m6_mixer_item on_item  = { "DAC_AMP_POWER_TEST", "On" };
+    static const struct m6_mixer_item off_item = { "DAC_AMP_POWER_TEST", "Off" };
+    m6_mixer_apply(on ? &on_item : &off_item, 1);
+    m6_amp_state = want;
 }
 int m6_pcm_peak_get(int *age_ms)
 {
@@ -396,47 +419,58 @@ static void sleep_ms(long ms)
 
 static int m6_open(const char *path)
 {
+    /* Power up the ES9018Q2C DAC/headphone amp rail before opening PCM. */
+    m6_amp_power(true);
+
     /* Rockbox's open() rewrites /dev/... to the card root; the PCM node is
        outside it, so go straight to the kernel with openat(). */
     int fd = openat(AT_FDCWD, path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -1;
 
-
+    static const unsigned int geom[2][2] = {
+        { M6_PERIOD_FRAMES,   M6_BUFFER_FRAMES },
+        { M6_PERIOD_FALLBACK, M6_BUFFER_FALLBACK },
+    };
     struct m6_hw_params p;
-    /* Ask for the whole closed range so the kernel fills in what it can do;
-     * a zeroed struct is an empty range and comes back EINVAL. */
-    memset(&p, 0xff, sizeof p);
-    for (int i = 0; i < 12; i++)
+    bool params_ok = false;
+    for (int g = 0; g < 2 && !params_ok; g++)
     {
-        p.intervals[i].min = 0;
-        p.intervals[i].max = 0xffffffffu;
-        p.intervals[i].openmin = p.intervals[i].openmax = 0;
-        p.intervals[i].integer = p.intervals[i].empty = 0;
+        /* Ask for the whole closed range so the kernel fills in what it can do;
+         * a zeroed struct is an empty range and comes back EINVAL. */
+        memset(&p, 0xff, sizeof p);
+        for (int i = 0; i < 12; i++)
+        {
+            p.intervals[i].min = 0;
+            p.intervals[i].max = 0xffffffffu;
+            p.intervals[i].openmin = p.intervals[i].openmax = 0;
+            p.intervals[i].integer = p.intervals[i].empty = 0;
+        }
+        p.flags = p.cmask = p.info = p.msbits = p.rate_num = p.rate_den = p.fifo_size = 0;
+        memset(p.reserved, 0, sizeof p.reserved);
+
+        if (ioctl(fd, M6_IOCTL_HW_REFINE, &p) < 0)
+        {
+            fprintf(stderr, "M6 pcm: HW_REFINE failed: %d\n", errno);
+            goto fail;
+        }
+
+        /* Keep only what the writer thread emits; everything else stays open. */
+        memset(p.masks[M6_MASK_FORMAT].bits, 0, sizeof p.masks[M6_MASK_FORMAT].bits);
+        memset(p.masks[M6_MASK_ACCESS].bits, 0, sizeof p.masks[M6_MASK_ACCESS].bits);
+        m6_mask_set(&p.masks[M6_MASK_FORMAT], M6_FMT_S16_LE);
+        m6_mask_set(&p.masks[M6_MASK_ACCESS], M6_ACCESS_MMAP_INTERLEAVED);
+        p.intervals[M6_MASK_PERIOD_SIZE].min = geom[g][0];
+        p.intervals[M6_MASK_PERIOD_SIZE].max = geom[g][0];
+        p.intervals[M6_MASK_BUFFER_SIZE].min = geom[g][1];
+        p.intervals[M6_MASK_BUFFER_SIZE].max = geom[g][1];
+        p.intervals[M6_MASK_BUFFER_SIZE + 1].min = geom[g][1] * M6_FRAME_BYTES;
+        p.intervals[M6_MASK_BUFFER_SIZE + 1].max = geom[g][1] * M6_FRAME_BYTES;
+
+        if (ioctl(fd, M6_IOCTL_HW_PARAMS, &p) == 0)
+            params_ok = true;
     }
-    p.flags = p.cmask = p.info = p.msbits = p.rate_num = p.rate_den = p.fifo_size = 0;
-    memset(p.reserved, 0, sizeof p.reserved);
-
-    if (ioctl(fd, M6_IOCTL_HW_REFINE, &p) < 0)
-    {
-        fprintf(stderr, "M6 pcm: HW_REFINE failed: %d\n", errno);
-        goto fail;
-    }
-
-    /* Keep only what the writer thread emits; everything else stays open. */
-    memset(p.masks[M6_MASK_FORMAT].bits, 0, sizeof p.masks[M6_MASK_FORMAT].bits);
-    memset(p.masks[M6_MASK_ACCESS].bits, 0, sizeof p.masks[M6_MASK_ACCESS].bits);
-    m6_mask_set(&p.masks[M6_MASK_FORMAT], M6_FMT_S16_LE);
-    m6_mask_set(&p.masks[M6_MASK_ACCESS], M6_ACCESS_MMAP_INTERLEAVED);
-    /* The tested 4096-frame buffer is shorter than measured UI stalls. */
-    p.intervals[M6_MASK_PERIOD_SIZE].min = M6_PERIOD_FRAMES;
-    p.intervals[M6_MASK_PERIOD_SIZE].max = M6_PERIOD_FRAMES;
-    p.intervals[M6_MASK_BUFFER_SIZE].min = M6_BUFFER_FRAMES;
-    p.intervals[M6_MASK_BUFFER_SIZE].max = M6_BUFFER_FRAMES;
-    p.intervals[M6_MASK_BUFFER_SIZE + 1].min = M6_BUFFER_FRAMES * M6_FRAME_BYTES;
-    p.intervals[M6_MASK_BUFFER_SIZE + 1].max = M6_BUFFER_FRAMES * M6_FRAME_BYTES;
-
-    if (ioctl(fd, M6_IOCTL_HW_PARAMS, &p) < 0)
+    if (!params_ok)
     {
         fprintf(stderr, "M6 pcm: HW_PARAMS failed: %d\n", errno);
         goto fail;
@@ -468,7 +502,7 @@ static int m6_open(const char *path)
     }
     struct m6_sw_params sw = {0};
     sw.period_step = 1;
-    sw.start_threshold = 3 * period_frames;   /* stock: 12288 = 3 * 4096 */
+    sw.start_threshold = 2 * period_frames;
     sw.stop_threshold = 0xffffffffu;
     sw.avail_min = 1;
     sw.xfer_align = 1;
@@ -546,25 +580,49 @@ static unsigned long drain_ms;
 
 static void m6_release_audio_locked(void)
 {
-    if (dsp_fd < 0)
-        return;
-    ioctl(dsp_fd, M6_IOCTL_DROP, 0);
-    if (ring != MAP_FAILED && ring_length)
-        munmap(ring, ring_length);
-    ring = MAP_FAILED;
-    ring_length = 0;
-    ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
-    close(dsp_fd);
-    dsp_fd = -1;
-    started = false;
-    fprintf(stderr, "M6 pcm: idle release (ES9018 shutdown)\n");
+    if (dsp_fd >= 0)
+    {
+        ioctl(dsp_fd, M6_IOCTL_DROP, 0);
+        if (ring != MAP_FAILED && ring_length)
+            munmap(ring, ring_length);
+        ring = MAP_FAILED;
+        ring_length = 0;
+        ioctl(dsp_fd, M6_IOCTL_HW_FREE, 0);
+        close(dsp_fd);
+        dsp_fd = -1;
+        started = false;
+        fprintf(stderr, "M6 pcm: idle release (ES9018 shutdown)\n");
+    }
+    m6_amp_power(false);
+}
+
+static void m6_wait_cond_ms(long ms)
+{
+    if (ms < 1) ms = 1;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
+    {
+        ts.tv_sec += ms / 1000;
+        ts.tv_nsec += (ms % 1000) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L)
+        {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        pcm_play_lock();
+        if (active && !draining && !need_reprepare)
+            pthread_cond_timedwait(&pcm_cond, &pcm_mtx, &ts);
+        pcm_play_unlock();
+    }
+    else
+        sleep_ms(ms);
 }
 
 bool m6_pcm_sleep_close(void)
 {
     pcm_play_lock();
     bool closed = false;
-    if (!active && !draining && dsp_fd >= 0)
+    if (!active && !draining && (dsp_fd >= 0 || m6_amp_state != 0))
     {
         m6_release_audio_locked();
         closed = true;
@@ -572,6 +630,11 @@ bool m6_pcm_sleep_close(void)
     pcm_play_unlock();
     return closed;
 }
+
+static bool bt_pacing;
+static int64_t bt_t0_ns;
+static uint64_t bt_paced_frames;
+static unsigned int bt_paced_rate;
 
 static void *writer_thread(void *arg)
 {
@@ -582,6 +645,7 @@ static void *writer_thread(void *arg)
         pcm_play_lock();
         while (!active && !draining)
         {
+            bt_pacing = false;
             if (dsp_fd >= 0)
             {
                 struct timespec ts;
@@ -599,6 +663,121 @@ static void *writer_thread(void *arg)
             }
             pthread_cond_wait(&pcm_cond, &pcm_mtx);
         }
+
+        /* Bluetooth-only pacing: while A2DP is streaming, close /dev/snd/pcmC0D0p
+         * and power down the ES9018Q2C amp so 148f0000.lpass hardware-suspends
+         * (0 PDMA IRQs, no wired DAC/amp current). Pace the FIFO at exact
+         * CLOCK_MONOTONIC cadence (~25 Hz) matching m6-bt-a2dp's own clock. */
+        if (m6_bt_get() == M6_BT_STREAMING)
+        {
+            if (dsp_fd >= 0 || m6_amp_state != 0)
+                m6_release_audio_locked();
+            if (draining)
+            {
+                draining = false;
+                started = false;
+                drain_ms = 0;
+                bt_pacing = false;
+                pcm_play_unlock();
+                continue;
+            }
+            if (need_reprepare)
+            {
+                need_reprepare = false;
+                bt_pacing = false;
+            }
+            unsigned int rate = (unsigned int)pcm_sampr;
+            if (!rate) rate = 44100u;
+            stream_rate = rate;
+            bool preroll_burst = false;
+            unsigned int want_frames = 0;
+            if (!bt_pacing || bt_paced_rate != rate)
+            {
+                bt_pacing = true;
+                bt_paced_rate = rate;
+                bt_t0_ns = mono_ns();
+                bt_paced_frames = 0;
+                preroll_burst = true;
+                /* 160 ms preroll (> 139 ms BT ring preroll) for instant audio */
+                want_frames = (unsigned int)((uint64_t)rate * 160u / 1000u);
+            }
+            else
+            {
+                int64_t elapsed = mono_ns() - bt_t0_ns;
+                uint64_t due_total = 0;
+                if (elapsed > 0)
+                {
+                    uint64_t sec = (uint64_t)elapsed / 1000000000ULL;
+                    uint64_t rem = (uint64_t)elapsed % 1000000000ULL;
+                    due_total = sec * rate + (rem * rate) / 1000000000ULL;
+                }
+                if (due_total > bt_paced_frames + rate / 4u)
+                {
+                    /* Resync after suspend or long stall without bursting */
+                    bt_t0_ns = mono_ns();
+                    bt_paced_frames = 0;
+                    due_total = (uint64_t)rate * 40u / 1000u;
+                }
+                if (due_total > bt_paced_frames)
+                    want_frames = (unsigned int)(due_total - bt_paced_frames);
+            }
+
+            unsigned int sent_frames = 0;
+            while (active && want_frames > 0)
+            {
+                if (!pending_size)
+                {
+                    const void *addr = NULL;
+                    size_t size = 0;
+                    in_callback = true;
+                    bool more = pcm_play_dma_complete_callback(PCM_DMAST_OK, &addr, &size);
+                    in_callback = false;
+                    dma_stop_reason = more ? M6_DMSTOP_NONE : M6_DMSTOP_SOURCE_ENDED;
+                    if (more && active && addr && size && !(size % M6_FRAME_BYTES))
+                    {
+                        pending_addr = addr;
+                        pending_size = size;
+                    }
+                    else
+                    {
+                        if (more && active)
+                            pcm_play_stop_int();
+                        break;
+                    }
+                }
+                unsigned int n = (unsigned int)(pending_size / M6_FRAME_BYTES);
+                if (n > want_frames) n = want_frames;
+                if (n > 1024u) n = 1024u; /* <= PIPE_BUF and inside m6_pcm_bt_tap resamp_buf */
+                if (m6_pcm_diag_on())
+                {
+                    pcm_peak_scan(pending_addr, n);
+                    size_t bytes = (size_t)n * M6_FRAME_BYTES;
+                    if (bytes > sizeof(dump_buf)) bytes = sizeof(dump_buf);
+                    memcpy(dump_buf, pending_addr, bytes);
+                    dump_len = bytes;
+                }
+                m6_pcm_bt_tap(pending_addr, (size_t)n * M6_FRAME_BYTES);
+                frames_written += n;
+                pending_addr += (size_t)n * M6_FRAME_BYTES;
+                pending_size -= (size_t)n * M6_FRAME_BYTES;
+                want_frames -= n;
+                sent_frames += n;
+                if (!pending_size)
+                {
+                    if (first_chunk)
+                        first_chunk = false;
+                    else
+                        pcm_play_dma_status_callback(PCM_DMAST_STARTED);
+                }
+            }
+            if (!preroll_burst)
+                bt_paced_frames += sent_frames;
+            pcm_play_unlock();
+            m6_wait_cond_ms(40);
+            continue;
+        }
+
+        bt_pacing = false;
 
         if (dsp_fd < 0)
         {
@@ -723,8 +902,15 @@ static void *writer_thread(void *arg)
             continue;
         }
 
-        bool bt_stream = (m6_bt_get() == M6_BT_STREAMING);
-        unsigned int target = bt_stream ? (buffer_frames * 3 / 4) : (buffer_frames * 7 / 8);
+        bool dark = m6_display_is_blanked() != 0;
+        /* While lit, keep target near ~2.25 periods (~418 ms at 8192/44.1k) so
+         * software volume changes feel snappy. While dark, fill 7/8 of the
+         * 32768-frame ring (~650 ms) and pace at ~4 Hz with 2 full periods
+         * (~371 ms) of hardware XRUN headroom. */
+        unsigned int target = dark ? (buffer_frames * 7u / 8u)
+                                   : (2u * period_frames + period_frames / 4u);
+        if (target > buffer_frames - period_frames / 4u)
+            target = buffer_frames * 7u / 8u;
         bool copied = false;
         if (queued < target)
         {
@@ -800,7 +986,7 @@ static void *writer_thread(void *arg)
                 }
             }
         }
-        if (active && !started && queued >= 3 * period_frames)
+        if (active && !started && queued >= 2 * period_frames)
         {
             if (ioctl(dsp_fd, M6_IOCTL_START, 0) == 0)
             {
@@ -831,32 +1017,17 @@ static void *writer_thread(void *arg)
 #endif
         if (queued >= target && stream_rate)
         {
-            /* Keep >2 periods (~185 ms at 44.1 kHz) of hardware headroom while
-             * pacing wired playback near the ALSA DMA period (~85 ms, ~11 Hz)
-             * instead of waking 50 times/s; BT A2DP keeps 10 ms pacing.
-             * Wait on pcm_cond so track skips / stop wake m6pcm immediately. */
-            unsigned int margin = queued > 2 * period_frames ? queued - 2 * period_frames : 0;
+            /* Keep >=2 periods (~371 ms at 8192/44.1k) of hardware headroom in
+             * the dark (~4 Hz wakeups, -66% vs 85 ms) and >=1.25 periods while
+             * lit (~85 ms wakeups). Wait on pcm_cond so skip/stop wake instantly. */
+            unsigned int floor_frames = dark ? (2u * period_frames)
+                                             : (period_frames + period_frames / 4u);
+            unsigned int margin = queued > floor_frames ? queued - floor_frames : 0;
             long ms = (long)((uint64_t)margin * 1000u / stream_rate);
-            long max_sleep = bt_stream ? 10 : 85;
+            long max_sleep = dark ? 250 : 85;
             if (ms > max_sleep) ms = max_sleep;
             if (ms < 1) ms = 1;
-            struct timespec ts;
-            if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
-            {
-                ts.tv_sec += ms / 1000;
-                ts.tv_nsec += (ms % 1000) * 1000000L;
-                if (ts.tv_nsec >= 1000000000L)
-                {
-                    ts.tv_sec += 1;
-                    ts.tv_nsec -= 1000000000L;
-                }
-                pcm_play_lock();
-                if (active && !draining && !need_reprepare)
-                    pthread_cond_timedwait(&pcm_cond, &pcm_mtx, &ts);
-                pcm_play_unlock();
-            }
-            else
-                sleep_ms(ms);
+            m6_wait_cond_ms(ms);
         }
         else if (!copied)
             sleep_ms(1);

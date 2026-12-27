@@ -36,11 +36,17 @@ unsigned short percent_to_volt_charge[11] =
  *   73 -> /sys/class/power_supply/battery/chg_on      ("1" on, "0" off; keeps usb/online=1)
  *   74 -> /sys/class/power_supply/battery/siop_level  ("50" = 250 mA gentle, "100" = 400 mA)
  *   75 -> /sys/power/cpuhotplug/max_online_cpu        ("1" dark single-core, "2" lit dual-core)
+ *   78 -> /sys/power/cpufreq_max_limit                ("449000" dark 600 mV floor + MIF 0 minlock, "-1" uncapped)
  */
-#define M6_CHG_ON_FD  73
-#define M6_SIOP_FD    74
-#define M6_CPUMAX_FD  75
-#define M6_CHG_HYST   5
+#define M6_CHG_ON_FD      73
+#define M6_SIOP_FD        74
+#define M6_CPUMAX_FD      75
+#define M6_CPUFREQ_MAX_FD 78
+#define M6_CHG_HYST       5
+/* Exynos 7270 ECT ASV + minlock boundary: 137..449 MHz all run at the exact
+ * 600 mV silicon floor with MIF minlock = 0 (LPDDR3 stays at 169 MHz / 600 mV);
+ * >= 546 MHz climbs in voltage and forces MIF up to 420..700 MHz. */
+#define M6_DARK_CPUFREQ_MAX "449000\n"
 
 static bool g_chg_enabled = true;
 static int  g_applied_chg = -1;
@@ -111,12 +117,24 @@ void m6_power_set_dark(bool dark)
     int want = dark ? 1 : 0;
     if (want == g_applied_dark)
         return;
-    if (m6_sysfs_fd_put(M6_CPUMAX_FD, dark ? "1\n" : "2\n"))
+    bool ok_cpu;
+    if (dark)
+    {
+        (void)m6_sysfs_fd_put(M6_CPUFREQ_MAX_FD, M6_DARK_CPUFREQ_MAX);
+        ok_cpu = m6_sysfs_fd_put(M6_CPUMAX_FD, "1\n");
+    }
+    else
+    {
+        (void)m6_sysfs_fd_put(M6_CPUFREQ_MAX_FD, "-1\n");
+        ok_cpu = m6_sysfs_fd_put(M6_CPUMAX_FD, "2\n");
+    }
+    if (ok_cpu)
         g_applied_dark = want;
 }
 
 void m6_power_restore_all(void)
 {
+    (void)m6_sysfs_fd_put(M6_CPUFREQ_MAX_FD, "-1\n");
     (void)m6_sysfs_fd_put(M6_CPUMAX_FD, "2\n");
     (void)m6_sysfs_fd_put(M6_SIOP_FD, "100\n");
     (void)m6_sysfs_fd_put(M6_CHG_ON_FD, "1\n");

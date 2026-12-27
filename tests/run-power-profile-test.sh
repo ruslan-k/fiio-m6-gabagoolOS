@@ -176,15 +176,17 @@ static void check_file(const char *p, const char *want)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 4);
+    assert(argc == 5);
     int f_chg = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0600);
     int f_siop = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0600);
     int f_cpu = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    assert(f_chg >= 0 && f_siop >= 0 && f_cpu >= 0);
+    int f_freq = open(argv[4], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(f_chg >= 0 && f_siop >= 0 && f_cpu >= 0 && f_freq >= 0);
     assert(dup2(f_chg, 73) == 73);
     assert(dup2(f_siop, 74) == 74);
     assert(dup2(f_cpu, 75) == 75);
-    close(f_chg); close(f_siop); close(f_cpu);
+    assert(dup2(f_freq, 78) == 78);
+    close(f_chg); close(f_siop); close(f_cpu); close(f_freq);
 
     /* Pure hysteresis transitions */
     assert(m6_charge_should_enable(80, 79, true, true) == true);
@@ -221,9 +223,16 @@ int main(int argc, char **argv)
     check_file(argv[1], "1\n");
     check_file(argv[2], "100\n");
 
-    /* Dark single-core hotplug and exit restore */
+    /* Dark single-core hotplug + 449 MHz floor-voltage cap and wake/exit restore */
     m6_power_set_dark(true);
     check_file(argv[3], "1\n");
+    check_file(argv[4], "449000\n");
+    m6_power_set_dark(false);
+    check_file(argv[3], "2\n");
+    check_file(argv[4], "-1\n");
+    m6_power_set_dark(true);
+    check_file(argv[3], "1\n");
+    check_file(argv[4], "449000\n");
     m6_power_charge_tick(80, 1, 85, true, false);
     check_file(argv[1], "0\n");
     check_file(argv[2], "50\n");
@@ -232,6 +241,7 @@ int main(int argc, char **argv)
     check_file(argv[1], "1\n");
     check_file(argv[2], "100\n");
     check_file(argv[3], "2\n");
+    check_file(argv[4], "-1\n");
     return 0;
 }
 EOF
@@ -241,6 +251,6 @@ gcc -O2 -Wall -Wextra -Werror -D__CONFIG_H__ -D__POWER_H__ -DINIT_ATTR= -DFIIO_M
     -I"$work/inc" -Ifirmware/export \
     "$work/chg_test.c" firmware/target/hosted/fiio/fiio_m6/powermgmt-fiio-m6.c \
     -o "$work/chg_test"
-"$work/chg_test" "$work/chg_on" "$work/siop" "$work/cpumax"
+"$work/chg_test" "$work/chg_on" "$work/siop" "$work/cpumax" "$work/cpufreq_max"
 
 echo "power-profile-test: ok ($rows rows; fixed units, small/zero/negative/missing currents, both discharge signs, sec-fuelgauge mA, pcm status, energy, m6 charge limit)"

@@ -338,6 +338,11 @@ static void sl_power_apply(void)
             if (!sl_tap_wake_on())
                 touchscreen_enable(false);
             m6_power_set_dark(true);
+            if ((audio_status() & (AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE)) != AUDIO_STATUS_PLAY)
+            {
+                extern bool m6_pcm_sleep_close(void);
+                m6_pcm_sleep_close();
+            }
 #endif
         }
         else

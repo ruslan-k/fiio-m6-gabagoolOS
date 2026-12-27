@@ -11755,7 +11755,7 @@ static void sl_sleep_tick(void)
             sl_log("sleep: after waking, USB was %s; cable %d", was, usb_inserted() || charger_inserted());
     }
 #endif
-#ifdef HAVE_HIBY_BLUETOOTH
+#if defined(HAVE_HIBY_BLUETOOTH) || defined(FIIO_M6_LINUX)
     /* Bluetooth rests through a dark stretch with nothing on it, and wakes with the screen */
     sl_bt_rest_tick(wallpaper_screen_dark, now - sl_power_dark_ms, is_playing() || sl_btrx_active || ap_active || st_active || nw_active);
 #endif
@@ -11901,6 +11901,7 @@ static void sl_poweroff_late(void)
     int charger = 0;
 #endif
     bool held = charger || usb_inserted() || sl_btrx_active || ap_active || st_active || nw_active;   /* a cable, or music from elsewhere */
+    if (held) return;
     if (told_for != (sl_power_dark_ms | 1))
     {
         told_for = sl_power_dark_ms | 1;
@@ -11909,7 +11910,7 @@ static void sl_poweroff_late(void)
                global_settings.poweroff, dark / 60000u, poweroff_idle_ticks() / HZ, audio_status(), charger,
                usb_inserted(), sl_btrx_active, ap_active, st_active, nw_active, get_sleep_timer_active());
     }
-    if (held || dark < 2 * limit) return;
+    if (dark < 2 * limit) return;
     sl_log("auto power off: turning off anyway, dark and silent %u min, twice the %d min set", dark / 60000u,
            global_settings.poweroff);
     sl_power_dark_ms = sl_ms();          /* once: a refused power off is not asked for every second */
@@ -13012,7 +13013,7 @@ static void sloppy_run(void)
                 sl_log("stall: loop pass %u ms, mostly %s (%u ms); slowest timer %p (%u ms)", (unsigned)((lap_at - lap_start) / 1000),
                        lap_names[worst], (unsigned)(lap_us[worst] / 1000), lv_timer_slowest_cb, (unsigned)lv_timer_slowest_ms);
             }
-            else if (lap_start - last_beat >= 30000000u)
+            else if (lap_start - last_beat >= ((wallpaper_screen_dark && !probe_log_on()) ? 300000000u : 30000000u))
             {
                 last_beat = lap_start;
                 sl_log("beat: %u ms into the run, state %d, %u loops, %u quits", (unsigned)(lap_start / 1000),
@@ -13067,12 +13068,12 @@ static void sloppy_run(void)
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
         {
             extern void m6_tick_set_idle(bool idle);
-            /* Coalesce 100 Hz -> 20 Hz while the panel is dark and settled,
-             * including wired playback (pcm-m6.c paces audio on its own
-             * monotonic thread; fades and BT streaming keep 100 Hz). */
+            /* Coalesce 100 Hz -> 10 Hz while the panel is dark and settled,
+             * including wired and Bluetooth playback (pcm-m6.c paces both on
+             * its own monotonic thread; fades keep 100 Hz). */
             bool tick_idle = wallpaper_screen_dark && sl_idle_rest &&
                              !dark_tap_armed && !lv_anim_count_running() &&
-                             !sl_bt_streaming() && !pcmbuf_fading() && !heard_waiting();
+                             !pcmbuf_fading() && !heard_waiting();
             m6_tick_set_idle(tick_idle);
         }
         /* During active gestures or animations on M6, avoid coarse 10 ms tick

@@ -46,6 +46,7 @@ m6_stop_player() {
     return 0
 }
 m6_restore_hw_power() {
+    [ -w /sys/power/cpufreq_max_limit ] && echo -1 > /sys/power/cpufreq_max_limit 2>/dev/null || :
     [ -w /sys/power/cpuhotplug/max_online_cpu ] && echo 2 > /sys/power/cpuhotplug/max_online_cpu 2>/dev/null || :
     [ -w /sys/class/power_supply/battery/siop_level ] && echo 100 > /sys/class/power_supply/battery/siop_level 2>/dev/null || :
     [ -w /sys/class/power_supply/battery/chg_on ] && echo 1 > /sys/class/power_supply/battery/chg_on 2>/dev/null || :
@@ -148,6 +149,10 @@ fi
 # all messages still stay in the kernel ring buffer (dmesg).
 echo 0 > /proc/sys/debug/exception-trace 2>/dev/null || :
 echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || :
+# Disable verbose kernel debug ring/codec tracing (SCSC Wi-Fi/BT logring and
+# ES9018 debug level 3 burn CPU/memory traffic on every radio/audio event).
+echo 0 > /sys/module/scsc_logring/parameters/enable 2>/dev/null || :
+echo 0 > /sys/module/snd_soc_es9018q2c_m6/parameters/debug 2>/dev/null || :
 m6_restore_hw_power
 # Tune Exynos 7270 interactive cpufreq governor: keep dark-screen audio decode
 # on 137-273 MHz instead of spiking to 1014 MHz on short bursts, while still

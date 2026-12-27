@@ -4387,9 +4387,12 @@ static void *rm_loop(void *unused)
         FD_ZERO(&rd);
         FD_SET(rm_sock, &rd);
         int top = rm_sock;
+        bool any_conn = false;
         for (int i = 0; i < RM_CONNS; i++)
-            if (rm_conn[i].fd >= 0) { FD_SET(rm_conn[i].fd, &rd); if (rm_conn[i].fd > top) top = rm_conn[i].fd; }
-        struct timeval tv = { 0, 500000 };
+            if (rm_conn[i].fd >= 0) { any_conn = true; FD_SET(rm_conn[i].fd, &rd); if (rm_conn[i].fd > top) top = rm_conn[i].fd; }
+        /* No open HTTP client: wake only on incoming TCP accept() (or every
+         * 5 s as a shutdown backstop) instead of 2 Hz polling in the dark. */
+        struct timeval tv = { any_conn ? 0 : 5, any_conn ? 500000 : 0 };
         int ready = select(top + 1, &rd, NULL, NULL, &tv);
         uint32_t now = net_ms();
         if (ready > 0 && FD_ISSET(rm_sock, &rd))
@@ -4457,6 +4460,7 @@ void sl_net_remote_stop(void)
 {
     if (!rm_up) return;
     rm_run = false;
+    if (rm_sock >= 0) shutdown(rm_sock, SHUT_RD);
     pthread_mutex_lock(&rm_lock);
     pthread_cond_broadcast(&rm_cond);
     pthread_mutex_unlock(&rm_lock);

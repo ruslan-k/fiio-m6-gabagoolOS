@@ -39,10 +39,11 @@
 #define M6_CPUMAX_FD 75
 #define M6_WAKEALARM_FD 76
 #define M6_PWRSTATE_FD 77
+#define M6_CPUFREQ_MAX_FD 78
 static int is_kept_fd(int fd) {
     return fd==M6_BRIGHTNESS_FD || fd==M6_POWER_FD || fd==M6_BOOSTPULSE_FD ||
            fd==M6_CHG_ON_FD || fd==M6_SIOP_FD || fd==M6_CPUMAX_FD ||
-           fd==M6_WAKEALARM_FD || fd==M6_PWRSTATE_FD;
+           fd==M6_WAKEALARM_FD || fd==M6_PWRSTATE_FD || fd==M6_CPUFREQ_MAX_FD;
 }
 static volatile sig_atomic_t child_pid;
 static void fail(const char *s) { perror(s);_exit(1); }
@@ -649,6 +650,7 @@ int main(int argc,char **argv) {
         { "/sys/power/cpuhotplug/max_online_cpu",                        M6_CPUMAX_FD },
         { "/sys/class/rtc/rtc0/wakealarm",                               M6_WAKEALARM_FD },
         { "/sys/power/state",                                            M6_PWRSTATE_FD },
+        { "/sys/power/cpufreq_max_limit",                                M6_CPUFREQ_MAX_FD },
     };
     int have_opt_sysfs[sizeof(opt_sysfs)/sizeof(opt_sysfs[0])];
     for(unsigned i=0;i<sizeof(opt_sysfs)/sizeof(opt_sysfs[0]);i++)

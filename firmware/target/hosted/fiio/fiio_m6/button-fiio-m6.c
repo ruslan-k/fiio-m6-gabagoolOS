@@ -41,6 +41,7 @@ _Static_assert(sizeof(struct m6_input_event) == 16, "M6 evdev ABI");
 static pthread_mutex_t input_mtx = PTHREAD_MUTEX_INITIALIZER;
 static struct pollfd poll_fds[NR_POLL_DESC];
 static int button_bitmap;
+static int button_latched;
 static bool touch_down;
 static bool touch_enabled = true;
 static int last_x, last_y;
@@ -183,6 +184,7 @@ void button_close_device(void)
         poll_fds[i].fd = -1;
     }
     button_bitmap = 0;
+    button_latched = 0;
     touch_down = false;
     pthread_mutex_unlock(&input_mtx);
 }
@@ -234,6 +236,7 @@ static void drain_evdev_locked(int first, int last)
                     if (pressed)
                     {
                         button_bitmap |= map;
+                        button_latched |= map;
                         m6_cpu_boost_locked();
                     }
                     else
@@ -268,7 +271,8 @@ int button_read_device(void)
 #ifdef HAVE_BUTTON_DATA
     if (data) *data = (last_x << 16) | last_y;
 #endif
-    int bm = button_bitmap;
+    int bm = button_bitmap | button_latched;
+    button_latched = 0;
     pthread_mutex_unlock(&input_mtx);
     return bm;
 }

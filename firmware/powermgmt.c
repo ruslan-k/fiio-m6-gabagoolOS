@@ -1297,7 +1297,11 @@ void handle_auto_poweroff(void)
 #if CONFIG_TUNER
         || (get_radio_status() & FMRADIO_PLAYING)
 #endif
-#if defined(HAVE_POWEROFF_WHILE_CHARGING) &&  CONFIG_CHARGING >= CHARGING_MONITOR
+#if defined(FIIO_M6_LINUX) && CONFIG_CHARGING
+        /* M6 Battery Care (chg_on=0) and Full (100%) report Discharging even
+         * while USB power is attached; never auto-poweroff while on cable. */
+        || charger_input_state == CHARGER
+#elif defined(HAVE_POWEROFF_WHILE_CHARGING) &&  CONFIG_CHARGING >= CHARGING_MONITOR
         || charge_state != DISCHARGING
 #elif CONFIG_CHARGING
         || charger_input_state == CHARGER

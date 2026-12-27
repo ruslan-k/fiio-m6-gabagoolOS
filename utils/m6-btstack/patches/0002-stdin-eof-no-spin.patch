@@ -1,0 +1,16 @@
+diff --git a/platform/posix/btstack_stdin_posix.c b/platform/posix/btstack_stdin_posix.c
+index 8e31d8c..a9d7f51 100644
+--- a/platform/posix/btstack_stdin_posix.c
++++ b/platform/posix/btstack_stdin_posix.c
+@@ -57,7 +57,10 @@ static void stdin_process(btstack_data_source_t *ds, btstack_data_source_callbac
+ 
+     char data;
+     ssize_t result = read(stdin_source.source.fd, &data, 1);
+-    if (result < 1) return;
++    if (result < 1) {
++        btstack_run_loop_remove_data_source(&stdin_source);
++        return;
++    }
+     if (stdin_handler == NULL) return;
+ 
+ #ifdef ENABLE_BTSTACK_STDIN_LOGGING

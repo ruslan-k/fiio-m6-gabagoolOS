@@ -42,6 +42,9 @@ while [ "$(getprop init.svc.bootanim)" = "running" ] && [ $i -lt 20 ]; do
 done
 echo "bootanim=$(getprop init.svc.bootanim)" >> "$LOG"
 
+# Disable verbose kernel debug ring/codec tracing to cut background wake/CPU cost.
+echo 0 > /sys/module/scsc_logring/parameters/enable 2>/dev/null || true
+echo 0 > /sys/module/snd_soc_es9018q2c_m6/parameters/debug 2>/dev/null || true
 # Tune Exynos 7270 interactive cpufreq governor: keep dark-screen audio decode
 # on 137-273 MHz instead of spiking to 1014 MHz on short bursts, while still
 # ramping through 757 -> 1014 MHz within one frame on active UI touch/scroll.
@@ -75,6 +78,10 @@ done
 wait "$PID"
 RC=$?
 echo "player exited rc=$RC $(date)" >> "$LOG"
+echo -1 > /sys/power/cpufreq_max_limit 2>/dev/null || true
+echo 2 > /sys/power/cpuhotplug/max_online_cpu 2>/dev/null || true
+echo 100 > /sys/class/power_supply/battery/siop_level 2>/dev/null || true
+echo 1 > /sys/class/power_supply/battery/chg_on 2>/dev/null || true
 
 hosted_handle_exit() {
     rc="$1"

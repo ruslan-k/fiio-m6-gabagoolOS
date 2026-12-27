@@ -126,9 +126,10 @@ static unsigned int m6_tick_base_ms = 10;
 static volatile int m6_tick_step = 1;
 static bool m6_tick_is_idle;
 
-/* Coalesce the 100 Hz kernel tick to 20 Hz (50 ms) while the screen is dark
- * and playback is stopped, advancing current_tick by 5 per fire. Cuts idle
- * timer + IPI0 wakeups by ~80% while keeping wall-clock tick rate exact. */
+/* Coalesce the 100 Hz kernel tick to 10 Hz (100 ms) while the screen is dark
+ * and settled, advancing current_tick by 10 per fire. Cuts idle timer + IPI0
+ * wakeups by ~90% while keeping wall-clock tick rate exact; button-fiio-m6.c
+ * latches transient key taps and sloppy.c snaps back to 100 Hz on any press. */
 void m6_tick_set_idle(bool idle)
 {
     if (!m6_tick_timer_ready || idle == m6_tick_is_idle)
@@ -136,13 +137,13 @@ void m6_tick_set_idle(bool idle)
     tick_lock();
     if (idle != m6_tick_is_idle)
     {
-        unsigned int ms = idle ? (m6_tick_base_ms * 5u) : m6_tick_base_ms;
+        unsigned int ms = idle ? (m6_tick_base_ms * 10u) : m6_tick_base_ms;
         struct itimerspec ts;
         ts.it_value.tv_sec = ts.it_interval.tv_sec = 0;
         ts.it_value.tv_nsec = ts.it_interval.tv_nsec = (long)ms * 1000000L;
         if (timer_settime(m6_tick_timerid, 0, &ts, NULL) == 0)
         {
-            __atomic_store_n(&m6_tick_step, idle ? 5 : 1, __ATOMIC_RELAXED);
+            __atomic_store_n(&m6_tick_step, idle ? 10 : 1, __ATOMIC_RELAXED);
             m6_tick_is_idle = idle;
         }
     }

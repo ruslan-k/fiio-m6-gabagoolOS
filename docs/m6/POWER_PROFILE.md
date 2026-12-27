@@ -1,6 +1,39 @@
 # Power profiling on the FiiO M6
 
-Status: **Battery Care charge limit (`Full / 90% / 85% / 80%` + `250 mA` Gentle charging), Exynos `mem` Suspend-to-RAM (`Sleep when the screen is off`), dark-screen `CPU1` hotplug offline, full `SCSC mx140` `wlan0` hardware power-down (60 s battery auto-rest), and `ttySAC2` 115200-baud `exception-trace` UART spinlock elimination verified on hardware (2026-12-25), building on unplugged playback + Wi-Fi optimizations (`b5ae76ad`, 2026-12-20) and earlier mid-SOC discharge matrix (`8263f254`, 2026-12-11/12); fine (<10 mA) comparative feature ranking remains NOT VALIDATED without an inline ammeter (`M6-B1b`).**
+Status: **Exynos 7270 `600 mV` dark voltage floor (`449 MHz` CPU cap via `fd 78` + `100% MIF 169 MHz`), Bluetooth A2DP `stdin` EOF busy-spin elimination (`-97%` cycles) + BT-only monotonic pacing with full ES9018Q2C/LPASS/amp shutdown, doubled `8192/32768` ALSA geometry (`pdma0 5.4/s`, `m6pcm 4.1/s`), `10 Hz` dark kernel tick + `button_latched`, idle remote `select(5 s)`, immediate paused/stopped DAC+amp shutdown, and USB-connected auto-poweroff fix verified on hardware (2026-12-27), building on Battery Care & Suspend-to-RAM (`83e65926`, 2026-12-25) and unplugged playback + Wi-Fi auto-rest (`b5ae76ad`, 2026-12-20); mid-SOC (<90%) unplugged endurance re-measurement at normal listening volume remains pending a cable-out soak, and fine (<10 mA) comparative feature ranking remains NOT VALIDATED without an inline ammeter (`M6-B1b`).**
+
+## 2026-12-27 — Deep Power & Bluetooth A2DP Efficiency Pass + USB Auto-Poweroff Fix
+
+Verified live on FiiO M6 hardware (`Exynos 7270`, `SCSC mx140`, `ES9018Q2C`, `rockbox.m6` + `m6-gaba-launch` + `m6-gabagool.sh` + local `m6-bt-a2dp`):
+
+1. **Exynos 7270 `600 mV` dark floor (`449 MHz` CPU / `169 MHz` MIF):**
+   - Hardware ECT tables (`asv_table` + `minlock_table`) show `137–449 MHz` all share the `600 mV` silicon floor with `MIF minlock = 0` (`169 MHz / 600 mV`), whereas `>= 546 MHz` raises both CPU voltage (`612–806 mV`) and LPDDR3 MIF (`420–700 MHz`, `706–806 mV`).
+   - `m6-gaba-launch` pre-opens write-only `fd 78` (`/sys/power/cpufreq_max_limit`). Entering `SL_POWER_DARK` writes `449000` (with `CPU1` offline via `fd 75`); waking writes `-1` (`1014 MHz`) first and brings `CPU1` online (`0-1`). `m6-gabagool.sh` and `start-player.sh` restore `-1` on exit.
+2. **Bluetooth A2DP busy-spin fix, monotonic pacing & full ES9018/LPASS shutdown:**
+   - Guarded `btstack_stdin_setup()` with `isatty(STDIN_FILENO)` in `utils/m6-btstack/example/a2dp_source_demo.c` plus defense-in-depth EOF removal in `utils/m6-btstack/patches/0002-stdin-eof-no-spin.patch`, raised `AUDIO_TIMEOUT_MS` `10 → 20 ms` (100→50 Hz), slowed armed tap timer to `500 ms`, and closed inherited fds `3..255` before `execv()` in `m6_bt.c`.
+   - When `m6_bt_get() == M6_BT_STREAMING`, `pcm-m6.c` closes `/dev/snd/pcmC0D0p` (`148f0000.lpass = suspended`, `pdma0 = 0.0/s`), powers off `DAC_AMP_POWER_TEST` (`es9018_amp_power_set = Off`), and paces `m6_pcm_bt_tap()` at exact `CLOCK_MONOTONIC` rate (~25 Hz, 160 ms preroll burst, `<= 1024`-frame chunks), reopening ES9018 seamlessly on BT off/disconnect with zero XRUNs.
+   - Enabled `sl_bt_rest_tick()` on `FIIO_M6_LINUX` (120 s dark idle, 60 s in Low Battery Mode; auto-reconnects in ~2 s on wake) and allowed `10 Hz` dark kernel tick during settled BT streaming.
+3. **Wired ALSA geometry, hardware amp gating & dark wakeup floor:**
+   - Doubled ALSA PCM geometry to `8192 / 32768` frames (fallback `4096 / 16384`), halving `10490000.pdma0` IRQs (`10.8 → 5.4/s`) and cutting dark `m6pcm` wakeups (`11.7 → 4.1/s`) while keeping 371 ms XRUN headroom.
+   - Added `DAC_AMP_POWER_TEST` hardware gating in `pcm-m6.c` (`On` in `m6_open()`, `Off` in `m6_release_audio_locked()`) and immediate `m6_pcm_sleep_close()` when entering `SL_POWER_DARK` while stopped or paused.
+   - Deepened settled dark kernel tick `20 → 10 Hz` (`kernel-unix.c`) with `button_latched` in `button-fiio-m6.c` so short physical button presses between 100 ms ticks are never dropped.
+   - Reduced idle remote HTTP `select()` from `500 ms` (`2.0/s`) to `5 s` (`0.2/s`, instant TCP wake & `shutdown(SHUT_RD)` on stop), slowed dark `beat:` log writes `30 s → 300 s` to reduce SD ext4 journal commits, and disabled verbose `scsc_logring` / `snd_soc_es9018q2c_m6` kernel debug tracing in `m6-gabagool.sh`.
+4. **Root-cause fix for unexpected USB auto-poweroff (`firmware/powermgmt.c`, `apps/sloppy/sloppy.c`):**
+   - `fiiom6linux.h` enables `HAVE_POWEROFF_WHILE_CHARGING` (for manual poweroff on cable), which previously made `handle_auto_poweroff()` test `charge_state != DISCHARGING`. Whenever Battery Care paused charging (`chg_on=0`) or the pack hit `100%` (`Discharging` on USB), auto-poweroff fired after 10 min (`rc=80`). Fixed to inhibit auto-poweroff whenever `charger_input_state == CHARGER` (verified >12.5 min on USB at `100% / Discharging` with zero shutdowns).
+
+### Live Hardware Telemetry Comparison (Screen Dark, `bl_power=4`)
+
+| Mode / Metric | Previous (`b5ae76ad` / pre-pass) | After 2026-12-27 Pass | Delta / Verification |
+|---|---|---|---|
+| **Wired dark MP3** — CPU `<= 449 MHz` (600 mV) | 90.5% @ 137 MHz, 5.3% @ 1014 MHz | **99.6–100.0%** (`70.7–81.3% @ 137 MHz`) | **0% high-voltage spikes** |
+| **Wired dark MP3** — LPDDR3 MIF `169 MHz` (600 mV) | Spiked 420–676 MHz on CPU ramps | **99.7–100.0% @ 169 MHz** | Zero MIF minlock bumps |
+| **Wired dark MP3** — `intr/s` / `ctxt/s` / `IPI0/s` | `171.7` / `259.9` / `26.9` | **`108.8–117.3`** / **`198–218`** / **`0.0`** | **−35% intr, −20% ctxt, −100% IPI0** |
+| **Wired dark MP3** — `pdma0` / `m6pcm` / `tick` / `cpuidle` exits | `10.8` / `11.7` / `20.3` / `96.4/s` | **`5.4`** / **`4.1`** / **`10.3`** / **`43.1/s`** | **−50% DMA, −65% PCM, −55% C-state exits, 0 XRUN** |
+| **BT A2DP dark streaming** — `m6-bt-a2dp` CPU | **95.2% @ 1014 MHz** (busy-spin) | **12.65% @ 137–449 MHz** (~2.5% norm.) | **−97% CPU cycles**, `0` leaked sysfs fds |
+| **BT A2DP dark streaming** — MIF / ES9018 / LPASS / Amp | MIF `100% @ 676 MHz`, DAC+LPASS `RUNNING` | **MIF `100% @ 169 MHz`**, **`pcm=closed`**, **`lpass=suspended`**, **`amp=0`**, **`pdma0=0.0/s`** | `ring_ms 260–267 ms`, 0 steady underruns, 0 overruns, seamless BT→wired handoff |
+| **Dark idle** — `intr/s` / `ctxt/s` / `cpu-sleep` | `~140` / `~220` | **`80.9/s`** (~80/s stock `10550000.adc` floor) / **`174.7/s`** / **`88.7%` power-collapsed (`33.9` exits/s)** | `0` eMMC/SD reads or writes in 10 s, `rm_loop 0.2/s`, BT auto-rest 120 s |
+
+*Note on unplugged `sec-fuelgauge` verification:* A 361 s unplugged dark wired run (`wired_dark`, `Wi-Fi` auto-rested to `wlan0 down` at 60 s) confirmed the hardware telemetry above (`CPU 99.6% <= 449 MHz`, `MIF 99.7% @ 169 MHz`, `pdma0 5.4/s`, `IPI0 0.0/s`, `1596` player wakes/min vs `3226` on `b5ae76ad`), but was taken at `100% SOC` (`4.17 V`) with direct-plugged headphones (`h2w=1`) driven at `volume=0 dB` (full-scale maximum), reading `-148.2 mA` (`WIFI_DOWN`) / `-169.1 mA` (`WIFI_UP`) — matching the known `100% SOC / 4.16 V` `s2mpw01` plateau offset (`142–145 mA`, see 2026-12-11 audit below) plus full-volume headphone amp drive. Because `s2mpw01` powers `VSYS` from USB VBUS even with `chg_on=0` or `batt_slate_mode=1`, absolute mA / >24 h runtime validation requires a mid-SOC (`< 90%`) cable-out run at normal listening volume.
 
 ## 2026-12-25 — Battery Care (Charge Limit & Gentle Charging) + Deep Power Optimizations
 
