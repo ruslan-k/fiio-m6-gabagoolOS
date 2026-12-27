@@ -5303,8 +5303,10 @@ int main(void) {
         test_status = 0;
         nw_page(); frame(400);
         assert(nw_page_obj && find_label(pages[npages - 1], "Noise channels") &&
-               find_label(pages[npages - 1], "White noise") && find_label(pages[npages - 1], "Pink noise") &&
-               find_label(pages[npages - 1], "Brown noise") && find_label(pages[npages - 1], "Red noise"));
+               find_label(pages[npages - 1], "White noise") && find_label(pages[npages - 1], "Grey noise") &&
+               find_label(pages[npages - 1], "Pink noise") && find_label(pages[npages - 1], "Green noise") &&
+               find_label(pages[npages - 1], "Brown noise") && find_label(pages[npages - 1], "Red noise") &&
+               find_label(pages[npages - 1], "Black noise"));
         shot("noise-wall.ppm");
         /* Start synthesis: claims PCM_MIXER_CHAN_VOICE and generates live non-zero stereo PCM */
         lv_obj_send_event(nw_go_btn, LV_EVENT_CLICKED, NULL); frame(200);
@@ -5316,9 +5318,9 @@ int main(void) {
         const int16_t *sp = pbuf;
         for (size_t i = 0; i < psize / 2; i++) { int v = abs(sp[i]); if (v > peak) peak = v; }
         assert(peak > 500);
-        /* Preset selection updates all four channels + tone atomically */
+        /* Preset selection updates all seven channels + tone atomically */
         lv_obj_send_event(nw_preset_btns[2], LV_EVENT_CLICKED, NULL); frame(100);
-        assert(nw_cfg_match_preset(&nw_cfg) == 2 && nw_cfg.ch[NW_CH_RED] == 75);
+        assert(nw_cfg_match_preset(&nw_cfg) == 2 && nw_cfg.ch[NW_CH_BLACK] == 75 && nw_cfg.ch[NW_CH_RED] == 50);
         /* Cycle sleep timer -> 15 min active */
         lv_obj_send_event(nw_timer_btn, LV_EVENT_CLICKED, NULL); frame(100);
         assert(nw_cfg.timer == 1 && nw_timer_end_ms != 0);

@@ -35,14 +35,19 @@ static uint32_t nw_ch_color(int ch)
     bool light = sl_theme() == 1;
     switch (ch)
     {
-        case NW_CH_WHITE: return light ? 0x738294 : 0xdde5ef;
+        case NW_CH_WHITE: return light ? 0x94a3b8 : 0xdde5ef;
+        case NW_CH_GREY:  return light ? 0x5b6778 : 0x9ba7b8;
         case NW_CH_PINK:  return light ? 0xc74d78 : 0xe88ca9;
+        case NW_CH_GREEN: return light ? 0x2b8a55 : 0x6bc48e;
         case NW_CH_BROWN: return light ? 0x8f5b34 : 0xc68e5e;
-        default:          return light ? 0xc43d35 : 0xe36257;
+        case NW_CH_RED:   return light ? 0xc43d35 : 0xe36257;
+        default:          return light ? 0x2d3748 : 0x7b88a8;   /* Black noise: deep obsidian-slate */
     }
 }
 
-static const char *const nw_ch_names[NW_CH_N] = { "White noise", "Pink noise", "Brown noise", "Red noise" };
+static const char *const nw_ch_names[NW_CH_N] = {
+    "White noise", "Grey noise", "Pink noise", "Green noise", "Brown noise", "Red noise", "Black noise"
+};
 
 static void nw_load(void)
 {
@@ -246,9 +251,12 @@ static void nw_start(void)
     mixer_channel_set_amplitude(PCM_MIXER_CHAN_VOICE, MIX_AMP_UNITY);
     mixer_channel_play_data(PCM_MIXER_CHAN_VOICE, nw_get_more, start, size);
     nw_active = true;
-    sl_log("noisewall: started at %lu Hz (W=%u P=%u B=%u R=%u tone=%u master=%u timer=%dm)",
-           (unsigned long)fs, (unsigned)nw_cfg.ch[0], (unsigned)nw_cfg.ch[1],
-           (unsigned)nw_cfg.ch[2], (unsigned)nw_cfg.ch[3],
+    sl_log("noisewall: started at %lu Hz (W=%u Gy=%u P=%u Gr=%u B=%u R=%u Bk=%u tone=%u master=%u timer=%dm)",
+           (unsigned long)fs,
+           (unsigned)nw_cfg.ch[NW_CH_WHITE], (unsigned)nw_cfg.ch[NW_CH_GREY],
+           (unsigned)nw_cfg.ch[NW_CH_PINK],  (unsigned)nw_cfg.ch[NW_CH_GREEN],
+           (unsigned)nw_cfg.ch[NW_CH_BROWN], (unsigned)nw_cfg.ch[NW_CH_RED],
+           (unsigned)nw_cfg.ch[NW_CH_BLACK],
            (unsigned)nw_cfg.tone, (unsigned)nw_cfg.master, nw_timer_mins[nw_cfg.timer]);
     nw_flush();
     mini_update();

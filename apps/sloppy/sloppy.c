@@ -8248,7 +8248,7 @@ static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha
     { "Audiobooks", "Pick up where you left off", ACT_BOOKS, IC_LIBRARY, 0x5b7fa6 },
     { "Podcasts", "Your shows and their new episodes", ACT_PODCASTS, IC_PODCAST, 0x8a5fb0 },
     { "Themes", "How everything looks, in one tap", ACT_THEMES, IC_THEMES, 0x9b5de5 },
-    { "Noise Wall", "White, pink, brown and red noise", ACT_NOISE, IC_NOISE, 0x5c7fa8 },
+    { "Noise Wall", "7 colored noise channels, live", ACT_NOISE, IC_NOISE, 0x5c7fa8 },
 };
 /* Music's own places, there to be put on the home too (Audiobooks
  * one tap away): off it until shown in Arrange apps and games */

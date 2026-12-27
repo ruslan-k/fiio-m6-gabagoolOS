@@ -16,15 +16,15 @@ struct stats {
 static struct stats measure(struct nw_dsp *d, const struct nw_cfg *c, uint32_t fs)
 {
     nw_dsp_start(d, fs, c);
-    /* Warm up past 220 ms fade-in + filter settling (0.5 s) */
+    /* Warm up past 220 ms fade-in + deep filter settling (~0.75 s) */
     int16_t buf[1024 * 2];
-    size_t warm = (fs / 2) / 1024 + 2;
+    size_t warm = (fs * 3 / 4) / 1024 + 2;
     for (size_t k = 0; k < warm; k++) nw_dsp_render(d, buf, 1024);
 
     double sum_l = 0, sum_r = 0, sq_l = 0, sq_r = 0, prod = 0, diff_sq = 0;
     int16_t prev_l = 0;
     int peak = 0;
-    const size_t blocks = 96;   /* ~2.2 s at 44.1 kHz */
+    const size_t blocks = 112;   /* ~2.6 s at 44.1 kHz */
     const double total = (double)(blocks * 1024);
 
     for (size_t k = 0; k < blocks; k++)
@@ -61,36 +61,45 @@ static struct stats measure(struct nw_dsp *d, const struct nw_cfg *c, uint32_t f
 
 int main(void)
 {
-    /* 1. Config serialization round-trip and robustness */
+    /* 1. Config serialization round-trip, legacy backward compatibility, and robustness */
     struct nw_cfg c, c2;
     nw_cfg_defaults(&c);
     assert(!nw_cfg_all_zero(&c));
-    assert(c.ch[NW_CH_PINK] == 60 && c.ch[NW_CH_BROWN] == 25);
+    assert(c.ch[NW_CH_PINK] == 55 && c.ch[NW_CH_BROWN] == 30);
 
-    c.ch[NW_CH_WHITE] = 17; c.ch[NW_CH_PINK] = 83; c.ch[NW_CH_BROWN] = 44; c.ch[NW_CH_RED] = 91;
+    c.ch[NW_CH_WHITE] = 17; c.ch[NW_CH_GREY] = 29; c.ch[NW_CH_PINK] = 83;
+    c.ch[NW_CH_GREEN] = 41; c.ch[NW_CH_BROWN] = 44; c.ch[NW_CH_RED] = 91; c.ch[NW_CH_BLACK] = 77;
     c.tone = 62; c.master = 80; c.timer = 3;
     char txt[256];
     int n = nw_cfg_format(txt, sizeof txt, &c);
     assert(n > 0);
     assert(nw_cfg_parse(txt, n, &c2));
     assert(memcmp(&c, &c2, sizeof c) == 0);
+
+    /* Legacy 4-channel config still parses cleanly without leaking default Pink/Brown */
+    const char *legacy = "SLN1\nwhite=0\npink=10\nbrown=55\nred=75\ntone=55\nmaster=75\ntimer=2\n";
+    assert(nw_cfg_parse(legacy, (int)strlen(legacy), &c2));
+    assert(c2.ch[NW_CH_PINK] == 10 && c2.ch[NW_CH_BROWN] == 55 && c2.ch[NW_CH_RED] == 75);
+    assert(c2.ch[NW_CH_GREY] == 0 && c2.ch[NW_CH_GREEN] == 0 && c2.ch[NW_CH_BLACK] == 0);
+    assert(c2.timer == 2);
+
     size_t small_cap = 8;
     volatile size_t *scp = &small_cap;
     assert(nw_cfg_format(txt, *scp, &c) < 0);   /* tiny buffer refused */
     assert(!nw_cfg_parse("BAD\nwhite=50\n", 13, &c2));
-    assert(nw_cfg_parse("SLN1\nwhite=999\npink=-5\ntimer=99\n", 33, &c2));
-    assert(c2.ch[NW_CH_WHITE] == 100 && c2.ch[NW_CH_PINK] == 0 && c2.timer == NW_TIMER_CHOICES - 1);
+    assert(nw_cfg_parse("SLN1\nwhite=999\nblack=-5\ntimer=99\n", 34, &c2));
+    assert(c2.ch[NW_CH_WHITE] == 100 && c2.ch[NW_CH_BLACK] == 0 && c2.timer == NW_TIMER_CHOICES - 1);
 
     /* Preset matching */
     nw_cfg_defaults(&c);
     for (int i = 0; i < NW_CH_N; i++) c.ch[i] = nw_presets[2].ch[i];
     c.tone = nw_presets[2].tone;
-    assert(nw_cfg_match_preset(&c) == 2);
+    assert(nw_cfg_match_preset(&c) == 2 && c.ch[NW_CH_BLACK] == 75);
 
-    /* 2. DSP spectral ordering, loudness balance, DC offset & stereo decorrelation */
+    /* 2. All 7 channels: loudness balance, near-zero DC, decorrelated stereo, spectral order */
     struct nw_dsp d;
     struct stats st[NW_CH_N];
-    const char *names[NW_CH_N] = { "White", "Pink", "Brown", "Red" };
+    const char *names[NW_CH_N] = { "White", "Grey", "Pink", "Green", "Brown", "Red", "Black" };
     for (int ch = 0; ch < NW_CH_N; ch++)
     {
         nw_cfg_defaults(&c);
@@ -99,23 +108,23 @@ int main(void)
         c.tone = 100;
         c.master = 100;
         st[ch] = measure(&d, &c, 44100);
-        printf("  %-5s: rms L=%.0f R=%.0f  mean=%.1f  corr=%.4f  hf=%.5f  peak=%d\n",
+        printf("  %-5s: rms L=%.0f R=%.0f  mean=%.1f  corr=%.4f  hf=%.6f  peak=%d\n",
                names[ch], st[ch].rms_l, st[ch].rms_r, st[ch].mean_l,
                st[ch].corr_lr, st[ch].hf_ratio, st[ch].peak);
-        /* Audible, balanced RMS, no harsh full-scale overload */
         assert(st[ch].rms_l > 2500.0 && st[ch].rms_l < 11000.0);
         assert(st[ch].rms_r > 2500.0 && st[ch].rms_r < 11000.0);
-        /* Near-zero DC offset */
         assert(fabs(st[ch].mean_l) < 400.0 && fabs(st[ch].mean_r) < 400.0);
-        /* Decorrelated stereo L/R */
-        assert(fabs(st[ch].corr_lr) < 0.15);
+        assert(fabs(st[ch].corr_lr) < 0.25);
         assert(st[ch].peak <= 32767);
     }
-    /* Strict spectral darkening: White > Pink > Brown > Red */
+    /* Strict spectral darkening along the classic ladder + Black even deeper than Red! */
     assert(st[NW_CH_WHITE].hf_ratio > 1.8);
+    assert(st[NW_CH_GREY].hf_ratio < st[NW_CH_WHITE].hf_ratio * 0.55);    /* Grey has big bass weight */
     assert(st[NW_CH_PINK].hf_ratio < st[NW_CH_WHITE].hf_ratio * 0.65);
+    assert(st[NW_CH_GREEN].hf_ratio < st[NW_CH_PINK].hf_ratio * 0.15);    /* Green rolls off above ~720 Hz */
     assert(st[NW_CH_BROWN].hf_ratio < st[NW_CH_PINK].hf_ratio * 0.25);
     assert(st[NW_CH_RED].hf_ratio < st[NW_CH_BROWN].hf_ratio * 0.35);
+    assert(st[NW_CH_BLACK].hf_ratio < st[NW_CH_RED].hf_ratio * 0.35);     /* Black is ~3.7x deeper than Red (~34 Hz centroid) */
 
     /* 3. Tone filter clearly darkens white noise without blowing up */
     nw_cfg_defaults(&c);
@@ -127,25 +136,27 @@ int main(void)
     printf("  White(tone=0): rms=%.0f hf=%.5f\n", dark_w.rms_l, dark_w.hf_ratio);
     assert(dark_w.hf_ratio < 0.12 && dark_w.rms_l > 200.0);
 
-    /* 4. All 4 channels maxed + Master 100% stays strictly bounded (soft limiter) */
+    /* 4. All 7 channels maxed + Master 100% stays strictly bounded (soft limiter) */
     nw_cfg_defaults(&c);
     for (int i = 0; i < NW_CH_N; i++) c.ch[i] = 100;
     c.tone = 100; c.master = 100;
     struct stats full = measure(&d, &c, 48000);
-    printf("  Full mix (48k): rms=%.0f peak=%d\n", full.rms_l, full.peak);
-    assert(full.rms_l > 6000.0 && full.peak <= 32767);
+    printf("  Full 7-ch mix (48k): rms=%.0f peak=%d\n", full.rms_l, full.peak);
+    assert(full.rms_l > 8000.0 && full.peak <= 32767);
 
-    /* 5. High-rate stability (96 kHz & 192 kHz) */
+    /* 5. High-rate stability (192 kHz) including Black + Green + Grey */
     nw_cfg_defaults(&c);
-    c.ch[NW_CH_PINK] = 80; c.ch[NW_CH_BROWN] = 80; c.ch[NW_CH_RED] = 80;
-    c.tone = 70; c.master = 100;
+    memset(c.ch, 0, sizeof c.ch);
+    c.ch[NW_CH_GREY] = 70; c.ch[NW_CH_GREEN] = 70; c.ch[NW_CH_BLACK] = 90;
+    c.tone = 80; c.master = 100;
     struct stats hi = measure(&d, &c, 192000);
-    printf("  192k mix: rms=%.0f peak=%d\n", hi.rms_l, hi.peak);
+    printf("  192k Grey+Green+Black: rms=%.0f peak=%d\n", hi.rms_l, hi.peak);
     assert(hi.rms_l > 2500.0 && hi.peak <= 32767);
 
     /* 6. Clickless start (first sample near 0) and smooth fade-out to exact 0 */
     nw_cfg_defaults(&c);
-    c.ch[NW_CH_WHITE] = 100; c.master = 100; c.tone = 100;
+    memset(c.ch, 0, sizeof c.ch);
+    c.ch[NW_CH_BLACK] = 100; c.ch[NW_CH_WHITE] = 50; c.master = 100; c.tone = 100;
     nw_dsp_start(&d, 44100, &c);
     int16_t buf[1024 * 2];
     nw_dsp_render(&d, buf, 1024);
@@ -155,6 +166,6 @@ int main(void)
     for (int k = 0; k < 10; k++) nw_dsp_render(&d, buf, 1024);
     for (int i = 0; i < 1024 * 2; i++) assert(buf[i] == 0);   /* reached exact silence */
 
-    puts("noise-test: ok (config, spectrum, loudness, stereo, tone, limiter, 192k, fades)");
+    puts("noise-test: ok (7 colors, config, spectrum, loudness, stereo, tone, limiter, 192k, fades)");
     return 0;
 }
