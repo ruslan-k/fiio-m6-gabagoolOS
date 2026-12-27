@@ -11965,6 +11965,8 @@ static void m6_charge_apply(bool force)
     int lim = global_settings.sloppy_charge_limit;
     int gentle = global_settings.sloppy_gentle_charge;
     bool flipped = m6_power_charge_tick(lim, gentle, soc, cable, force);
+    if (cable)
+        reset_poweroff_timer();   /* keep HAVE_POWEROFF_WHILE_CHARGING from powering off on USB when chg_on=0 or Full */
     if (flipped)
         sl_log("power: charge limit %d%% at %d%% (cable %d) -> charging %s",
                lim, soc, (int)cable, m6_power_charge_enabled() ? "enabled" : "paused");
