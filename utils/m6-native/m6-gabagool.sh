@@ -47,6 +47,7 @@ m6_stop_player() {
 }
 m6_restore_hw_power() {
     [ -w /sys/power/cpufreq_max_limit ] && echo -1 > /sys/power/cpufreq_max_limit 2>/dev/null || :
+    [ -w /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq ] && echo 137000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null || :
     [ -w /sys/power/cpuhotplug/max_online_cpu ] && echo 2 > /sys/power/cpuhotplug/max_online_cpu 2>/dev/null || :
     [ -w /sys/class/power_supply/battery/siop_level ] && echo 100 > /sys/class/power_supply/battery/siop_level 2>/dev/null || :
     [ -w /sys/class/power_supply/battery/chg_on ] && echo 1 > /sys/class/power_supply/battery/chg_on 2>/dev/null || :
@@ -116,13 +117,14 @@ rm -f "$READY" /run/m6-boot-accepted /etc/m6-boot-accepted
 echo "GABA_NATIVE_BEGIN boot=$BOOT"
 
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 600 ]; do
     if [ -r /sys/class/block/mmcblk1/device/type ] &&
        [ "$(cat /sys/class/block/mmcblk1/device/type)" = SD ] &&
        [ "$(cat /sys/class/block/mmcblk1p1/dev 2>/dev/null)" = 179:33 ]; then break; fi
-    sleep 1; i=$((i + 1))
+    if command -v usleep >/dev/null 2>&1; then usleep 50000; i=$((i + 1))
+    else sleep 1; i=$((i + 20)); fi
 done
-[ "$i" -lt 30 ] || { echo GABA_NATIVE_NO_SD; exit 1; }
+[ "$i" -lt 600 ] || { echo GABA_NATIVE_NO_SD; exit 1; }
 [ -b /dev/m6-sd-partition ] || mknod -m 600 /dev/m6-sd-partition b 179 33
 mkdir -p /run/m6-sd
 if ! grep -qE ' /run/m6-sd (vfat|exfat|ext4) ' /proc/mounts; then
@@ -166,6 +168,19 @@ if [ -d "$GOV" ]; then
     echo 30000 > "$GOV/min_sample_time" 2>/dev/null || :
     echo 120000 > "$GOV/boostpulse_duration" 2>/dev/null || :
 fi
+# Ensure ALSA card0 (ES9018 codec) finished probing before the player runs
+# audiohw_postinit(); 0 ms when already probed.
+if [ -d /sys/class/sound ]; then
+    k=0
+    while [ ! -e /sys/class/sound/controlC0 ] && [ "$k" -lt 80 ]; do
+        if command -v usleep >/dev/null 2>&1; then usleep 50000; k=$((k + 1))
+        else sleep 1; k=$((k + 20)); fi
+    done
+fi
+# Hold full 1014 MHz through player cold start and drop back to 137 MHz as soon
+# as frame 1 hits the LCD.
+[ -w /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq ] && echo 1014000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null || :
+[ -w "$GOV/boostpulse" ] && echo 1 > "$GOV/boostpulse" 2>/dev/null || :
 /usr/sbin/m6-gaba-launch --keep-card &
 pid=$!
 i=0
@@ -184,6 +199,7 @@ while [ "$i" -le 60 ]; do
         mv -f "$READY.new" "$READY"
         sync
         echo "GABA_NATIVE_FIRST_FRAME launcher=$pid"
+        [ -w /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq ] && echo 137000 > /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 2>/dev/null || :
         if m6_wait_player "$pid"; then rc=0; else rc=$?; fi
         if [ -e "$DEPLOY_STOP" ]; then
             rm -f /run/m6-boot-accepted /etc/m6-boot-accepted "$READY"

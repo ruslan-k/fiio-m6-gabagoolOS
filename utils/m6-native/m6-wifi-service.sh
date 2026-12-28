@@ -19,7 +19,13 @@ if [ "${1:-}" = --check-only ]; then
     exit 0
 fi
 [ "$#" -eq 0 ] || exit 2
-sleep 2                         # Bound init respawns on immediate failures.
+# Skip the 2 s respawn throttle on cold boot so Wi-Fi connects in parallel with
+# the player immediately; still rate-limit respawns if the supplicant crashes.
+if [ -e /run/m6-wifi-svc.seen ]; then
+    sleep 2
+else
+    : > /run/m6-wifi-svc.seen 2>/dev/null || :
+fi
 while :; do
     if existing_supplicant >/dev/null || [ ! -d /sys/class/net/wlan0 ]; then
         sleep 10; continue

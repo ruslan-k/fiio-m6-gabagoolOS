@@ -1,5 +1,10 @@
 #!/bin/sh
 # Root-side DHCP for the player's Wi-Fi: it cannot spawn udhcpc inside its sandbox.
+# Prefer the event-driven native C netlink daemon (0 forks, 0% idle CPU, instant
+# DHCP on carrier-up) and keep the shell loop below only as a fallback.
+if [ -z "${M6_DHCP_FORCE_SH:-}" ] && [ -x /usr/sbin/m6-dhcp-service ]; then
+    exec /usr/sbin/m6-dhcp-service "$@"
+fi
 # The supplicant lives in this namespace, so the lease is asked for here, only while
 # wlan0 has carrier and no address. Log: /run/m6-dhcp.log
 #
