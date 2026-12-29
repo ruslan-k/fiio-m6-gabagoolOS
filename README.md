@@ -1,6 +1,6 @@
 # GabagoolOS for FiiO M6
 
-**GabagoolOS 1.6.5 ("Woke up this morning")** ported to the **FiiO M6** portable audio player (Exynos 7270, 480×800 DSI display, ESS ES9018Q2C DAC, SCSC Wi-Fi/Bluetooth).
+**GabagoolOS 1.6.6 ("Woke up this morning")** ported to the **FiiO M6** portable audio player (Exynos 7270, 480×800 DSI display, ESS ES9018Q2C DAC, SCSC Wi-Fi/Bluetooth).
 
 > **Target device notice:** This repository (`ruslan-k/fiio-m6-gabagoolOS`, branch `main`) is the **FiiO M6 port** of GabagoolOS. **Do not download or flash HiBy R1 `.upt` firmware images on a FiiO M6.** M6 builds and releases live exclusively at [ruslan-k/fiio-m6-gabagoolOS/releases](https://github.com/ruslan-k/fiio-m6-gabagoolOS/releases).
 
@@ -8,7 +8,7 @@
 
 | Area | Status | Notes |
 |---|---|---|
-| Core UI & Upstream 1.6.5 | Verified on hardware | 480×800 LVGL UI (`FiiO M6 · Woke up this morning`, v1.6.5), Cassette Tape deck, Lake visualizer, Themes & Comic themes, Low Battery Mode, **Noise Wall** real-time procedural stereo noise generator (7 colored channels, presets, Reset, scrollable 1–12 h countdown timer, background/dark playback), **Offline Radio** & **Online Radio** main Music tiles with theme-matched vector icons (`Playlists` & `Loved` in lower menu), Spin-the-Globe Internet Radio, on-demand `.slf` font packs, automatic `.gabagoolos-m6/sloppy` → `gabagool` migration, full-layer composited screenshots, touchscreen + physical buttons |
+| Core UI & Upstream 1.6.6 | Verified on hardware | 480×800 LVGL UI (`FiiO M6 · Woke up this morning`, v1.6.6), smoother scrolling, redesigned Settings/Customization/Control Center (album cover, left/right Now Playing swipes, sheet power menu), **Add-ons** (`.gbaddon` packs & store with Ed25519 signature check via system OpenSSL), **`Gabagool Pictures`** & animated GIF start/turn-off screens, stream-while-downloading (Subsonic/Jellyfin/Emby/DLNA), **Bring back lost plays** (`recall_page`), Cassette Tape deck, Lake visualizer, Themes & Comic themes, Low Battery Mode, **Noise Wall** real-time procedural stereo noise generator (7 colored channels, presets, Reset, scrollable 1–12 h countdown timer, background/dark playback), **Offline Radio** & **Online Radio** main Music tiles with theme-matched vector icons (`Playlists` & `Loved` in lower menu), Spin-the-Globe Internet Radio, on-demand `.slf` font packs, automatic `.gabagoolos-m6/sloppy` → `gabagool` migration, full-layer composited screenshots, touchscreen + physical buttons |
 | Performance & Power | Optimized & verified on hardware | 60 Hz DSI vsync (`12.8 ms` mean active frame across 96-gesture 25-screen sweep, `0` wake stalls), async DECON `FBIOBLANK` panel worker (`784–1,322 ms` wake freeze → `0 ms`), async `m6pcm` ES9018Q2C DAC open/prepare (`~240 ms` UI-sound open stall → `0 ms`), live NEON two-page transitions (`310 → 55.6 ms` worst back transition, `26.3 ms` warm), `120 ms` touch/key `cpufreq` `boostpulse`, O(1) `Offline Radio` hash-table catalog + virtualized lists (`457 → 95 ms` cold / `29 ms` warm), **Battery Care** (`Charge to: Full / 90% / 85% / 80%` with 5% hysteresis via `chg_on` keeping `usb/online=1` and preventing USB idle auto-poweroff while paused + `Gentle charging` `250 mA` via `siop_level=50`), **Suspend-to-RAM** (`Sleep when the screen is off` via `s2mp-rtc` `wakealarm` + `/sys/power/state` `mem`), **dark-screen `CPU1` hotplug offline** (`max_online_cpu=1`), `600 mV` dark CPU/MIF floor + `10 Hz` dark tick + BT A2DP DAC shutdown + USB poweroff fix, **full `SCSC mx140` Wi-Fi radio power-down** (`wlan0 down`, `0.00/s` IRQs after 60 s dark on battery), native C netlink `m6-dhcp-service` daemon & cold-boot speedup, and silenced `123 ms` Linux 3.18 `ttySAC2` UART `exception-trace` stalls |
 | Analog Audio (3.5 mm) | Verified on hardware | MP3 (44.1/48 kHz), FLAC, M4A/ALAC, Ogg Vorbis; hardware transport buttons, ES9018 idle shutdown (`pcm=closed`) & instant resume, paced ALSA ring fill, 0 PCM underruns |
 | Bluetooth Audio (A2DP) | Verified on hardware | `m6_bt` supervisor, zero-wakeup OFF state, live `/dev/scsc_h4_0` scan & teardown (0 orphans/zombies), PCM tap gated on active Bluetooth. An experimental clean-room GPLv2+ Bluetooth Classic A2DP Source stack (`utils/m6-bt`) lives in the source tree pending live headphone validation; release bundles still exclude `m6-bt-a2dp` |
@@ -73,7 +73,7 @@ sha256sum -c SHA256SUMS
      sh utils/m6-hosted/m6-hosted-install.sh \
          --serial <adb-serial> \
          --mode update --with-ssh \
-         --bundle /path/to/v1.6.5-m6-hosted.tar.gz [--apply]
+         --bundle /path/to/v1.6.6-m6-hosted.tar.gz [--apply]
      ```
    - Single player binary swap via `m6-update.sh` (dry-run by default; validates model/board/SHA-256/battery/space, backs up target, atomically replaces and verifies read-back SHA-1; does **not** run a candidate soak or `M6_PRESENT` check):
      ```sh
@@ -90,11 +90,11 @@ sha256sum -c SHA256SUMS
      sh utils/m6-hosted/m6-hosted-install.sh \
          --serial <adb-serial> \
          --mode install --with-ssh \
-         --bundle /path/to/v1.6.5-m6-hosted.tar.gz [--apply]
+         --bundle /path/to/v1.6.6-m6-hosted.tar.gz [--apply]
      ```
    - Extract SD card runtime assets (`certs/`, `globe/`, `wallpapers/`, `gabagool/{tape,fonts,licences}`) to the microSD root:
      ```sh
-     tar -xzf v1.6.5-m6-sd-assets.tar.gz -C /path/to/sdcard/root
+     tar -xzf v1.6.6-m6-sd-assets.tar.gz -C /path/to/sdcard/root
      ```
 3. **Scenario C — Unrooted stock FiiO M6 onboarding**
    - Not currently automated (`M6-I1`, `BLOCKED_EXTERNAL`): requires user-applied Magisk root on FiiO M6 firmware `1.0.4`. Legacy native `/cache/compasos/root` preflight (`utils/m6-native/m6-install-preflight.sh --device <adb-serial>`) applies only to the legacy `/cache` native layout and fails closed on stock `/cache` (~29 MiB free).

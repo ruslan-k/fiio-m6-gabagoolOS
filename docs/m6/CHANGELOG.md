@@ -4,6 +4,64 @@ M6 versions use a stable `v<upstream>-m6` name; only a fully verified build is
 published. The alpha sections below are historical evidence of withdrawn
 pre-releases, not download links.
 
+## v1.6.6-m6 (2026-12-29 — upstream 1.6.6 sync & M6 integration)
+
+Merged upstream **GabagoolOS 1.6.6** (`SmallGaps/gabagoolOS`,
+`GabagoolOS-1.6.6-source.tar.gz`) into the FiiO M6 port while preserving all
+M6-specific features, power optimizations, and hardware verification on real
+FiiO M6 hardware (`ext4` microSD, ~19,000 tracks / ~2,740 albums).
+
+Added / Changed:
+- **Upstream `v1.6.6` features integrated:**
+  - **Add-ons (`.gbaddon`) & store (`sloppy_addon.h/.c`, `sloppy_script.c`):**
+    Safe pack installation/removal for themes, wallpapers, and start pictures.
+  - **Stream-while-downloading (`sloppy_stream.c`):** Songs from Subsonic,
+    Jellyfin, Emby, and DLNA start playing while downloading.
+  - **`Gabagool Pictures` & animated GIF start/turn-off screens**
+    (`start-picture.h/.c`, `sloppy_gif.h`, `sloppy_startgifs.inc`).
+  - **Bring back lost plays (`recall_page`, `0x20030`):** Counts and imports
+    missing plays from `.scrobbler.log` or ListenBrainz with undo support.
+  - **Refreshed UI & settings:** Smoother home/list scrolling, Control Center
+    album cover & swipe-to-Now-Playing gestures, sheet power menu
+    (`sloppy_poweroff.inc`), square/soft/round corners, redesigned Settings and
+    Customization, audiobook chapters, embedded lyrics (M4A/Ogg/Opus/APE),
+    AirPlay metadata/cover, QR-gated transfer page, and metadata parser bounds
+    hardening (`flac.c`, `tta.c`).
+- **FiiO M6 merge adaptations & preserved features:**
+  - Moved **Tailscale** settings action from `0x20030` to `0x20060` to avoid
+    conflicting with upstream `recall_page()`.
+  - Raised `HA_N` from `24` to `25` in `apps/sloppy/sloppy.c` so **Noise Wall**
+    stays listed alongside **Add-ons**.
+  - Updated new `1.6.6` modules (`sloppy_addon.h/.c`, `sloppy_podjob.inc`,
+    `sloppy_share.c`, `sloppy_net.c`) to use `SL_RB_DIR` (`/.gabagoolos-m6` on
+    M6) and implemented Ed25519 `sl_ota_signed()` via `dlopen` of system OpenSSL
+    in `sloppy_ota_m6.c`.
+  - Wired `target/hosted/hiby/start-picture.c` for `FIIO_M6_LINUX` in
+    `firmware/SOURCES`, added `usblogo.176x48x16.bmp` + `usbclassic.176x48x16.bmp`
+    in `apps/bitmaps/native/SOURCES`, removed duplicate `sl_lowbat()` in
+    `sloppy_power.inc`, exposed `out_dsd_gain()` on M6 in
+    `sloppy_settings.inc`, added `_GNU_SOURCE` in `sloppy_art.c`, and combined
+    bounds checks in `lib/rbcodec/metadata/{flac,tta}.c`.
+  - Restored root GPLv2 `LICENSE` (omitted from the upstream `1.6.6` source
+    tarball).
+  - Preserved all M6 features: Tailscale client & `.local → *.ts.net` proxy,
+    Battery Care (`Charge to` / `Gentle charging`), Suspend-to-RAM, `CPU1` dark
+    hotplug offline, `wlan0` power-down auto-rest, Noise Wall, Offline/Online
+    Radio, full-library Audiobookshelf & Subsonic background sync, and native C
+    Wi-Fi broker & DHCP daemon.
+- **Verification:**
+  - ARM32 musl `rockbox.m6` and Ubuntu 22.04 Simulator `rockboxui` built
+    cleanly as `GabagoolOS/1.6.6` (zero `excess elements` warnings).
+  - Host, metadata/art (`run-art-suites.sh` incl. `run-flac-meta-test.sh`),
+    add-on (`APPS=0` and `APPS=1`), GIF, chapters, histrecover, keyfiles,
+    stream-start, script, M6 native/hosted unit suites, and simulator
+    (`run-saved-volume-test.sh`, `run-sim-transport-test.sh`) tests passed
+    (fixed `sl_meta_filesize` in `flac_meta_test.c`, argument evaluation order
+    in `addon_test.c`, and `-Werror=sign-compare` in `gif_test.c`).
+  - Live FiiO M6 boot verified (`M6_GABAGOOL_READY_V1` in 4 s, home screen in
+    894 ms, 18,999 tracks loaded in 646 ms, Wi-Fi, OpenSSL HTTPS, mDNS,
+    `subsync`, `abssync`, Tailscale, and Battery Care active).
+
 ## v1.6.5-m6 (2026-12-25 — upstream 1.6.5 sync & full-UI 60 Hz responsiveness overhaul)
 
 Synced upstream **GabagoolOS 1.6.4 – 1.6.5** into the FiiO M6 port while
