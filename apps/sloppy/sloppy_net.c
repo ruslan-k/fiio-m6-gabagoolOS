@@ -3284,7 +3284,9 @@ static bool tls_load_locked(void)
     tls.checks = tls.ok && tls.set1_host && tls.verify_result && tls.peer_cert && tls.i2d && tls.x509_free && tls.sha256;
     if (tls.checks && load_ca)
     {
-        /* Prefer the immutable internal rootfs CA bundle over the removable SD card. */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR) && !defined(SLOPPY_NET_TEST)
+        /* On FiiO M6 hardware, prefer the immutable internal rootfs CA bundle
+         * over the removable SD card so a tampered card cannot inject a rogue CA. */
         if (access("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0 &&
             load_ca(tls.ctx, "/etc/ssl/certs/ca-certificates.crt", NULL) == 1)
         {
@@ -3297,8 +3299,19 @@ static bool tls_load_locked(void)
             snprintf(ca, sizeof ca, "%s" SL_RB_DIR "/certs/ca.pem", net_root());
             tls.ca = load_ca(tls.ctx, ca, NULL) == 1;
         }
+#else
+        char ca[256];
+        snprintf(ca, sizeof ca, "%s" SL_RB_DIR "/certs/ca.pem", net_root());
+        tls.ca = load_ca(tls.ctx, ca, NULL) == 1;
+        if (!tls.ca && access("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0 &&
+            load_ca(tls.ctx, "/etc/ssl/certs/ca-certificates.crt", NULL) == 1)
+        {
+            tls.ca = true;
+            tls.ca_rootfs = true;
+        }
+#endif
         /* Tolerate unset clocks at early boot; per-connection SSL clears
-         * X509_V_FLAG_NO_CHECK_TIME (0x200000) once the clock is valid (>= 2025). */
+         * X509_V_FLAG_NO_CHECK_TIME (0x200000) once the clock is valid. */
         if (tls.ca && get0_param && set_flags) set_flags(get0_param(tls.ctx), 0x200000);
     }
     sl_log("tls: %s; servers %s", tls.ok ? "HTTPS through the system's OpenSSL" : "OpenSSL incomplete: HTTPS disabled",
@@ -3327,10 +3340,14 @@ static bool tls_home(const char *host)
     return !strchr(host, '.');           /* a bare name: the router's own naming */
 }
 /* True when the system clock is trustworthy for X.509 validity checks
- * (either set by NTP or RTC is past 2025-01-01 UTC). */
+ * (set by NTP, or on FiiO M6 hardware whose RTC is past 2025-01-01 UTC). */
 static bool tls_clock_sane(void)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR) && !defined(SLOPPY_NET_TEST)
     return net_clock_heard || (long long)time(NULL) >= 1735689600LL;
+#else
+    return net_clock_heard;
+#endif
 }
 /* Enable full-chain notBefore/notAfter validation on ssl whenever clock is sane. */
 static void tls_apply_time_check(void *ssl)

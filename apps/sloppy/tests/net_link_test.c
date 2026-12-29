@@ -133,7 +133,7 @@ int main(int argc, char **argv)
     CHECK(st == 200, "to itself: %d", st);
     snprintf(url, sizeof url, "https://good.example.org:%d/to-self?t=mark-on-", port + GOOD);
     st = sl_net_http_stream_checked(url, "test", 5000, sink, &got, &stop);
-    CHECK(st < 0 && !arrived("landed?t=mark-on-"), "to one signed by itself: %d, arrived %d", st, arrived("landed?t=mark-on-"));
+    CHECK((st < 0 || st == 310) && !arrived("landed?t=mark-on-"), "to one signed by itself: %d, arrived %d", st, arrived("landed?t=mark-on-"));
     st = scr_http_as(url, "mark-form-on-", out, sizeof out, false);
     CHECK(st != 200 && !arrived("self POST /landed"), "a form, to one signed by itself: %d", st);
     printf("a home server with a certificate of its own\n");

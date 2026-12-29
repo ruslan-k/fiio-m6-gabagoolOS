@@ -163,7 +163,7 @@ static void wipe_file_fd(int fd)
             rem -= w;
         }
     }
-    (void)ftruncate(fd, 0);
+    if (ftruncate(fd, 0) < 0) { /* best-effort wipe */ }
 }
 
 static void wipe_file_at(int dirfd, const char *name)
@@ -191,8 +191,8 @@ static void write_reply(const char *base, const char *id, const char *body)
     if (snprintf(dst, sizeof dst, "%s/res/reply", base) >= (int)sizeof dst) return;
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0640);
     if (fd < 0) return;
-    if (geteuid() == 0) (void)fchown(fd, 0, 1023);
-    (void)fchmod(fd, 0640);
+    if (geteuid() == 0 && fchown(fd, 0, 1023) < 0) { /* best-effort */ }
+    if (fchmod(fd, 0640) < 0) { /* best-effort */ }
     char hdr[64];
     int hn = snprintf(hdr, sizeof hdr, "id=%s\n", id);
     if (hn > 0) { ssize_t w = write(fd, hdr, (size_t)hn); (void)w; }
@@ -650,12 +650,12 @@ int main(void)
     mkdir(req_dir, 0770);
     mkdir(res_dir, 0750);
     if (geteuid() == 0) {
-        (void)chown(base, 0, 0);
-        (void)chmod(base, 0755);
-        (void)chown(req_dir, 0, 1023);
-        (void)chmod(req_dir, 0770);
-        (void)chown(res_dir, 0, 1023);
-        (void)chmod(res_dir, 0750);
+        if (chown(base, 0, 0) < 0) { /* best-effort */ }
+        if (chmod(base, 0755) < 0) { /* best-effort */ }
+        if (chown(req_dir, 0, 1023) < 0) { /* best-effort */ }
+        if (chmod(req_dir, 0770) < 0) { /* best-effort */ }
+        if (chown(res_dir, 0, 1023) < 0) { /* best-effort */ }
+        if (chmod(res_dir, 0750) < 0) { /* best-effort */ }
     }
 
     if (!take_lock(base)) {
