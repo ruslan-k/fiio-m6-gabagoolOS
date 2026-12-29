@@ -912,7 +912,11 @@ static bool sjf_sink(void *ctx, const char *data, size_t n)
 static void sj_jf_auth(char *out, size_t n, const struct sj_srv *s, bool key)
 {
     bool emby = s->pub.family == SL_SUB_EMBY;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    snprintf(out, n, "%s: %s Client=\"GabagoolOS\", Device=\"FiiO M6\", DeviceId=\"%s\", Version=\"" SJ_JF_VER "\"%s%s%s\r\n%s%s%s",
+#else
     snprintf(out, n, "%s: %s Client=\"GabagoolOS\", Device=\"HiBy R1\", DeviceId=\"%s\", Version=\"" SJ_JF_VER "\"%s%s%s\r\n%s%s%s",
+#endif
              emby ? "X-Emby-Authorization" : "Authorization", emby ? "Emby" : "MediaBrowser", s->dev,
              key && !emby ? ", Token=\"" : "", key && !emby ? s->secret : "", key && !emby ? "\"" : "",
              key && emby ? "X-Emby-Token: " : "", key && emby ? s->secret : "", key && emby ? "\r\n" : "");

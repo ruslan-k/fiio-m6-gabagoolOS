@@ -155,6 +155,10 @@ echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || :
 # ES9018 debug level 3 burn CPU/memory traffic on every radio/audio event).
 echo 0 > /sys/module/scsc_logring/parameters/enable 2>/dev/null || :
 echo 0 > /sys/module/snd_soc_es9018q2c_m6/parameters/debug 2>/dev/null || :
+# Cap VM dirty writeback (1 MiB background / 4 MiB max) so bulk Wi-Fi downloads
+# never stall SD card reads/logs behind 48+ MiB writeback bursts.
+[ -w /proc/sys/vm/dirty_background_bytes ] && echo 1048576 > /proc/sys/vm/dirty_background_bytes 2>/dev/null || :
+[ -w /proc/sys/vm/dirty_bytes ] && echo 4194304 > /proc/sys/vm/dirty_bytes 2>/dev/null || :
 m6_restore_hw_power
 # Tune Exynos 7270 interactive cpufreq governor: keep dark-screen audio decode
 # on 137-273 MHz instead of spiking to 1014 MHz on short bursts, while still

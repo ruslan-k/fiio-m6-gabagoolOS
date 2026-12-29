@@ -367,6 +367,21 @@ static char log_away[8192];
 static unsigned log_away_n;         /* bytes in it */
 static bool log_sync_thread;        /* the watchdog thread syncs the log, not the writer */
 static volatile bool log_unsynced;  /* lines written since its last sync */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+/* Queue log lines in RAM so the UI thread never blocks on ext4 inode_lock
+ * while m6_log_sync_worker runs fdatasync/fsync on sloppy.log. */
+static char m6_log_q[65536];
+static unsigned m6_log_qn;
+static void m6_log_flush_locked(void)
+{
+    if (log_fd >= 0 && m6_log_qn)
+    {
+        (void)write(log_fd, m6_log_q, m6_log_qn);
+        m6_log_qn = 0;
+        log_unsynced = true;
+    }
+}
+#endif
 /* sl_log's file, held lines and counts, one thread at a time: USB mode's hold must not land between
  * a worker's check of log_held and its open, nor a release between room taken and the copy. After
  * 200 ms without the lock (a writer stuck on the card) the line goes anyway: the watchdog's must. */
@@ -523,6 +538,17 @@ static void log_put(const char *b, int n)
      * stalls the UI, so at most every 2 s, except in the first two minutes (a forced reboot loses the
      * last steps). On the R1 the watchdog thread syncs (sl_log_sync): fsync took 250 ms a line at boot. */
     static uint32_t synced_at;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    if (log_sync_thread && (unsigned)n <= sizeof m6_log_q)
+    {
+        if (m6_log_qn + (unsigned)n > sizeof m6_log_q)
+            m6_log_flush_locked();
+        memcpy(m6_log_q + m6_log_qn, b, (size_t)n);
+        m6_log_qn += (unsigned)n;
+        log_unsynced = true;
+        return;
+    }
+#endif
     if (write(log_fd, b, n) == n)
     {
         if (log_sync_thread)
@@ -546,19 +572,36 @@ void sl_log(const char *fmt, ...)
     if (locked) pthread_mutex_unlock(&log_lock);
 }
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+void m6_async_cfg_flush(void);
+#endif
 static void sl_log_flush(void)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    m6_async_cfg_flush();
+    bool locked = log_lock_take();
+    m6_log_flush_locked();
     if (log_fd >= 0) fsync(log_fd);
+    if (locked) pthread_mutex_unlock(&log_lock);
+#else
+    if (log_fd >= 0) fsync(log_fd);
+#endif
 }
 
 /* USB mode unmounts the card, and an open file keeps it mounted (umount: EBUSY) with both sides then
  * writing the same exFAT. So the log closes for the handover, counts lines meanwhile, reopens appending. */
 static void sl_log_hold(bool on)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    if (on) m6_async_cfg_flush();
+#endif
     bool locked = log_lock_take();
     if (on)
     {
         log_held = true;                /* from here a line from any thread waits in log_away */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        m6_log_flush_locked();
+#endif
         if (log_fd >= 0) { fsync(log_fd); close(log_fd); log_fd = -1; }
     }
     else
@@ -15247,14 +15290,124 @@ static void sl_log_sync(uint32_t now)
     if (fd >= 0) syscall(SYS_fsync, fd);
     synced_at = now;
 }
+static pthread_mutex_t m6_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t m6_cfg_io_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { char buf[16384]; size_t len; bool pending; } m6_cfg_q[2];
+
+bool m6_async_cfg_enqueue(int slot, const char *data, size_t len)
+{
+    if (slot < 0 || slot > 1 || !data || !len || len > sizeof m6_cfg_q[0].buf)
+        return false;
+    if (log_held)
+        return false;
+    pthread_mutex_lock(&m6_cfg_lock);
+    if (log_held)
+    {
+        pthread_mutex_unlock(&m6_cfg_lock);
+        return false;
+    }
+    memcpy(m6_cfg_q[slot].buf, data, len);
+    m6_cfg_q[slot].len = len;
+    m6_cfg_q[slot].pending = true;
+    pthread_mutex_unlock(&m6_cfg_lock);
+    return true;
+}
+
+static void m6_async_cfg_write_slot(int slot, const char *data, size_t len)
+{
+    const char *root = sl_net_card_root();
+    const char *rel = slot == 0 ? CONFIGFILE : RESUMEFILE;
+    char target[MAX_PATH], tmp[MAX_PATH], lastgood[MAX_PATH];
+    if (!root || !len)
+        return;
+    if (snprintf(target, sizeof target, "%s%s", root, rel) >= (int)sizeof target)
+        return;
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", target) >= (int)sizeof tmp)
+        return;
+    if (slot == 0 && snprintf(lastgood, sizeof lastgood, "%s.lastgood", target) >= (int)sizeof lastgood)
+        return;
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0)
+        return;
+    size_t off = 0;
+    bool ok = true;
+    while (off < len)
+    {
+        ssize_t wr = (ssize_t)syscall(SYS_write, fd, data + off, len - off);
+        if (wr <= 0) { ok = false; break; }
+        off += (size_t)wr;
+    }
+    if (ok && syscall(SYS_fsync, fd) != 0)
+        ok = false;
+    if (syscall(SYS_close, fd) != 0)
+        ok = false;
+    if (!ok)
+    {
+        (void)syscall(SYS_unlinkat, AT_FDCWD, tmp, 0);
+        return;
+    }
+    if (slot == 0)
+    {
+        int efd = (int)syscall(SYS_openat, AT_FDCWD, target, O_RDONLY | O_CLOEXEC, 0);
+        if (efd >= 0)
+        {
+            (void)syscall(SYS_close, efd);
+            (void)syscall(SYS_unlinkat, AT_FDCWD, lastgood, 0);
+            (void)syscall(SYS_renameat, AT_FDCWD, target, AT_FDCWD, lastgood);
+        }
+    }
+    (void)syscall(SYS_unlinkat, AT_FDCWD, target, 0);
+    (void)syscall(SYS_renameat, AT_FDCWD, tmp, AT_FDCWD, target);
+}
+
+void m6_async_cfg_flush(void)
+{
+    static char out[16384];
+    pthread_mutex_lock(&m6_cfg_io_lock);
+    for (int slot = 0; slot < 2; slot++)
+    {
+        size_t len = 0;
+        pthread_mutex_lock(&m6_cfg_lock);
+        if (m6_cfg_q[slot].pending)
+        {
+            len = m6_cfg_q[slot].len;
+            memcpy(out, m6_cfg_q[slot].buf, len);
+            m6_cfg_q[slot].pending = false;
+        }
+        pthread_mutex_unlock(&m6_cfg_lock);
+        if (len > 0)
+            m6_async_cfg_write_slot(slot, out, len);
+    }
+    pthread_mutex_unlock(&m6_cfg_io_lock);
+}
+
 static void *m6_log_sync_worker(void *arg)
 {
+    /* static, never on the 64 KiB thread stack */
+    static char drain[65536];
     (void)arg;
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
     for (;;)
     {
         usleep(wallpaper_screen_dark ? 2000000 : 250000);
+        unsigned dn = 0;
+        int fd = -1;
+        if (log_lock_take())
+        {
+            if (!log_held && log_fd >= 0 && m6_log_qn)
+            {
+                dn = m6_log_qn;
+                memcpy(drain, m6_log_q, dn);
+                m6_log_qn = 0;
+                fd = log_fd;
+            }
+            pthread_mutex_unlock(&log_lock);
+        }
+        if (fd >= 0 && dn > 0)
+            (void)syscall(SYS_write, fd, drain, dn);
         sl_log_sync(sl_ms());
+        if (!log_held)
+            m6_async_cfg_flush();
         if (__atomic_exchange_n(&m6_saved_song_unsynced, 0, __ATOMIC_ACQ_REL))
         {
             const char *root = sl_net_card_root();
@@ -15266,6 +15419,20 @@ static void *m6_log_sync_worker(void *arg)
                 {
                     syscall(SYS_fsync, sfd);
                     syscall(SYS_close, sfd);
+                }
+            }
+        }
+        if (__atomic_exchange_n(&m6_pet_unsynced, 0, __ATOMIC_ACQ_REL))
+        {
+            const char *root = sl_net_card_root();
+            char real_pet[MAX_PATH];
+            if (root && snprintf(real_pet, sizeof real_pet, "%s%s", root, PET_FILE) < (int)sizeof real_pet)
+            {
+                int pfd = syscall(SYS_openat, AT_FDCWD, real_pet, O_RDONLY | O_CLOEXEC, 0);
+                if (pfd >= 0)
+                {
+                    syscall(SYS_fsync, pfd);
+                    syscall(SYS_close, pfd);
                 }
             }
         }
@@ -15668,7 +15835,7 @@ static void sloppy_run(void)
         db_quiet_hold(now);
         /* the artists and genres one by one, made while nothing moves so
          * Music and Artists open without making them first */
-        if (lib_state == SL_LIB_READY && g_state == G_IDLE && !anims_moving() && now - last_touch_ms > 1200
+        if (!wallpaper_screen_dark && lib_state == SL_LIB_READY && g_state == G_IDLE && !anims_moving() && now - last_touch_ms > 1200
             && !tg_current() && !sl_music_low())
         {
             SL_AT("artists and genres");
@@ -15676,7 +15843,7 @@ static void sloppy_run(void)
         }
         /* Covers are made while nothing moves: a second after a touch, or
          * in Cover Flow as soon as the row has come to rest */
-        if (lib_state == SL_LIB_READY && g_state == G_IDLE &&
+        if (!wallpaper_screen_dark && lib_state == SL_LIB_READY && g_state == G_IDLE &&
             !anims_moving() && (now - last_touch_ms > 1200 || cf_settled()) &&
             (!next_art_ms || (int32_t)(now - next_art_ms) >= 0))
         {
@@ -15693,7 +15860,10 @@ static void sloppy_run(void)
                 if (art_from) cfm_add(&cfm.art_step, (uint32_t)(sl_perf_now_us() - art_from));
                 uint32_t took = sl_ms() - now;
                 /* an album with the cover thread is collected as soon as it is made */
-                next_art_ms = sl_ms() + (sl_art_busy() ? 30 : playing && took > 150 ? took : 150);
+                if ((sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || sl_ota_busy()) && !sl_art_urgent())
+                    next_art_ms = sl_ms() + 1000;
+                else
+                    next_art_ms = sl_ms() + (sl_art_busy() ? 30 : playing && took > 150 ? took : 150);
             }
         }
         /* Wait in whole kernel ticks for the next LVGL timer or a key. While something moves, a timer due

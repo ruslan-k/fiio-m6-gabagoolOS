@@ -4371,7 +4371,8 @@ static void qp_tile_press(lv_event_t *e)
         case 3: global_settings.eq_enabled = !global_settings.eq_enabled; eq_apply_all(); break;
         case 4:
             sleep_tile_tap();                    /* hold it for the lengths */
-            break;
+            qp_refresh();
+            return;
         case 5: qp_close(); sl_power_lock("the control centre"); return;
         case 6:
             qp_settings_from_home();
@@ -4403,7 +4404,7 @@ static void qp_tile_press(lv_event_t *e)
             return;
         case 10: speed_next(); break;
         case 11: global_settings.sloppy_remote_keys = !global_settings.sloppy_remote_keys; break;
-        case 12: qp_wifi_toggle(); break;
+        case 12: qp_wifi_toggle(); return;
         case 13:                             /* its choices are on USB and car */
             qp_settings_from_home();
             usb_car_page();

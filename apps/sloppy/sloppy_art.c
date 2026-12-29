@@ -2451,6 +2451,11 @@ bool sl_art_busy(void)
     return aj.state != AJ_IDLE;
 }
 
+bool sl_art_urgent(void)
+{
+    return n_prefer > 0 || n_watches > 0 || sl_art_busy();
+}
+
 /* USB mode: the thread may be in the middle of a song, its file open,
  * which would keep the card mounted. One not begun is put back; one being
  * made is let finish (the UI sleeping gives it the time), 5 s at most. */

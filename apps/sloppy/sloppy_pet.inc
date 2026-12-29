@@ -148,6 +148,9 @@ static uint32_t pet_clock(void)
     return value > 0 ? (uint32_t)value : 0;
 }
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+static volatile int m6_pet_unsynced;
+#endif
 static bool pet_save(void)
 {
     mkdir(ROCKBOX_DIR "/gabagool");
@@ -155,11 +158,19 @@ static bool pet_save(void)
     int fd = open(PET_TEMP, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return false;
     bool okay = write(fd, &pet, sizeof pet) == sizeof pet;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    if (close(fd) < 0) okay = false;
+    if (!okay) { remove(PET_TEMP); return false; }
+    if (rename(PET_TEMP, PET_FILE) < 0) { remove(PET_TEMP); return false; }
+    __atomic_store_n(&m6_pet_unsynced, 1, __ATOMIC_RELEASE);
+    return true;
+#else
     if (okay) okay = fsync(fd) == 0;
     if (close(fd) < 0) okay = false;
     if (!okay) { remove(PET_TEMP); return false; }
     if (rename(PET_TEMP, PET_FILE) < 0) { remove(PET_TEMP); return false; }
     return true;
+#endif
 }
 
 static void pet_load(void)

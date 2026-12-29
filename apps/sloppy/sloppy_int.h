@@ -247,6 +247,7 @@ const char *sl_art_src(int album, int size);   /* "R:<path>" of a made thumbnail
 bool sl_art_load_square(int album, int size, uint16_t *dst); /* cached art for Now Playing */
 bool sl_art_step(void);      /* make one album's thumbnails; false when done */
 bool sl_art_busy(void);      /* an album is with the cover thread: collect it soon */
+bool sl_art_urgent(void);    /* covers are awaited on screen or already decoding */
 extern unsigned sl_art_made; /* counts thumbnails made, so caches can look again */
 bool sl_art_no_cover(int album); /* tried this boot: no decodable art */
 int sl_art_state(int album);     /* 1 has a cover, 0 has none, -1 not looked at yet */

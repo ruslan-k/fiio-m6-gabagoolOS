@@ -24,6 +24,10 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#endif
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -2395,7 +2399,11 @@ static size_t device_xml(char *o, size_t n)
         "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\" xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\">"
         "<specVersion><major>1</major><minor>0</minor></specVersion><device>"
         "<deviceType>" RENDERER "</deviceType><friendlyName>%s</friendlyName>"
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        "<manufacturer>GabagoolOS</manufacturer><modelName>FiiO M6</modelName><modelNumber>1</modelNumber>"
+#else
         "<manufacturer>GabagoolOS</manufacturer><modelName>HiBy R1</modelName><modelNumber>1</modelNumber>"
+#endif
         "<dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC><UDN>%s</UDN><serviceList>"
         "<service><serviceType>" AVT "</serviceType><serviceId>urn:upnp-org:serviceId:AVTransport</serviceId>"
         "<SCPDURL>/avt.xml</SCPDURL><controlURL>/ctl/avt</controlURL><eventSubURL>/evt/avt</eventSubURL></service>"
@@ -4584,7 +4592,11 @@ static const char rm_manifest[] =
     "{\"name\":\"GabagoolOS Remote\",\"short_name\":\"GabagoolOS\",\"id\":\"/\",\"start_url\":\"/?app\","
     "\"scope\":\"/\",\"display\":\"standalone\",\"orientation\":\"portrait\","
     "\"background_color\":\"#0d1219\",\"theme_color\":\"#0d1219\","
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    "\"description\":\"Play, pause, skip, search and queue on your FiiO M6 from your phone.\","
+#else
     "\"description\":\"Play, pause, skip, search and queue on your HiBy R1 from your phone.\","
+#endif
     "\"icons\":[{\"src\":\"/icon-192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\",\"purpose\":\"any\"},"
     "{\"src\":\"/icon-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"any\"},"
     "{\"src\":\"/icon-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"maskable\"}]}";
@@ -5808,6 +5820,7 @@ struct dlc_job {
     int status;
     int fd;                               /* the part, open for writing */
     long long have;                       /* bytes it has */
+    long long synced;                     /* bytes fdatasync'd so far */
     bool started, write_err, full, cert_bad, any_host;
     /* a song that plays while it comes */
     int id;
@@ -5845,6 +5858,7 @@ static bool dlc_again(struct dlc_job *j)
     }
     if (ftruncate(j->fd, 0)) return dlc_failed(j);
     j->have = 0;
+    j->synced = 0;
     j->total = -1;
     return true;
 }
@@ -5894,7 +5908,7 @@ static bool dlc_take(struct dlc_job *j, const char *data, size_t n)
     {
         j->started = true;
         if (j->id) { if (!dlc_song_starts(j)) return false; }
-        else if (j->r.status == 200) { if (ftruncate(j->fd, 0)) return dlc_failed(j); j->have = 0; }
+        else if (j->r.status == 200) { if (ftruncate(j->fd, 0)) return dlc_failed(j); j->have = 0; j->synced = 0; }
         if (!j->id) j->at = j->have;
     }
     if (j->text) return true;
@@ -5934,6 +5948,32 @@ static bool dlc_sink(void *ctx, const char *data, size_t n)
     pthread_mutex_lock(&j->lock);
     bool ok = j->fd >= 0 && dlc_take(j, data, n);
     pthread_mutex_unlock(&j->lock);
+    if (ok)
+    {
+        int keep = -1;
+        long long upto = 0;
+        bool is_stream = false;
+        pthread_mutex_lock(&j->lock);
+        if (j->fd >= 0 && j->have - j->synced >= (j->id ? (1LL << 20) : (256LL << 10)))
+        {
+            keep = dup(j->fd);
+            upto = j->have;
+            is_stream = j->id != 0;
+            if (keep >= 0) j->synced = upto;
+        }
+        pthread_mutex_unlock(&j->lock);
+        if (keep >= 0)
+        {
+            (void)fdatasync(keep);
+#ifdef __linux__
+            /* Keep live-streaming songs (j->id != 0) in page cache for the reader;
+             * drop background sync downloads so 100+ GB libraries don't evict UI caches. */
+            if (!is_stream)
+                (void)posix_fadvise(keep, 0, (off_t)upto, POSIX_FADV_DONTNEED);
+#endif
+            close(keep);
+        }
+    }
     return ok;
 }
 static int dlc_ask(struct dlc_job *j)
@@ -5988,6 +6028,15 @@ static int dlc_song(struct dlc_job *j)
 static void *dlc_run(void *arg)
 {
     struct dlc_job *j = arg;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    if (!j->id)
+    {
+        setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+#ifdef SYS_ioprio_set
+        (void)syscall(SYS_ioprio_set, 1, 0, (3 << 13)); /* IOPRIO_CLASS_IDLE for CFQ */
+#endif
+    }
+#endif
     int status;
     if (j->id) status = dlc_song(j);
     else
@@ -6077,6 +6126,7 @@ static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, cons
     if (ok)
     {
         j->have = st.st_size;
+        j->synced = j->have;
         if (j->id)
         {
             j->total = sl_stream_known(j->id);

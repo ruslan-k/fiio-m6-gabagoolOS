@@ -12,6 +12,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #include "inflate.h"
 #include "sloppy_net.h"
@@ -667,7 +671,7 @@ bool sl_store_url_ok(const char *url)
     for (const char *c = e; *c; c++) if (!isalnum((unsigned char)*c) && !strchr("/._~%-", *c)) return false;
     return !strstr(e, "..");
 }
-struct st_sink { struct ad_sha h; char *b; int fd; uint32_t n, cap; bool over, bad; };
+struct st_sink { struct ad_sha h; char *b; int fd; uint32_t n, cap, synced; bool over, bad; };
 static bool st_sink_cb(void *ctx, const char *d, size_t n)
 {
     struct st_sink *k = ctx;
@@ -681,6 +685,14 @@ static bool st_sink_cb(void *ctx, const char *d, size_t n)
         pthread_mutex_unlock(&ad_lock);
         if (gone) return false;
         bool ok = write_all(k->fd, d, n);
+        if (ok && k->n + (uint32_t)n - k->synced >= (256u << 10))
+        {
+            k->synced = k->n + (uint32_t)n;
+            (void)fdatasync(k->fd);
+#ifdef __linux__
+            (void)posix_fadvise(k->fd, 0, 0, POSIX_FADV_DONTNEED);
+#endif
+        }
         pthread_mutex_lock(&ad_lock);
         ad.net = true;
         pthread_cond_broadcast(&ad_cond);
@@ -901,6 +913,12 @@ static int ad_copy(void)
 static void *ad_job(void *arg)
 {
     (void)arg;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+#ifdef SYS_ioprio_set
+    (void)syscall(SYS_ioprio_set, 1, 0, (3 << 13)); /* IOPRIO_CLASS_IDLE for CFQ */
+#endif
+#endif
     int why = SL_ADDON_OK;
     if (ad.st.job == SL_ADDON_JOB_LIST) why = st_list();
     else if (ad.st.job == SL_ADDON_JOB_GET) why = st_get();

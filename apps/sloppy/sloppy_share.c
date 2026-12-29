@@ -872,7 +872,11 @@ static void ls_info(char *out, size_t cap, bool announce)
 {
     char a[140];
     js_escape(a, sizeof a, sh_alias);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    snprintf(out, cap, "{\"alias\":\"%s\",\"version\":\"2.1\",\"deviceModel\":\"FiiO M6\",\"deviceType\":\"mobile\","
+#else
     snprintf(out, cap, "{\"alias\":\"%s\",\"version\":\"2.1\",\"deviceModel\":\"HiBy R1\",\"deviceType\":\"mobile\","
+#endif
              "\"fingerprint\":\"%s\",\"port\":%d,\"protocol\":\"http\",\"download\":false,\"announce\":%s}",
              a, sh_fp, sl_share_bound_port(true), announce ? "true" : "false");
 }

@@ -1807,9 +1807,15 @@ static void about_player(lv_obj_t *body)
     long all, room;
     int soc = sl_net_soc_id();
     lv_obj_t *g = set_group(body, "Player");
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    (void)soc;
+    about_row(g, "Model", "FiiO M6");
+    about_row(g, "Processor", "Samsung Exynos 7270");
+#else
     about_row(g, "Model", "HiBy R1");
     snprintf(b, sizeof b, "Ingenic %s", soc == 0x0a00 || soc == 0x4a00 || soc == 0x4900 ? sl_net_soc_name(soc) : "X1600");
     about_row(g, "Processor", b);
+#endif
     if (about_memory(&all, &room))
     {
         about_size(x, sizeof x, room * 1024LL);
@@ -1819,7 +1825,11 @@ static void about_player(lv_obj_t *body)
     }
     snprintf(b, sizeof b, "%d \xc3\x97 %d", W, H);
     about_row(g, "Screen", b);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    about_row(g, "Sound chip", "ESS ES9018Q2C");
+#else
     about_row(g, "Sound chip", "Cirrus Logic CS43131");
+#endif
     int pct = battery_level(), mv = battery_voltage();
     if (pct >= 0)
     {
@@ -1848,7 +1858,11 @@ static void about_network(lv_obj_t *body)
     lv_obj_t *g = set_group(body, "Network");
     about_row(g, "Wi-Fi", !global_settings.sloppy_wifi ? "Off" : wf_st.connected ? "Connected" : "Not connected");
     about_row(g, "Bluetooth", !sl_bt_state.enabled ? "Off" : sl_bt_state.connected ? "Connected" : "Not connected");
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    about_row(g, "Wireless chip", "Samsung SCSC mx140");
+#else
     about_row(g, "Wireless chip", sl_net_wireless_aic() ? "AIC8800D40" : "Broadcom");
+#endif
     if (!about_has_addresses()) return;
     lv_obj_t *r = about_row(g, "Addresses", "Tap to show");
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);

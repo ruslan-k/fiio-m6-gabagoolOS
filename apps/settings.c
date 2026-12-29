@@ -393,9 +393,17 @@ void string_to_cfg(const char *name, char* value, bool *theme_changed)
     }
 }
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+extern bool m6_async_cfg_enqueue(int slot, const char *data, size_t len);
+extern void m6_async_cfg_flush(void);
+#endif
+
 bool settings_load_config(const char* file, bool apply)
 {
     logf("%s()\r\n", __func__);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    m6_async_cfg_flush();
+#endif
     int fd;
     char line[64 + MAX_PATH];            /* a setting's name and its longest value: at 128 a long file name (52 Hebrew letters after "sloppy start picture: ") came back cut */
     bool theme_changed = false;
@@ -565,6 +573,51 @@ static bool is_changed(const struct settings_list *setting)
     return true;
 }
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+static int settings_format_config(char *buf, size_t cap, int options)
+{
+    size_t pos = 0;
+    int i;
+    char value[MAX_PATH];
+
+    if (options != SETTINGS_SAVE_RESUMEINFO)
+    {
+        int n = snprintf(buf + pos, cap - pos, "# .cfg file created by rockbox %s - "
+                         "http://www.rockbox.org\r\n\r\n", rbversion);
+        if (n < 0 || (size_t)n >= cap - pos)
+            return -1;
+        pos += (size_t)n;
+    }
+
+    for (i = 0; i < nb_settings; i++)
+    {
+        const struct settings_list *setting = &settings[i];
+        if (!setting->cfg_name || (setting->flags & F_DEPRECATED))
+            continue;
+
+        switch (options)
+        {
+            case SETTINGS_SAVE_CHANGED:
+                if (!is_changed(setting))
+                    continue;
+                break;
+            case SETTINGS_SAVE_RESUMEINFO:
+                if (!(setting->flags & F_RESUMESETTING))
+                    continue;
+                break;
+            default:
+                return -1;
+        }
+        cfg_to_string(setting, value, MAX_PATH);
+        int n = snprintf(buf + pos, cap - pos, "%s: %s\r\n", setting->cfg_name, value);
+        if (n < 0 || (size_t)n >= cap - pos)
+            return -1;
+        pos += (size_t)n;
+    }
+    return (int)pos;
+}
+#endif
+
 static bool settings_write_config(const char* filename, int options)
 {
     logf("%s\r\n", __func__);
@@ -658,6 +711,14 @@ static void flush_global_status_callback(void)
         next_status_update_tick = current_tick + SYSTEM_STATUS_UPDATE_TICKS;
         update_runtime();
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        {
+            static char m6_fmt_buf[16384];
+            int len = settings_format_config(m6_fmt_buf, sizeof m6_fmt_buf, SETTINGS_SAVE_RESUMEINFO);
+            if (len >= 0 && (len == 0 || m6_async_cfg_enqueue(1, m6_fmt_buf, (size_t)len)))
+                return;
+        }
+#endif
         write_system_status();
     }
 }
@@ -669,6 +730,14 @@ static void flush_config_block_callback(void)
         DEBUGF("Writing changed user_settings to disk\n");
         logf("Writing changed user_settings to disk");
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        {
+            static char m6_fmt_buf[16384];
+            int len = settings_format_config(m6_fmt_buf, sizeof m6_fmt_buf, SETTINGS_SAVE_CHANGED);
+            if (len > 0 && m6_async_cfg_enqueue(0, m6_fmt_buf, (size_t)len))
+                goto status_done;
+        }
+#endif
         if (!settings_write_config(CONFIGFILE_TEMP, SETTINGS_SAVE_CHANGED))
         {
             user_settings_crc = 0;
@@ -692,6 +761,9 @@ static void flush_config_block_callback(void)
 #ifdef LOGF_ENABLE
     else
         logf("No changes to user_settings");
+#endif
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+status_done:
 #endif
     /* remove any outstanding status_cb and call it unconditionally */
     next_status_update_tick = current_tick - 1;
@@ -729,6 +801,9 @@ void status_save(bool force)
 {
     if(force)
     {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        m6_async_cfg_flush();
+#endif
         write_system_status();
     }
     else
