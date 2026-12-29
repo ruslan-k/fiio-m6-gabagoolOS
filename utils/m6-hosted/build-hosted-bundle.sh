@@ -30,7 +30,7 @@
 #     SHA256SUMS           SHA-256 of every shipped regular file
 #   <out>/<version>.tar.gz
 #
-# License boundary: refuses to include any BTstack / m6-bt-a2dp artifact.
+# License boundary: ships clean-room GPLv2+ m6-bt (m6-bt-a2dp); refuses any BlueKitchen BTstack artifact or symbols.
 set -eu
 
 VERSION=""; PLAYER=""; CODECS_DIR=""; CC_BIN=""; BUILD_DIR=""; SSH_TARGET=""; OPENSSL_DIR=""
@@ -151,6 +151,14 @@ done
     -o "$STAGE/rootfs/usr/sbin/m6-deploy-watch" \
     "$ROOT/utils/m6-native/m6-deploy-watch.c"
 cp "$ROOT/utils/m6-native/m6-tailscale.sh" "$STAGE/rootfs/usr/sbin/m6-tailscale"
+"$CC_BIN" -O2 -Os -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    "$ROOT/utils/m6-bt/m6_sbc.c" \
+    "$ROOT/utils/m6-bt/m6_bt_hci.c" \
+    "$ROOT/utils/m6-bt/m6_bt_l2cap.c" \
+    "$ROOT/utils/m6-bt/m6_bt_a2dp.c" \
+    "$ROOT/utils/m6-bt/m6_bt_main.c" \
+    -lm -o "$STAGE/rootfs/usr/data/m6-bt-a2dp"
 chmod 0755 \
     "$STAGE/rootfs/m6-gaba-launch" \
     "$STAGE/rootfs/usr/sbin/m6-wpa-ctrl-scan" \
@@ -158,7 +166,8 @@ chmod 0755 \
     "$STAGE/rootfs/usr/sbin/m6-wifi-broker" \
     "$STAGE/rootfs/usr/sbin/m6-dhcp-service" \
     "$STAGE/rootfs/usr/sbin/m6-deploy-watch" \
-    "$STAGE/rootfs/usr/sbin/m6-tailscale"
+    "$STAGE/rootfs/usr/sbin/m6-tailscale" \
+    "$STAGE/rootfs/usr/data/m6-bt-a2dp"
 
 # 3. Minimal musl runtime libraries from toolchain sysroot
 cp -L "$SYSROOT/lib/libc.so" "$STAGE/rootfs/lib/libc.so"
@@ -242,7 +251,7 @@ cp "$ROOT/utils/m6-hosted/hooks/40-m6-sshd.sh"       "$STAGE/adb/service.d/40-m6
 chmod 0755 "$STAGE/adb/post-fs-data.d/"*.sh "$STAGE/adb/service.d/"*.sh
 
 # 7. Hard license audit: BTstack binary must NEVER enter public bundles (by name OR symbols)
-if find "$STAGE" -name '*bt-a2dp*' -o -name '*btstack*' | grep -q .; then
+if find "$STAGE" -iname '*btstack*' -o -iname '*bluekitchen*' | grep -q .; then
     echo "FAIL: prohibited BTstack artifact filename detected in bundle" >&2
     exit 1
 fi
@@ -263,6 +272,7 @@ WIFI_BROKER_BIN_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-wifi-broker")
 DHCP_SVC_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-dhcp-service")
 DEPLOY_WATCH_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-deploy-watch")
 TAILSCALE_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-tailscale")
+BT_A2DP_SHA=$(sha_of "$STAGE/rootfs/usr/data/m6-bt-a2dp")
 LIBC_SHA=$(sha_of "$STAGE/rootfs/lib/libc.so")
 AUTOSTART_SHA=$(sha_of "$STAGE/gabagool/autostart.sh")
 START_PLAYER_SHA=$(sha_of "$STAGE/gabagool/start-player.sh")
@@ -308,7 +318,7 @@ cat > "$STAGE/PROVENANCE.json" <<EOF
   "codecs_count": $CODEC_COUNT,
   "ssh_included": $SSH_INCLUDED,
   "openssl_included": $OPENSSL_INCLUDED,
-  "bluetooth_backend": "excluded_license_btstack_bsd3_clause4",
+  "bluetooth_backend": "m6-bt-gplv2",
   "artifacts_sha256": {
     "rootfs/opt/gabagool/rockbox.m6": "$PLAYER_SHA",
     "rootfs/m6-gaba-launch": "$LAUNCHER_SHA",
@@ -318,6 +328,7 @@ cat > "$STAGE/PROVENANCE.json" <<EOF
     "rootfs/usr/sbin/m6-dhcp-service": "$DHCP_SVC_SHA",
     "rootfs/usr/sbin/m6-deploy-watch": "$DEPLOY_WATCH_SHA",
     "rootfs/usr/sbin/m6-tailscale": "$TAILSCALE_SHA",
+    "rootfs/usr/data/m6-bt-a2dp": "$BT_A2DP_SHA",
     "rootfs/lib/libc.so": "$LIBC_SHA",
     "gabagool/autostart.sh": "$AUTOSTART_SHA",
     "gabagool/start-player.sh": "$START_PLAYER_SHA",
@@ -346,7 +357,7 @@ unpacked_kib: $UNPACKED_KIB
 codecs_count: $CODEC_COUNT
 ssh_included: $SSH_INCLUDED
 openssl_included: $OPENSSL_INCLUDED
-bluetooth_backend: excluded (local BTstack backend not distributable in GPLv2+ artifacts)
+bluetooth_backend: m6-bt (clean-room GPLv2+ A2DP Source stack, bundled)
 
 player_sha256: $PLAYER_SHA
 launcher_sha256: $LAUNCHER_SHA
@@ -356,6 +367,7 @@ wifi_broker_bin_sha256: $WIFI_BROKER_BIN_SHA
 dhcp_service_sha256: $DHCP_SVC_SHA
 deploy_watch_sha256: $DEPLOY_WATCH_SHA
 tailscale_mgr_sha256: $TAILSCALE_SHA
+bt_a2dp_sha256: $BT_A2DP_SHA
 musl_libc_sha256: $LIBC_SHA
 autostart_sha256: $AUTOSTART_SHA
 start_player_sha256: $START_PLAYER_SHA

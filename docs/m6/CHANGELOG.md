@@ -84,6 +84,13 @@ Added / Changed:
     `dark_slow_art`, `62.8 ms` max Cover Flow frame across 716 frames, and
     `2.3–8.6 ms` Control Center tile toggle with verified async `config.cfg`
     persistence.
+- **Bundled clean-room GPLv2+ Bluetooth stack (`utils/m6-bt`):**
+  - Replaced legacy non-commercial `utils/m6-btstack/` glue (removed from repo)
+    by compiling and bundling our clean-room GPLv2+ Bluetooth Classic A2DP
+    Source stack (`m6-bt-a2dp`, ~52 KiB) directly in
+    `v1.6.6-m6-hosted.tar.gz`, while retaining automated `btstack` /
+    `bluekitchen` filename and symbol rejection audits in
+    `build-hosted-bundle.sh` and `m6-hosted-install.sh`.
 
 ## v1.6.5-m6 (2026-12-25 — upstream 1.6.5 sync & full-UI 60 Hz responsiveness overhaul)
 

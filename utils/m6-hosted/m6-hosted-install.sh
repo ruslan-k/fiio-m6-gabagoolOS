@@ -238,7 +238,7 @@ prepare_and_verify_bundle() {
     done
 
     # License gate: reject both BTstack filenames AND embedded BTstack strings in binaries
-    if find "$BUNDLE_DIR" -name '*bt-a2dp*' -o -name '*btstack*' | grep -q .; then
+    if find "$BUNDLE_DIR" -iname '*btstack*' -o -iname '*bluekitchen*' | grep -q .; then
         die "bundle contains prohibited BTstack binary filename (GPLv2+ license violation)"
     fi
     for bf in $(find "$BUNDLE_DIR/rootfs" -type f); do
@@ -535,6 +535,9 @@ for helper in m6-wifi-broker m6-deploy-watch m6-dhcp-service m6-tailscale; do
         install_bin "$STAGE_DIR/rootfs/usr/sbin/\$helper" "$BR_DIR/usr/sbin/\$helper" 0755
     fi
 done
+if [ -f "$STAGE_DIR/rootfs/usr/data/m6-bt-a2dp" ]; then
+    install_bin "$STAGE_DIR/rootfs/usr/data/m6-bt-a2dp" "$BR_DIR/usr/data/m6-bt-a2dp" 0755
+fi
 
 for c in "$STAGE_DIR"/rootfs/opt/gabagool/codecs/*.codec; do
     [ -f "\$c" ] || continue
@@ -619,6 +622,14 @@ EOF
             verify_ok=0
         fi
     done
+    if [ -f "$BUNDLE_DIR/rootfs/usr/data/m6-bt-a2dp" ]; then
+        want=$(host_hash_for_device_alg "$BUNDLE_DIR/rootfs/usr/data/m6-bt-a2dp")
+        got=$(device_hash_of "$BR_DIR/usr/data/m6-bt-a2dp" || true)
+        if [ "$got" != "$want" ]; then
+            warn "read-back mismatch on $BR_DIR/usr/data/m6-bt-a2dp: got='${got:-none}' want='$want'"
+            verify_ok=0
+        fi
+    fi
 
     if [ "$verify_ok" != "1" ]; then
         warn "read-back verification failed — triggering automatic rollback"

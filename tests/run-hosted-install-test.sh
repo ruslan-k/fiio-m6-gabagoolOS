@@ -90,7 +90,7 @@ ROOT="$FAKE_DEVFS"
 mkdir -p "$ROOT/data/local/tmp" "$ROOT/data/adb/service.d" "$ROOT/data/adb/post-fs-data.d"
 
 rewrite_script() {
-    sed -e "s|/data/|$ROOT/data/|g" \
+    sed -E -e "s#(^|[^[:alnum:]_.-])/data/#\\1$ROOT/data/#g" \
         -e "s|\"/\\\$rel\"|\"$ROOT/\\\$rel\"|g" \
         -e "s|orig=\"/\\\$rel\"|orig=\"$ROOT/\\\$rel\"|g" \
         -e "s|export PATH=.*|export PATH=\"$PATH\"|g" \
@@ -251,13 +251,19 @@ make_bundle "$WORK/bad-dirty" "v1.5.1-m6-candidate" "true"
 assert_fail "dirty-bundle" run_inst --serial M6TEST --mode install --bundle "$WORK/bad-dirty"
 
 cp -a "$WORK/bundle/v1.5.1-m6-candidate" "$WORK/bad-bt"
-printf 'BTSTACK' > "$WORK/bad-bt/rootfs/usr/data-m6-bt-a2dp"
+printf 'BTSTACK' > "$WORK/bad-bt/rootfs/usr/sbin/btstack-helper"
 assert_fail "prohibited-btstack" run_inst --serial M6TEST --mode install --bundle "$WORK/bad-bt"
 
 cp -a "$WORK/bundle/v1.5.1-m6-candidate" "$WORK/bad-bt-renamed"
 printf 'ELF...bluekitchen_btstack_run_loop...\n' > "$WORK/bad-bt-renamed/rootfs/usr/sbin/helper-renamed"
 (cd "$WORK/bad-bt-renamed" && find rootfs gabagool adb PROVENANCE.json MANIFEST.txt -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
 assert_fail "prohibited-btstack-symbol" run_inst --serial M6TEST --mode install --bundle "$WORK/bad-bt-renamed"
+
+cp -a "$WORK/bundle/v1.5.1-m6-candidate" "$WORK/bad-bt-cleanname"
+mkdir -p "$WORK/bad-bt-cleanname/rootfs/usr/data"
+printf 'ELF...bluekitchen_btstack_run_loop...\n' > "$WORK/bad-bt-cleanname/rootfs/usr/data/m6-bt-a2dp"
+(cd "$WORK/bad-bt-cleanname" && find rootfs gabagool adb PROVENANCE.json MANIFEST.txt -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+assert_fail "prohibited-btstack-in-m6-bt-a2dp" run_inst --serial M6TEST --mode install --bundle "$WORK/bad-bt-cleanname"
 
 cp -a "$WORK/bundle/v1.5.1-m6-candidate" "$WORK/bad-prov-mismatch"
 sed -i 's/1111111111111111111111111111111111111111/2222222222222222222222222222222222222222/' "$WORK/bad-prov-mismatch/PROVENANCE.json"
@@ -320,6 +326,19 @@ run_inst --serial M6TEST --mode rollback --apply >/dev/null
 grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: rollback did not restore v1.5.1"; exit 1; }
 grep -qx "state=ROLLED_BACK" "$WORK/devfs/data/local/gabagool/.install-tx" || { echo "FAIL: rollback did not record ROLLED_BACK"; exit 1; }
 [ ! -e "$WORK/devfs/data/local/gabagool/disabled" ] || { echo "FAIL: update rollback left disabled flag when previously enabled"; exit 1; }
+
+# 9b. Update with bundled clean-room GPLv2+ m6-bt-a2dp installs, verifies, and rolls back cleanly
+cp -a "$WORK/bundle/v1.5.2-m6-candidate" "$WORK/bundle/v1.5.3-m6-candidate"
+mkdir -p "$WORK/bundle/v1.5.3-m6-candidate/rootfs/usr/data"
+printf 'm6-bt: native GPLv2+ stack\n' > "$WORK/bundle/v1.5.3-m6-candidate/rootfs/usr/data/m6-bt-a2dp"
+sed -i 's/v1.5.2-m6-candidate/v1.5.3-m6-candidate/g' "$WORK/bundle/v1.5.3-m6-candidate/MANIFEST.txt" "$WORK/bundle/v1.5.3-m6-candidate/PROVENANCE.json"
+(cd "$WORK/bundle/v1.5.3-m6-candidate" && find rootfs gabagool adb PROVENANCE.json MANIFEST.txt -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+sleep 1
+run_inst --serial M6TEST --mode update --bundle "$WORK/bundle/v1.5.3-m6-candidate" --apply >/dev/null
+grep -qx "m6-bt: native GPLv2+ stack" "$WORK/devfs/data/local/br/usr/data/m6-bt-a2dp" || { echo "FAIL: update did not install bundled clean-room m6-bt-a2dp"; exit 1; }
+run_inst --serial M6TEST --mode rollback --apply >/dev/null
+grep -qx "LOCAL_BT_KEEP" "$WORK/devfs/data/local/br/usr/data/m6-bt-a2dp" || { echo "FAIL: rollback did not restore previous m6-bt-a2dp"; exit 1; }
+grep -qx "NEW_PLAYER_BYTES_v1.5.1-m6-candidate" "$WORK/devfs/data/local/br/opt/gabagool/rockbox.m6" || { echo "FAIL: rollback did not restore v1.5.1 after 9b"; exit 1; }
 
 # 10. Fault injection: corrupted push aborts BEFORE mutating player (works directly after ROLLED_BACK)
 sleep 1

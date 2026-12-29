@@ -1,56 +1,27 @@
-# Bluetooth backend: licence position
+# Bluetooth backend: licence status
 
-The M6 Bluetooth backend is **not part of the GPL release**. No licence
-question has to be settled for `rockbox.m6`.
+The reopen condition from the original BTstack split is **resolved**: the
+legacy non-commercial BlueKitchen BTstack glue (`utils/m6-btstack/`) has been
+removed and replaced by our own clean-room, zero-dependency **GPLv2+**
+Bluetooth Classic A2DP Source stack in `utils/m6-bt/` (`m6-bt-a2dp`).
 
 ## What ships in a release
 
-`dist/v1.x-m6*.tar.gz` contains exactly three entries:
+- `v<version>-m6-hosted.tar.gz` bundles `rootfs/usr/data/m6-bt-a2dp` (~52 KiB
+  ARM musl binary compiled directly from `utils/m6-bt/`).
+- `rockbox.m6` remains a separate binary that launches `/usr/data/m6-bt-a2dp`
+  via `fork`/`execv` and communicates over a FIFO.
+- The standalone `v<version>-m6.tar.gz` archive contains only `rockbox.m6`,
+  `MANIFEST.txt`, `PROVENANCE.json`, and `SHA256SUMS`.
 
-```
-rockbox.m6
-MANIFEST.txt
-SHA256SUMS
-```
+## Clean-room implementation (`utils/m6-bt/`)
 
-`m6-bt-a2dp` is not among them. The only trace of Bluetooth inside
-`rockbox.m6` is the path string `/usr/data/m6-bt-a2dp`, which the supervisor
-runs with `execv`. Verified on the built binary: one occurrence of that
-string, no BTstack or A2DP symbols, no linked backend code.
-
-So the player and the backend are separate programs that talk over a FIFO
-and a `fork`/`exec`. There is no combined work, no shared address space, and
-no BTstack object code inside the GPL binary.
-
-## The backend's own licence
-
-BTstack is copyright BlueKitchen GmbH, under a BSD-3-Clause variant with an
-extra clause 4:
-
-> Any redistribution, use, or modification is done solely for personal
-> benefit and not for any commercial purpose or for monetary gain.
-
-That clause is not compatible with redistributing the backend as part of a
-public release, so **the backend is not redistributed**. It stays a local
-build produced by `utils/m6-btstack/build.sh` from a checkout the user
-supplies; the script applies patches and links, and the resulting
-`a2dp_source_demo` is a personal build.
-
-That is what `utils/m6-btstack/README.md` already says in its first line:
-"working test path, not integrated into the player and not a production
-feature."
-
-## What this means for users
-
-- Installing a release gives a player with no Bluetooth, and no BTstack
-  file on disk.
-- Building the backend from `utils/m6-btstack/` is the user's own act,
-  under BlueKitchen's terms.
-- The release notes must say Bluetooth is a local build, not a shipped
-  feature, while this remains true.
-
-## Reopen condition
-
-If the backend is ever to ship alongside the player, BlueKitchen must grant
-an explicit licence for redistribution, or the backend must be replaced with
-one whose licence permits it. Until then the split stays.
+- **HCI H4, L2CAP, SDP, AVRCP, AVDTP 1.3 / A2DP Source:** ~3.6k LOC of C11
+  talking directly to `/dev/scsc_h4_0` with zero external libraries beyond
+  musl libc and `libm`.
+- **SBC encoder (`m6_sbc.c`):** Fixed-point Q15 encoder implemented directly
+  from the Bluetooth A2DP v1.3.2 Specification (Appendix B).
+- **Automated license boundary:** Both `utils/m6-hosted/build-hosted-bundle.sh`
+  and `utils/m6-hosted/m6-hosted-install.sh` still enforce automated checks
+  that reject any file named `*btstack*` or `*bluekitchen*` and any binary
+  containing `bluekitchen` or `btstack_run_loop` strings/symbols.

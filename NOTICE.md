@@ -71,22 +71,16 @@ No analytics, no tracking, no accounts with us.
 
 ## Bluetooth stack (FiiO M6 target only)
 
-The M6's Bluetooth audio path is a prebuilt backend built from
-[BTstack](https://github.com/bluekitchen/btstack) by BlueKitchen GmbH. Only
-its A2DP-source example and the M6's SLink transport glue live in this tree
-(`utils/m6-btstack/`); the library itself is linked, not vendored.
+The M6's Bluetooth Classic A2DP Source daemon (`m6-bt-a2dp`, `utils/m6-bt/`) is
+a clean-room, zero-dependency **GPLv2+** C implementation written for GabagoolOS,
+including a fixed-point SBC encoder implemented from the Bluetooth A2DP v1.3.2
+Specification (Appendix B). It contains no BlueKitchen BTstack code and ships
+directly inside the hosted release bundle.
 
-BTstack's licence carries a restriction that a plain BSD grant does not, and
-it applies to this project as well:
-
-> 4. Any redistribution, use, or modification is done solely for personal
->    benefit and not for any commercial purpose or for monetary gain.
-
-Practically: GabagoolOS for the M6 is a non-commercial, personal project, which
-this permits. Anyone who wants to sell a device or an image built from it must
-not ship this backend and needs their own licence from BlueKitchen. The player
-and the backend are separate binaries, so the backend can be left out of a
-distribution without touching the GPL player.
+The legacy non-commercial BlueKitchen BTstack glue (`utils/m6-btstack/`) has
+been removed from this repository; `build-hosted-bundle.sh` and
+`m6-hosted-install.sh` automatically reject any `btstack` / `bluekitchen`
+artifact filenames or symbols.
 
 ## FiiO M6 port
 
