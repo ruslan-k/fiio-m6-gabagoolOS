@@ -530,7 +530,7 @@ install_bin "$STAGE_DIR/rootfs/opt/gabagool/rockbox.m6" "$BR_DIR/opt/gabagool/ro
 install_bin "$STAGE_DIR/rootfs/m6-gaba-launch" "$BR_DIR/m6-gaba-launch" 0755
 install_bin "$STAGE_DIR/rootfs/usr/sbin/m6-wpa-ctrl-scan" "$BR_DIR/usr/sbin/m6-wpa-ctrl-scan" 0755
 install_bin "$STAGE_DIR/rootfs/usr/sbin/m6-seccomp-wrap" "$BR_DIR/usr/sbin/m6-seccomp-wrap" 0755
-for helper in m6-wifi-broker m6-deploy-watch; do
+for helper in m6-wifi-broker m6-deploy-watch m6-dhcp-service m6-tailscale; do
     if [ -f "$STAGE_DIR/rootfs/usr/sbin/\$helper" ]; then
         install_bin "$STAGE_DIR/rootfs/usr/sbin/\$helper" "$BR_DIR/usr/sbin/\$helper" 0755
     fi

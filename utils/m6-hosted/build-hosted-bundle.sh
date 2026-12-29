@@ -145,14 +145,20 @@ done
     -o "$STAGE/rootfs/usr/sbin/m6-wifi-broker" \
     "$ROOT/utils/m6-native/m6-wifi-broker.c"
 "$CC_BIN" -static -O2 -Wall -Wextra \
+    -o "$STAGE/rootfs/usr/sbin/m6-dhcp-service" \
+    "$ROOT/utils/m6-native/m6-dhcp-service.c"
+"$CC_BIN" -static -O2 -Wall -Wextra \
     -o "$STAGE/rootfs/usr/sbin/m6-deploy-watch" \
     "$ROOT/utils/m6-native/m6-deploy-watch.c"
+cp "$ROOT/utils/m6-native/m6-tailscale.sh" "$STAGE/rootfs/usr/sbin/m6-tailscale"
 chmod 0755 \
     "$STAGE/rootfs/m6-gaba-launch" \
     "$STAGE/rootfs/usr/sbin/m6-wpa-ctrl-scan" \
     "$STAGE/rootfs/usr/sbin/m6-seccomp-wrap" \
     "$STAGE/rootfs/usr/sbin/m6-wifi-broker" \
-    "$STAGE/rootfs/usr/sbin/m6-deploy-watch"
+    "$STAGE/rootfs/usr/sbin/m6-dhcp-service" \
+    "$STAGE/rootfs/usr/sbin/m6-deploy-watch" \
+    "$STAGE/rootfs/usr/sbin/m6-tailscale"
 
 # 3. Minimal musl runtime libraries from toolchain sysroot
 cp -L "$SYSROOT/lib/libc.so" "$STAGE/rootfs/lib/libc.so"
@@ -254,7 +260,9 @@ LAUNCHER_SHA=$(sha_of "$STAGE/rootfs/m6-gaba-launch")
 WPA_SCAN_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-wpa-ctrl-scan")
 SECCOMP_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-seccomp-wrap")
 WIFI_BROKER_BIN_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-wifi-broker")
+DHCP_SVC_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-dhcp-service")
 DEPLOY_WATCH_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-deploy-watch")
+TAILSCALE_SHA=$(sha_of "$STAGE/rootfs/usr/sbin/m6-tailscale")
 LIBC_SHA=$(sha_of "$STAGE/rootfs/lib/libc.so")
 AUTOSTART_SHA=$(sha_of "$STAGE/gabagool/autostart.sh")
 START_PLAYER_SHA=$(sha_of "$STAGE/gabagool/start-player.sh")
@@ -307,7 +315,9 @@ cat > "$STAGE/PROVENANCE.json" <<EOF
     "rootfs/usr/sbin/m6-wpa-ctrl-scan": "$WPA_SCAN_SHA",
     "rootfs/usr/sbin/m6-seccomp-wrap": "$SECCOMP_SHA",
     "rootfs/usr/sbin/m6-wifi-broker": "$WIFI_BROKER_BIN_SHA",
+    "rootfs/usr/sbin/m6-dhcp-service": "$DHCP_SVC_SHA",
     "rootfs/usr/sbin/m6-deploy-watch": "$DEPLOY_WATCH_SHA",
+    "rootfs/usr/sbin/m6-tailscale": "$TAILSCALE_SHA",
     "rootfs/lib/libc.so": "$LIBC_SHA",
     "gabagool/autostart.sh": "$AUTOSTART_SHA",
     "gabagool/start-player.sh": "$START_PLAYER_SHA",
@@ -343,7 +353,9 @@ launcher_sha256: $LAUNCHER_SHA
 wpa_ctrl_scan_sha256: $WPA_SCAN_SHA
 seccomp_wrap_sha256: $SECCOMP_SHA
 wifi_broker_bin_sha256: $WIFI_BROKER_BIN_SHA
+dhcp_service_sha256: $DHCP_SVC_SHA
 deploy_watch_sha256: $DEPLOY_WATCH_SHA
+tailscale_mgr_sha256: $TAILSCALE_SHA
 musl_libc_sha256: $LIBC_SHA
 autostart_sha256: $AUTOSTART_SHA
 start_player_sha256: $START_PLAYER_SHA
