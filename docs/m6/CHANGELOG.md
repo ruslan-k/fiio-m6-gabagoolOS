@@ -84,15 +84,15 @@ Added / Changed:
     `dark_slow_art`, `62.8 ms` max Cover Flow frame across 716 frames, and
     `2.3–8.6 ms` Control Center tile toggle with verified async `config.cfg`
     persistence.
-- **Last.fm personal API key & offline catch-up hardening:**
-  - Added plain-text personal Last.fm API key loader (`sl_lfm_parse_keyfile()` in
-    `sloppy_lastfm_state.h` + `lfm_keys_load()` in `sloppy_net.c`) supporting
-    direct `last.fm/api/accounts` copy-paste, INI `key=value`, and two-line
-    formats from `/.gabagoolos-m6/gabagool/{lastfm.key,last.fm.key,lastfm.ini}`
-    or microSD root `/{lastfm.key,last.fm.key}` alongside legacy `GBK1`
-    `keys.bin`, with placeholder rejection, buffer wiping, zero secret logging,
-    and hot-reload (`sl_net_lastfm_reload_keys()`) when opening `Scrobbling` or
-    tapping `Last.fm account`.
+- **Last.fm upstream-compatible `keys.bin`, offline catch-up & music-folder filter:**
+  - Kept upstream `GBK1` `/.gabagoolos-m6/gabagool/keys.bin` format in
+    `sloppy_net.c` (zero custom plain-text parser diff against upstream
+    `sloppy_lastfm_state.h`), added `sl_net_lastfm_reload_keys()` for
+    hot-reloading `keys.bin` without rebooting when opening `Scrobbling` or
+    tapping `Last.fm account`, and added standalone
+    `utils/m6-hosted/make-keys.py` (stdlib Python 3) to generate and verify
+    upstream-compatible `GBK1` `keys.bin` files from interactive input, CLI
+    flags, or `last.fm/api/accounts` copy-paste files.
   - Added `sl_net_scrobble_busy()` (`sloppy_net.h/.c`) wired into dark-screen
     Wi-Fi rest (`sloppy_wifi.inc`) and Suspend-to-RAM / Auto Power Off guards
     (`sloppy.c`) so queued offline plays (`lastfm.tsv`, persisted with `fsync`)
@@ -104,8 +104,9 @@ Added / Changed:
     folder (`sl_sub_sync_cfg_get().dest`, defaulting to `/Music`), skipping
     `/Audiobooks`, podcasts, DLNA casts, and files outside the music library.
   - Added setup & troubleshooting guide in `docs/m6/LASTFM.md` and expanded
-    `apps/sloppy/tests/scrobble_test.c` with keyfile parser, hot-reload,
-    offline persistence, reconnect multi-batch flush, and busy-guard tests.
+    `apps/sloppy/tests/scrobble_test.c` + `tests/run-scrobble-test.sh` with
+    `make-keys.py` + `GBK1` hot-reload, music-folder filter, offline
+    persistence, reconnect multi-batch flush, and busy-guard tests.
 - **Bundled clean-room GPLv2+ Bluetooth stack (`utils/m6-bt`):**
   - Replaced legacy non-commercial `utils/m6-btstack/` glue (removed from repo)
     by compiling and bundling our clean-room GPLv2+ Bluetooth Classic A2DP

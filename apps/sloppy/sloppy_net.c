@@ -7101,51 +7101,14 @@ static void lfm_error(const char *e, bool tell)
     if (tell) scr.st.lfm_fail_seq++;
     pthread_mutex_unlock(&scr_lock);
 }
-/* Load Last.fm API key & secret from a user-provided plain-text file on the
- * card (preferred) or a scrambled GBK1 keys.bin (make-keys.py). Read at each
- * load of the files until a key is in; with scr_files held. Never log values. */
+/* The keys file: "GBK1", then "lastfm\t<key>\t<secret>\n" scrambled by
+ * the xorshift stream below (make-keys.py does the same). Read at each
+ * load of the files until a key is in; with scr_files held. */
 static void lfm_keys_load(void)
 {
     static char key[64], secret[64];
     if (sl_lastfm_key[0] && sl_lastfm_secret[0] && !sw.lfm_key_refused) return;
-    static const char *const plain_paths[] = {
-        SL_CAST_DIR "/lastfm.key",
-        SL_CAST_DIR "/last.fm.key",
-        SL_CAST_DIR "/lastfm.ini",
-        "/lastfm.key",
-        "/last.fm.key",
-    };
     char p[256];
-    for (size_t i = 0; i < sizeof plain_paths / sizeof plain_paths[0]; i++)
-    {
-        int fd = scr_path(p, sizeof p, plain_paths[i]) ? open(p, O_RDONLY) : -1;
-        if (fd < 0) continue;
-        char tb[2048];
-        ssize_t r = read(fd, tb, sizeof tb - 1);
-        close(fd);
-        if (r > 0)
-        {
-            tb[r] = '\0';
-            char tk[64], ts[64];
-            bool ok = sl_lfm_parse_keyfile(tb, tk, sizeof tk, ts, sizeof ts);
-            memset(tb, 0, sizeof tb);
-            if (ok)
-            {
-                snprintf(key, sizeof key, "%s", tk);
-                snprintf(secret, sizeof secret, "%s", ts);
-                memset(tk, 0, sizeof tk);
-                memset(ts, 0, sizeof ts);
-                sl_lastfm_key = key; sl_lastfm_secret = secret;
-                sw.lfm_key_refused = false;
-                scr_say("Last.fm personal key loaded");
-                return;
-            }
-            memset(tk, 0, sizeof tk);
-            memset(ts, 0, sizeof ts);
-            scr_say("Last.fm key file could not be read, ignored");
-        }
-        else memset(tb, 0, sizeof tb);
-    }
     unsigned char b[200];
     int fd = scr_path(p, sizeof p, SCR_KEYS) ? open(p, O_RDONLY) : -1;
     if (fd < 0) return;
@@ -7169,6 +7132,7 @@ static void lfm_keys_load(void)
         snprintf(secret, sizeof secret, "%s", sec);
         sl_lastfm_key = key; sl_lastfm_secret = secret;
         sw.lfm_key_refused = false;
+        scr_say("Last.fm key loaded");
     }
     else scr_say("keys file has no Last.fm key, ignored");
     memset(b, 0, sizeof b);

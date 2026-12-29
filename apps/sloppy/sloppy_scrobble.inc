@@ -441,9 +441,9 @@ static void scr_page(void)
                "as Rockbox players do. Upload it to Last.fm from a computer.", global_settings.sloppy_scrobble_log, scr_log_set);
     opt_note(body,
 #ifdef FIIO_M6_LINUX
-        "To use your own Last.fm API key, save it on the card as .gabagoolos-m6/gabagool/lastfm.key or /lastfm.key."
+        "To use your own Last.fm API key, generate keys.bin with make-keys.py and copy it to .gabagoolos-m6/gabagool/keys.bin."
 #else
-        "To use your own Last.fm API key, save it on the card as .rockbox/gabagool/lastfm.key or /lastfm.key."
+        "To use your own Last.fm API key, generate keys.bin with make-keys.py and copy it to .rockbox/gabagool/keys.bin."
 #endif
     );
     scr_lfm_key_note = lv_obj_get_child(body, -1);

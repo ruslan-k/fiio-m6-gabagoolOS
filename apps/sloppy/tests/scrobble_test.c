@@ -331,46 +331,7 @@ int main(void)
     drain(secret);
     printf("PASS: forgetting the token\n");
 
-    /* ---- Last.fm personal keyfile parser (copy-paste, INI, 2-line, placeholders) */
-    {
-        char pk[64], ps[64];
-        const char *lfm_copy =
-            "Application name\tgabagoolos\n"
-            "API key\t0123456789abcdef0123456789abcdef\n"
-            "Shared secret\tfedcba9876543210fedcba9876543210\n"
-            "Registered to\tsomeuser\n";
-        assert(sl_lfm_parse_keyfile(lfm_copy, pk, sizeof pk, ps, sizeof ps));
-        assert(!strcmp(pk, "0123456789abcdef0123456789abcdef") && !strcmp(ps, "fedcba9876543210fedcba9876543210"));
-
-        const char *lfm_spaces =
-            "API key    aaaaaaaaaaaaaaaa1111111111111111\r\n"
-            "Shared secret   bbbbbbbbbbbbbbbb2222222222222222\r\n";
-        assert(sl_lfm_parse_keyfile(lfm_spaces, pk, sizeof pk, ps, sizeof ps));
-        assert(!strcmp(pk, "aaaaaaaaaaaaaaaa1111111111111111") && !strcmp(ps, "bbbbbbbbbbbbbbbb2222222222222222"));
-
-        const char *lfm_ini =
-            "\xEF\xBB\xBF# personal Last.fm key\r\n"
-            "[lastfm]\r\n"
-            "api_key = \"11112222333344445555666677778888\" # key\r\n"
-            "api_secret = '88887777666655554444333322221111'\r\n";
-        assert(sl_lfm_parse_keyfile(lfm_ini, pk, sizeof pk, ps, sizeof ps));
-        assert(!strcmp(pk, "11112222333344445555666677778888") && !strcmp(ps, "88887777666655554444333322221111"));
-
-        const char *lfm_two =
-            "# comment\n"
-            "abcdef0123456789abcdef0123456789\n"
-            "9876543210fedcba9876543210fedcba\n";
-        assert(sl_lfm_parse_keyfile(lfm_two, pk, sizeof pk, ps, sizeof ps));
-        assert(!strcmp(pk, "abcdef0123456789abcdef0123456789") && !strcmp(ps, "9876543210fedcba9876543210fedcba"));
-
-        assert(!sl_lfm_parse_keyfile("API key\tYOUR_API_KEY_HERE_1234\nShared secret\tYOUR_SECRET_HERE_5678\n", pk, sizeof pk, ps, sizeof ps));
-        assert(!sl_lfm_parse_keyfile("API key\t<0123456789abcdef>\nShared secret\t<fedcba9876543210>\n", pk, sizeof pk, ps, sizeof ps));
-        assert(!sl_lfm_parse_keyfile("API key\tshort\nShared secret\tshort\n", pk, sizeof pk, ps, sizeof ps));
-        assert(!sl_lfm_parse_keyfile("GBK1binarygarbage", pk, sizeof pk, ps, sizeof ps));
-    }
-    printf("PASS: Last.fm personal keyfile parser\n");
-
-    /* ---- Last.fm hot-reload keyfile + offline queue + reconnect multi-batch flush + busy guard */
+    /* ---- Last.fm GBK1 keys.bin hot-reload + offline queue + reconnect multi-batch flush + busy guard */
     {
         const char *lfm_k = "0123456789abcdef0123456789abcdef";
         const char *lfm_s = "fedcba9876543210fedcba9876543210";
@@ -380,11 +341,26 @@ int main(void)
         sl_net_scrobble_status(&st);
         assert(st.lfm_keyless && !sl_net_scrobble_busy());
 
-        /* Drop personal key file at card root /lastfm.key and hot-reload without reboot */
-        snprintf(p, sizeof p, "%s/lastfm.key", root);
-        FILE *kf = fopen(p, "w");
+        /* Bad keys.bin is ignored safely */
+        snprintf(p, sizeof p, "%s%s", root, SCR_KEYS);
+        FILE *kf = fopen(p, "wb");
         assert(kf);
-        fprintf(kf, "Application name\tgabagoolos\nAPI key\t%s\nShared secret\t%s\nRegistered to\tuser\n", lfm_k, lfm_s);
+        fputs("BAD1notakeysfile\n", kf);
+        fclose(kf);
+        sl_net_lastfm_reload_keys();
+        run();
+        sl_net_scrobble_status(&st);
+        assert(st.lfm_keyless);
+        drain(lfm_k);
+
+        /* Drop upstream GBK1 keys.bin (same format as make-keys.py) and hot-reload without reboot */
+        unsigned char kb[128];
+        int klen = snprintf((char *)kb, sizeof kb, "GBK1lastfm\t%s\t%s\n", lfm_k, lfm_s);
+        assert(klen > 8 && klen < (int)sizeof kb);
+        uint32_t x = 0x9e3779b9u;
+        for (int i = 4; i < klen; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; kb[i] ^= (unsigned char)x; }
+        kf = fopen(p, "wb");
+        assert(kf && fwrite(kb, 1, (size_t)klen, kf) == (size_t)klen);
         fclose(kf);
         sl_net_lastfm_reload_keys();
         run();
