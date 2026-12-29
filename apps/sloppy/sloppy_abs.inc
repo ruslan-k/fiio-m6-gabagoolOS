@@ -5,10 +5,38 @@
 #define ABS_TINT 0xc9842b                 /* Audiobookshelf's own: its icon, a book with no cover */
 
 static struct sl_abs_status abs_st;
+static struct sl_abs_sync_status abs_sync_st;
+static bool abs_lib_dirty;
+static int abs_last_dl_seen;
 static unsigned abs_every_s = 180;        /* while playing, the place goes this often */
 static void abs_edit_page(void);
+static void abs_sync_page(void);
 static void abs_item_page(const char *id, const char *title);
 static bool abs_wifi_up(void) { return wf_online(); }
+static void abs_sync_open_cb(lv_event_t *e) { (void)e; abs_sync_page(); }
+static void abs_sync_summary(char *out, size_t cap)
+{
+    struct sl_abs_sync_cfg cfg;
+    struct sl_abs_sync_status st;
+    sl_abs_sync_cfg_get(&cfg);
+    sl_abs_sync_status(&st);
+    const char *m = cfg.mode == SL_ABS_SYNC_WIFI ? "Auto (Wi-Fi)" :
+                    cfg.mode == SL_ABS_SYNC_CHARGE ? "Auto (Charge)" : "Manual";
+    if (st.running)
+    {
+        char du[24], tu[24];
+        sub_size(du, sizeof du, st.done_bytes);
+        sub_size(tu, sizeof tu, st.total_bytes);
+        if (st.total_books > 0)
+            snprintf(out, cap, "%d/%d books  \xc2\xb7  %s / %s", st.done_books, st.total_books, du, tu);
+        else
+            snprintf(out, cap, "%s", st.msg[0] ? st.msg : "Checking server...");
+    }
+    else if (st.msg[0])
+        snprintf(out, cap, "%s  \xc2\xb7  %s  \xc2\xb7  %s", m, cfg.dest, st.msg);
+    else
+        snprintf(out, cap, "%s  \xc2\xb7  %s", m, cfg.dest);
+}
 
 /* ---- words */
 static const char *abs_err_words(int err)
@@ -463,6 +491,11 @@ static void abs_home_fill(struct abs_view *v)
     }
     else if (abs_st.queued && off) sub_join(line, sizeof line, sl_tr("Waiting for Wi-Fi"));
     set_link_sub(g, LV_SYMBOL_DOWNLOAD, 0x0aa9c7, "Downloaded", line, NULL, abs_link_cb, (void *)0);
+    {
+        char sline[180];
+        abs_sync_summary(sline, sizeof sline);
+        set_link_sub(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Sync Audiobooks to SD", sline, NULL, abs_sync_open_cb, NULL);
+    }
     snprintf(line, sizeof line, "%s  \xc2\xb7  %s", s.user, s.url);
     set_link_sub(g, LV_SYMBOL_SETTINGS, 0x66738a, "Music servers", line, NULL, abs_link_cb, (void *)1);
 }
@@ -625,6 +658,13 @@ static void abs_rescan(void)
     ab_db_scan(false, true);
     ab_scan_silent = false;
     ab_unlock();
+}
+static bool abs_sync_flush_rescan(void)
+{
+    if (!abs_lib_dirty) return false;
+    abs_lib_dirty = false;
+    abs_rescan();
+    return true;
 }
 /* the book on the card for an item, its index in our audiobooks (read again once if it is new) */
 static int abs_local_index(const char *item, const char *ep, struct sl_abs_book *k)
@@ -1138,11 +1178,187 @@ static void abs_srv_group(lv_obj_t *body)
     lv_obj_t *g = set_group(body, "Audiobookshelf");
     if (sl_abs_server(&s))
     {
-        char line[260];
+        char line[260], sline[180];
         snprintf(line, sizeof line, "%s  \xc2\xb7  %s", s.user, s.url);
         set_link_sub(g, LV_SYMBOL_OK, 0x3aa856, s.name, line, NULL, abs_srv_cb, NULL);
+        abs_sync_summary(sline, sizeof sline);
+        set_link_sub(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Sync Audiobooks to SD", sline, NULL, abs_sync_open_cb, NULL);
     }
     else set_link_sub(g, LV_SYMBOL_PLUS, ABS_TINT, "Sign in to Audiobookshelf", "Your audiobooks and podcasts, your place kept in step", NULL, abs_srv_cb, NULL);
+}
+
+/* ---- Audiobookshelf full library sync settings page */
+static lv_obj_t *abs_sync_obj, *abs_sync_dest_ta;
+static lv_obj_t *abs_sync_st_lbl, *abs_sync_cur_lbl, *abs_sync_bar, *abs_sync_btn_lbl;
+
+static void abs_sync_deleted(lv_event_t *e)
+{
+    if (lv_event_get_current_target(e) != abs_sync_obj) return;
+    abs_sync_obj = abs_sync_dest_ta = NULL;
+    abs_sync_st_lbl = abs_sync_cur_lbl = abs_sync_bar = abs_sync_btn_lbl = NULL;
+}
+static void abs_sync_refresh_live(void)
+{
+    if (!abs_sync_obj) return;
+    struct sl_abs_sync_status st;
+    struct sl_abs_sync_cfg cfg;
+    sl_abs_sync_status(&st);
+    sl_abs_sync_cfg_get(&cfg);
+    char b[180];
+    if (st.running)
+    {
+        char du[24], tu[24];
+        sub_size(du, sizeof du, st.done_bytes);
+        sub_size(tu, sizeof tu, st.total_bytes);
+        if (st.total_books > 0)
+            snprintf(b, sizeof b, "%d / %d books  \xc2\xb7  %s / %s", st.done_books, st.total_books, du, tu);
+        else
+            snprintf(b, sizeof b, "%s", st.msg[0] ? st.msg : "Checking server...");
+    }
+    else if (st.msg[0])
+        snprintf(b, sizeof b, "%s", st.msg);
+    else
+        snprintf(b, sizeof b, "%s", cfg.dest);
+    if (abs_sync_st_lbl) lv_label_set_text(abs_sync_st_lbl, b);
+    if (abs_sync_cur_lbl)
+    {
+        if (st.running && st.cur[0])
+        {
+            char c[160];
+            snprintf(c, sizeof c, "Downloading: %s", st.cur);
+            lv_label_set_text(abs_sync_cur_lbl, c);
+        }
+        else if (st.total_books > 0)
+        {
+            char c[128];
+            snprintf(c, sizeof c, "New: %d  \xc2\xb7  Skipped: %d%s", st.downloaded, st.skipped, st.errors ? "  \xc2\xb7  Errors" : "");
+            lv_label_set_text(abs_sync_cur_lbl, c);
+        }
+        else lv_label_set_text(abs_sync_cur_lbl, "Ready to sync over Wi-Fi");
+    }
+    if (abs_sync_bar)
+    {
+        int32_t v = 0;
+        if (st.total_bytes > 0) v = (int32_t)LV_MIN(1000, st.done_bytes * 1000 / st.total_bytes);
+        else if (st.total_books > 0) v = (int32_t)LV_MIN(1000, (long long)st.done_books * 1000 / st.total_books);
+        lv_bar_set_value(abs_sync_bar, v, LV_ANIM_OFF);
+    }
+    if (abs_sync_btn_lbl)
+        lv_label_set_text(abs_sync_btn_lbl, st.running ? (st.stopping ? "Stopping..." : "Stop sync") : "Sync now");
+}
+static void abs_sync_save_dest(bool quiet)
+{
+    if (!abs_sync_dest_ta) return;
+    struct sl_abs_sync_cfg cfg;
+    sl_abs_sync_cfg_get(&cfg);
+    snprintf(cfg.dest, sizeof cfg.dest, "%s", sl_ta_text(abs_sync_dest_ta));
+    if (sl_abs_sync_cfg_set(&cfg))
+    {
+        sl_abs_sync_cfg_get(&cfg);
+        lv_textarea_set_text(abs_sync_dest_ta, cfg.dest);
+        if (strlen(cfg.dest) < sizeof global_settings.audiobook_folder &&
+            strcmp(global_settings.audiobook_folder, cfg.dest) != 0)
+        {
+            strlcpy(global_settings.audiobook_folder, cfg.dest, sizeof global_settings.audiobook_folder);
+            strlcpy(sl_abs_folder, cfg.dest, sizeof sl_abs_folder);
+            settings_save();
+        }
+        if (!quiet) toast("Sync folder saved");
+        abs_sync_refresh_live();
+        if (sub_srv_body) lv_async_call((lv_async_cb_t)sub_refill_srv, NULL);
+    }
+    else if (!quiet) toast_warn("Couldn't save sync folder");
+}
+static void abs_sync_save_cb(lv_event_t *e) { (void)e; abs_sync_save_dest(false); }
+static void abs_sync_mode_pick(int k)
+{
+    struct sl_abs_sync_cfg cfg;
+    sl_abs_sync_cfg_get(&cfg);
+    cfg.mode = k;
+    sl_abs_sync_cfg_set(&cfg);
+    if (sub_srv_body) lv_async_call((lv_async_cb_t)sub_refill_srv, NULL);
+}
+static void abs_sync_del_pick(int on)
+{
+    struct sl_abs_sync_cfg cfg;
+    sl_abs_sync_cfg_get(&cfg);
+    cfg.delete_missing = on != 0;
+    sl_abs_sync_cfg_set(&cfg);
+}
+static void abs_sync_go_cb(lv_event_t *e)
+{
+    (void)e;
+    struct sl_abs_sync_status st;
+    sl_abs_sync_status(&st);
+    if (st.running)
+    {
+        sl_abs_sync_stop();
+        abs_sync_refresh_live();
+        return;
+    }
+    abs_sync_save_dest(true);
+    if (!abs_wifi_up()) { toast("Join a Wi-Fi network first"); return; }
+    if (!sl_abs_server(NULL)) { toast("Sign in to Audiobookshelf first"); return; }
+    if (!sl_abs_sync_start()) { toast_warn("Couldn't start sync"); return; }
+    abs_sync_refresh_live();
+}
+static void abs_sync_page(void)
+{
+    if (page_bring_back(abs_sync_obj)) return;
+    struct sl_abs_sync_cfg cfg;
+    sl_abs_sync_cfg_get(&cfg);
+    lv_obj_t *p, *body = page_new("Audiobooks sync", &p);
+    abs_sync_obj = p;
+    lv_obj_add_event_cb(p, abs_sync_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_set_style_pad_bottom(body, WF_KB_H + SL_GUTTER, 0);
+
+    lv_obj_t *card = opt_card(body, NULL, NULL);
+    abs_sync_st_lbl = text(card, "", &ss_semibold_18, C_TEXT);
+    lv_obj_set_width(abs_sync_st_lbl, lv_pct(100));
+    lv_label_set_long_mode(abs_sync_st_lbl, LV_LABEL_LONG_WRAP);
+    abs_sync_bar = lv_bar_create(card);
+    lv_obj_set_size(abs_sync_bar, lv_pct(100), 10);
+    lv_bar_set_range(abs_sync_bar, 0, 1000);
+    lv_obj_set_style_radius(abs_sync_bar, SL_R_FULL, 0);
+    lv_obj_set_style_radius(abs_sync_bar, SL_R_FULL, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(abs_sync_bar, lv_color_hex(C_CARD_P), 0);
+    lv_obj_set_style_bg_opa(abs_sync_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(abs_sync_bar, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_margin_ver(abs_sync_bar, SL_SP_S, 0);
+    abs_sync_cur_lbl = text(card, "", &ss_regular_16, C_SUB);
+    lv_obj_set_width(abs_sync_cur_lbl, lv_pct(100));
+    lv_label_set_long_mode(abs_sync_cur_lbl, LV_LABEL_LONG_DOT);
+
+    lv_obj_t *g = set_group(body, NULL);
+    lv_obj_t *btn = set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Sync now", NULL, abs_sync_go_cb, NULL);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(btn); i++)
+    {
+        lv_obj_t *ch = lv_obj_get_child(btn, i);
+        if (lv_obj_check_type(ch, &lv_label_class) && !strcmp(lv_label_get_text(ch), "Sync now"))
+        { abs_sync_btn_lbl = ch; break; }
+    }
+
+    g = set_group(body, "Auto-sync");
+    static const char *const modes[] = { "Off", "On Wi-Fi", "Wi-Fi + Charge" };
+    opt_chips(g, modes, 3, cfg.mode, abs_sync_mode_pick);
+    set_switch(g, "Mirror deletions", "Remove locally synced books deleted on server", cfg.delete_missing, abs_sync_del_pick);
+
+    g = set_group(body, "SD CARD FOLDER");
+    abs_sync_dest_ta = set_field(g);
+    lv_obj_remove_state(abs_sync_dest_ta, LV_STATE_FOCUSED);
+    sl_ta_hint(abs_sync_dest_ta, "/Audiobooks");
+    lv_textarea_set_max_length(abs_sync_dest_ta, 120);
+    lv_textarea_set_text(abs_sync_dest_ta, cfg.dest);
+    lv_obj_add_flag(abs_sync_dest_ta, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_state(abs_sync_dest_ta, LV_STATE_FOCUSED);
+
+    g = set_group(body, NULL);
+    set_action(g, LV_SYMBOL_OK, 0x3aa856, "Save folder", NULL, abs_sync_save_cb, NULL);
+    opt_note(body, "Syncs your entire Audiobookshelf library (with chapters, covers and listening progress, no size limit) directly into your SD card's Audiobooks folder.");
+
+    wf_kb_build(p, abs_sync_dest_ta, KB_PASSWORD, abs_sync_save_cb, "Save");
+    abs_sync_refresh_live();
+    page_push(p);
 }
 static void abs_edit_focus(lv_obj_t *ta)
 {
@@ -1254,6 +1470,11 @@ static void abs_books_entry(lv_obj_t *body)
         sub_join(line, sizeof line, s.name);
         sub_join(line, sizeof line, c);
         set_link_sub(g, LV_SYMBOL_DRIVE, ABS_TINT, "Your server", line, NULL, abs_open_cb, NULL);
+        {
+            char sline[180];
+            abs_sync_summary(sline, sizeof sline);
+            set_link_sub(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Sync Audiobooks to SD", sline, NULL, abs_sync_open_cb, NULL);
+        }
     }
     else set_link_sub(g, LV_SYMBOL_DRIVE, ABS_TINT, "Connect Audiobookshelf", "Your server's books here, your place in step", NULL, abs_open_cb, NULL);
 }
@@ -1261,6 +1482,13 @@ static void abs_books_entry(lv_obj_t *body)
 /* ---- the worker's news */
 static void abs_poll(void)
 {
+    static uint32_t abs_sync_pwr_ms;
+    uint32_t now_ms = sl_ms();
+    if (!abs_sync_pwr_ms || (uint32_t)(now_ms - abs_sync_pwr_ms) >= 5000u)
+    {
+        abs_sync_pwr_ms = now_ms ? now_ms : 1;
+        sl_abs_sync_power(battery_level(), charger_inserted());
+    }
     /* the audiobook folder, as the setting has it now */
     char f[64];
     snprintf(f, sizeof f, "%s", global_settings.audiobook_folder);
@@ -1268,6 +1496,30 @@ static void abs_poll(void)
     while (fl > 1 && f[fl - 1] == '/') f[--fl] = '\0';
     if (fl > 1 && strcmp(f, sl_abs_folder)) snprintf(sl_abs_folder, sizeof sl_abs_folder, "%s", f);
     sl_abs_poll();
+    {
+        struct sl_abs_sync_status sy;
+        sl_abs_sync_status(&sy);
+        if (sy.seq != abs_sync_st.seq)
+        {
+            unsigned old_lib = abs_sync_st.lib_seq;
+            abs_sync_st = sy;
+            if (!sy.running) abs_last_dl_seen = 0;
+            else if (sy.downloaded > abs_last_dl_seen)
+            {
+                abs_last_dl_seen = sy.downloaded;
+                abs_lib_dirty = true;
+            }
+            if (abs_sync_obj) abs_sync_refresh_live();
+            if (sub_srv_body) lv_async_call((lv_async_cb_t)sub_refill_srv, NULL);
+            if (sy.lib_seq != old_lib)
+            {
+                abs_lib_dirty = false;
+                abs_rescan();
+                for (struct abs_view *v = abs_views; v; v = v->next)
+                    if (v->what == AV_HOME || v->what == SL_ABS_Q_LOCAL) { abs_ask(v); abs_refill(v); }
+            }
+        }
+    }
     struct sl_abs_status s;
     sl_abs_status(&s);
     if (!abs_at.tick || TIME_AFTER(current_tick, abs_at.tick + HZ)) { abs_at.tick = current_tick; abs_tick(); }

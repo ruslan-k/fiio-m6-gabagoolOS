@@ -28,6 +28,7 @@ for t in \
     tests/run-m6-bt-test.sh \
     tests/run-m6-bt-stack-test.sh \
     tests/run-m6-dhcp-test.sh \
+    tests/run-abs-sync-test.sh \
     tests/run-wifi-broker-test.sh \
     apps/sloppy/tests/run-meta-origyear-test.sh \
     tests/run-power-profile-test.sh \

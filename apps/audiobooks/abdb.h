@@ -30,8 +30,13 @@
 #define AB_DB_FILE        ROCKBOX_DIR "/audiobooks.db"
 #define AB_PROGRESS_FILE  ROCKBOX_DIR "/audiobooks.progress"
 
+#if (defined(CONFIG_PLATFORM) && (CONFIG_PLATFORM & PLATFORM_HOSTED)) || defined(SIMULATOR) || defined(FIIO_M6_LINUX)
+#define AB_MAX_BOOKS      4096
+#define AB_MAX_FILES      4096    /* files one book may have */
+#else
 #define AB_MAX_BOOKS      2048
 #define AB_MAX_FILES      1024    /* files one book may have */
+#endif
 
 enum ab_str
 {

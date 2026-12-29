@@ -28,12 +28,12 @@
 #endif
 #endif
 #define SL_ABS_STATE     SL_RB_DIR "/gabagool/abs"
-#define SL_ABS_LIST_MAX  1500             /* items in one answer */
+#define SL_ABS_LIST_MAX  16384            /* items in one answer (audioFiles+chapters+tracks) */
 #define SL_ABS_PAGE_N    40               /* a library's items a page */
 #define SL_ABS_ART_BIG   219              /* a book's page, the grid (SL_ART_GRID) */
 #define SL_ABS_ART_ROW   58               /* rows (SL_ART_ROW) */
-#define SL_ABS_BOOKS     256              /* books on the card */
-#define SL_ABS_CH_MAX    600              /* chapters of a book */
+#define SL_ABS_BOOKS     4096             /* books on the card */
+#define SL_ABS_CH_MAX    4096             /* chapters of a book */
 #define SL_ABS_BIG_MB    300              /* more than this: a word first */
 #define SL_ABS_UA "GabagoolOS/1.1 ( https://github.com/SmallGaps/gabagoolOS )"
 /* the audiobook folder, as Rockbox names it (the setting's; the tests' sandbox moves it) */
@@ -152,6 +152,30 @@ bool sl_abs_take_pick(struct sl_abs_pick *out);
 void sl_abs_art_name(char *out, size_t n, const char *item, int px);
 bool sl_abs_art_want(const char *item);
 bool sl_abs_art_have(const char *item);
+
+/* full library sync (Audiobookshelf -> local SD Audiobooks folder, no size cap) */
+enum { SL_ABS_SYNC_OFF = 0, SL_ABS_SYNC_WIFI = 1, SL_ABS_SYNC_CHARGE = 2 };
+struct sl_abs_sync_cfg {
+    int  mode;           /* SL_ABS_SYNC_OFF, _WIFI, _CHARGE */
+    bool delete_missing; /* mirror deletions of previously-synced books */
+    char dest[128];      /* local folder on SD card, default "/Audiobooks" */
+};
+struct sl_abs_sync_status {
+    unsigned seq;
+    unsigned lib_seq;    /* bumps when new/deleted books warrant an ab_db_scan */
+    bool running, stopping;
+    int  total_books, done_books, downloaded, skipped, deleted, errors;
+    long long total_bytes, done_bytes;
+    long long last_ok_ts;
+    char cur[128];       /* current book / file being downloaded */
+    char msg[96];        /* status / error summary */
+};
+void sl_abs_sync_cfg_get(struct sl_abs_sync_cfg *out);
+bool sl_abs_sync_cfg_set(const struct sl_abs_sync_cfg *cfg);
+void sl_abs_sync_status(struct sl_abs_sync_status *out);
+bool sl_abs_sync_start(void);
+void sl_abs_sync_stop(void);
+void sl_abs_sync_power(int battery_pct, bool charging);
 
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
 extern unsigned sl_abs_idle_ms;

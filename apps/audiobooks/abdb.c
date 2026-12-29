@@ -194,7 +194,11 @@ bool ab_path_in_library(const char *path)
 
 /* --- listing a book's files ------------------------------------------- */
 
+#if (defined(CONFIG_PLATFORM) && (CONFIG_PLATFORM & PLATFORM_HOSTED)) || defined(SIMULATOR) || defined(FIIO_M6_LINUX)
+#define NAMEBUF_SIZE (AB_MAX_FILES * 256)
+#else
 #define NAMEBUF_SIZE (AB_MAX_FILES * 96)
+#endif
 static char name_buf[NAMEBUF_SIZE];
 static const char *name_ptrs[AB_MAX_FILES];
 
@@ -348,8 +352,13 @@ struct candidate
     uint8_t  single;
 };
 
+#if (defined(CONFIG_PLATFORM) && (CONFIG_PLATFORM & PLATFORM_HOSTED)) || defined(SIMULATOR) || defined(FIIO_M6_LINUX)
+#define CAND_POOL_SIZE  (512 * 1024)
+#define NEW_POOL_SIZE   (2 * 1024 * 1024)
+#else
 #define CAND_POOL_SIZE  (256 * 1024)
 #define NEW_POOL_SIZE   (1024 * 1024)
+#endif
 
 static struct candidate cands[AB_MAX_BOOKS];
 static int ncands;
@@ -420,7 +429,18 @@ static void walk(const char *dir, uint32_t mtime, bool is_root, int depth)
     /* Otherwise every audio file here is a book, and subfolders are
      * looked at in turn. Names are collected first so no directory handle
      * stays open while recursing. */
-    int handle = core_alloc(32 * 1024);
+#if (defined(CONFIG_PLATFORM) && (CONFIG_PLATFORM & PLATFORM_HOSTED)) || defined(SIMULATOR) || defined(FIIO_M6_LINUX)
+    size_t list_cap = 192 * 1024;
+    int handle = core_alloc(list_cap);
+    if (handle <= 0)
+    {
+        list_cap = 32 * 1024;
+        handle = core_alloc(list_cap);
+    }
+#else
+    size_t list_cap = 32 * 1024;
+    int handle = core_alloc(list_cap);
+#endif
     if (handle <= 0)
         return;
     core_pin(handle);
@@ -439,7 +459,7 @@ static void walk(const char *dir, uint32_t mtime, bool is_root, int depth)
             if (!isdir && !is_audio(e->d_name))
                 continue;
             size_t len = strlen(e->d_name) + 2;
-            if (used + len + 4 + 1 > 32 * 1024)
+            if (used + len + 4 + 1 > list_cap)
                 break;
             list[used] = isdir ? 'd' : 'f';
             uint32_t mt = info.mtime;
@@ -831,6 +851,134 @@ static bool find_cover(const char *dir, const char *stem, char *out, size_t size
 static struct mp3entry scan_id3;
 static uint32_t lengths_tmp[AB_MAX_FILES];
 
+struct dur_ent
+{
+    uint32_t hash;
+    uint32_t ms;
+};
+static struct dur_ent dur_tab[AB_MAX_FILES];
+
+static int dur_cmp(const void *a, const void *b)
+{
+    uint32_t x = ((const struct dur_ent *)a)->hash;
+    uint32_t y = ((const struct dur_ent *)b)->hash;
+    return (x > y) - (x < y);
+}
+
+static uint32_t parse_u32(const char *s)
+{
+    uint32_t v = 0;
+    while (isdigit((unsigned char)*s))
+    {
+        uint32_t d = (uint32_t)(*s - '0');
+        if (v > (0xffffffffu - d) / 10u)
+            return 0;
+        v = v * 10u + d;
+        s++;
+    }
+    return v;
+}
+
+static int load_durations_sidecar(const char *dir)
+{
+    char path[MAX_PATH];
+    path_append(path, dir, ".ab_durations.tsv", sizeof path);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+
+    char chunk[2048];
+    char line[320];
+    size_t lpos = 0;
+    bool skip_line = false;
+    bool have_hdr = false;
+    int ndur = 0;
+    ssize_t nr;
+    while ((nr = read(fd, chunk, sizeof chunk)) > 0)
+    {
+        for (ssize_t i = 0; i < nr; i++)
+        {
+            char ch = chunk[i];
+            if (ch == '\r')
+                continue;
+            if (ch == '\n')
+            {
+                if (!skip_line && lpos > 0)
+                {
+                    line[lpos] = '\0';
+                    if (!have_hdr)
+                    {
+                        if (strcmp(line, "ABDUR1") != 0)
+                        {
+                            close(fd);
+                            return 0;
+                        }
+                        have_hdr = true;
+                    }
+                    else if (ndur < AB_MAX_FILES)
+                    {
+                        char *tab = strchr(line, '\t');
+                        if (tab && tab > line)
+                        {
+                            uint32_t ms = parse_u32(tab + 1);
+                            if (ms > 0)
+                            {
+                                dur_tab[ndur].hash = crc_32(line, (size_t)(tab - line), 0xffffffff);
+                                dur_tab[ndur].ms = ms;
+                                ndur++;
+                            }
+                        }
+                    }
+                }
+                lpos = 0;
+                skip_line = false;
+            }
+            else if (!skip_line)
+            {
+                if (lpos + 1 < sizeof line)
+                    line[lpos++] = ch;
+                else
+                    skip_line = true;
+            }
+        }
+    }
+    close(fd);
+    if (!have_hdr)
+        return 0;
+    if (ndur > 1)
+        qsort(dur_tab, (size_t)ndur, sizeof dur_tab[0], dur_cmp);
+    return ndur;
+}
+
+static bool lookup_duration_ms(int ndur, const char *full_path, uint32_t *out_ms)
+{
+    if (ndur <= 0)
+        return false;
+    const char *base = strrchr(full_path, '/');
+    base = base ? base + 1 : full_path;
+    uint32_t h = crc_32(base, strlen(base), 0xffffffff);
+    int lo = 0, hi = ndur - 1;
+    while (lo <= hi)
+    {
+        int mid = lo + (hi - lo) / 2;
+        if (dur_tab[mid].hash < h)
+            lo = mid + 1;
+        else if (dur_tab[mid].hash > h)
+            hi = mid - 1;
+        else
+        {
+            if ((mid > 0 && dur_tab[mid - 1].hash == h) ||
+                (mid + 1 < ndur && dur_tab[mid + 1].hash == h))
+                return false;
+            if (dur_tab[mid].ms == 0)
+                return false;
+            *out_ms = dur_tab[mid].ms;
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool read_book(const struct candidate *c, const char *path,
                       struct ab_book *b)
 {
@@ -848,9 +996,23 @@ static bool read_book(const struct candidate *c, const char *path,
     char first[MAX_PATH];
     strmemccpy(first, names[0], sizeof first);
 
+    int ndur = c->single ? 0 : load_durations_sidecar(path);
+    if (ndur > 0)
+        meta_from_sidecars(&m, path);
+
     uint32_t total = 0;
     for (int i = 0; i < n; i++)
     {
+        uint32_t side_len = 0;
+        if (ndur > 0 && lookup_duration_ms(ndur, names[i], &side_len) &&
+            (i > 0 || m.s[AB_S_TITLE][0]))
+        {
+            lengths_tmp[i] = side_len;
+            total += side_len;
+            if (n > 20)
+                yield();
+            continue;
+        }
         uint32_t len = 0;
         if (get_metadata(&scan_id3, -1, names[i]))
         {

@@ -1132,9 +1132,11 @@ static void bk_scan_cb(lv_event_t *e)
     if (!ok) toast_warn("Could not read the Audiobooks folder");
     books_page_at(0, true);
 }
+static bool abs_sync_flush_rescan(void);
 static void books_page_at(int start, bool replace)
 {
     audiobooks_init();                  /* once; loads the index and what was listened to */
+    abs_sync_flush_rescan();
     lv_obj_t *p, *body = page_new("Audiobooks", &p);
     bk_page_obj = p;
     bk_sort_all();

@@ -16,11 +16,11 @@ unsigned sl_abs_idle_ms = 30000, sl_abs_retry_ms = 60000;
 #define AJ_JOBS 12
 #define AJ_ANSWERS 6
 #define AJ_ART_Q 48
-#define AJ_POOL_CAP (768 * 1024)
+#define AJ_POOL_CAP (8 * 1024 * 1024)
 #define AJ_ART_CAP (2 * 1024 * 1024)
 #define AJ_PEND_MAX 64
 #define AJ_PROG_MAX 1024
-#define AJ_Q_MAX 2048
+#define AJ_Q_MAX 8192
 #define AJ_PICKS 8
 #define AJ_TOK 640
 #define AJ_CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
@@ -28,6 +28,12 @@ unsigned sl_abs_idle_ms = 30000, sl_abs_retry_ms = 60000;
 #define AJ_BOOKS SL_ABS_STATE "/books.tsv"
 #define AJ_QUEUE SL_ABS_STATE "/queue.tsv"
 #define AJ_PEND SL_ABS_STATE "/progress.tsv"
+#define AJ_SYNC_CFG SL_ABS_STATE "/sync.cfg"
+
+static void aj_sync_on_online(bool up, bool was);
+static void aj_sync_on_hold(bool hold);
+static void aj_sync_tick(void);
+static bool aj_sync_is_busy(void);
 
 struct aj_srv { struct sl_abs_server pub; char token[AJ_TOK], refresh[AJ_TOK], secret[160]; };
 struct aj_file { char item[48], ep[48], url[200], rel[300], title[96]; int idx, n; long long size; };
@@ -456,7 +462,7 @@ static void aj_books_load(void)
     if (aj.books_read) return;
     aj.books_read = true;
     aj.n_books = 0;
-    char *b = pj_slurp(AJ_BOOKS, 512 * 1024, NULL);
+    char *b = pj_slurp(AJ_BOOKS, 4 * 1024 * 1024, NULL);
     char *s = b, *line = b ? strsep(&s, "\n") : NULL;
     if (line && !strcmp(line, "ABB1"))
         while ((line = strsep(&s, "\n")))
@@ -577,8 +583,8 @@ static bool aj_json_sink(void *ctx, const char *data, size_t n)
     return !m->j.bad;
 }
 /* one call; *b gets what it built. The HTTP status (or -1), the error in *err */
-static int aj_http(const struct aj_srv *s, const char *method, const char *path, const char *body, const char *extra,
-                   bool auth, struct aj_b *b, int *err)
+static int aj_http_ex(const struct aj_srv *s, const char *method, const char *path, const char *body, const char *extra,
+                      bool auth, int timeout_ms, volatile bool *stop, struct aj_b *b, int *err)
 {
     char url[1200], hdr[AJ_TOK + 200];
     if (snprintf(url, sizeof url, "%s%s", s->pub.url, path) >= (int)sizeof url) { *err = SL_ABS_E_ADDRESS; return -1; }
@@ -593,7 +599,7 @@ static int aj_http(const struct aj_srv *s, const char *method, const char *path,
     struct sl_net_req r;
     memset(&r, 0, sizeof r);
     r.method = method; r.url = url; r.ua = SL_ABS_UA; r.headers = hdr; r.body = body;
-    r.timeout_ms = 20000; r.stop = &aj.stop_job; r.sink = aj_json_sink; r.ctx = m;
+    r.timeout_ms = timeout_ms; r.stop = stop; r.sink = aj_json_sink; r.ctx = m;
     int status = sl_net_http_req(&r);
     memset(hdr, 0, sizeof hdr);
     memset(url, 0, sizeof url);
@@ -615,6 +621,11 @@ static int aj_http(const struct aj_srv *s, const char *method, const char *path,
     aj_utf8_end(b->raw);
     free(m);
     return status;
+}
+static int aj_http(const struct aj_srv *s, const char *method, const char *path, const char *body, const char *extra,
+                   bool auth, struct aj_b *b, int *err)
+{
+    return aj_http_ex(s, method, path, body, extra, auth, 20000, &aj.stop_job, b, err);
 }
 /* the tokens again: a refresh token's new pair, else the saved password signs in anew */
 static int aj_relogin(struct aj_srv *s)
@@ -678,19 +689,24 @@ static bool aj_srv_copy(struct aj_srv *out)
     return have;
 }
 /* a call with the server's token, signed in again once when it is refused */
-static int aj_call(struct aj_srv *s, const char *method, const char *path, const char *body, struct aj_b *b, int *status)
+static int aj_call_ex(struct aj_srv *s, const char *method, const char *path, const char *body,
+                      int timeout_ms, volatile bool *stop, struct aj_b *b, int *status)
 {
     struct aj_b keep = *b;
     int err;
-    int st = aj_http(s, method, path, body, NULL, true, b, &err);
+    int st = aj_http_ex(s, method, path, body, NULL, true, timeout_ms, stop, b, &err);
     if (err == SL_ABS_E_AUTH && !s->pub.api_token && !aj_relogin(s))
     {
         *b = keep;
-        st = aj_http(s, method, path, body, NULL, true, b, &err);
+        st = aj_http_ex(s, method, path, body, NULL, true, timeout_ms, stop, b, &err);
     }
     if (status) *status = st;
     if (b->l && err == SL_ABS_E_SERVER) snprintf(b->l->why, sizeof b->l->why, "%s", b->raw);
     return err;
+}
+static int aj_call(struct aj_srv *s, const char *method, const char *path, const char *body, struct aj_b *b, int *status)
+{
+    return aj_call_ex(s, method, path, body, 20000, &aj.stop_job, b, status);
 }
 
 /* signing in */
@@ -1264,15 +1280,19 @@ static void aj_dl_clear_status(void)
     aj.st.dl_file = aj.st.dl_files = 0;
     aj.st.dl_got = aj.st.dl_total = 0;
 }
-/* the card's folder for a name ("/Audiobooks/Frank Herbert/Dune") */
-static void aj_dir_for(char *out, size_t n, const char *a, const char *b)
+/* the card's folder for a name ("<root>/Frank Herbert/Dune") */
+static void aj_dir_for_root(char *out, size_t n, const char *root, const char *a, const char *b)
 {
     char x[120], y[120];
     sl_pod_clean_name(x, sizeof x, a && a[0] ? a : "Unknown author");
     sl_pod_clean_name(y, sizeof y, b && b[0] ? b : "Untitled");
     if (!x[0]) snprintf(x, sizeof x, "Unknown author");
     if (!y[0]) snprintf(y, sizeof y, "Untitled");
-    snprintf(out, n, "%s/%s/%s", sl_abs_folder, x, y);
+    snprintf(out, n, "%s/%s/%s", root && root[0] ? root : sl_abs_folder, x, y);
+}
+static void aj_dir_for(char *out, size_t n, const char *a, const char *b)
+{
+    aj_dir_for_root(out, n, sl_abs_folder, a, b);
 }
 bool sl_abs_card_free(long long *bytes)
 {
@@ -1316,8 +1336,25 @@ static void aj_write_chapters(const char *item, const char *ep, const struct sl_
     else { char p[512]; if (pj_real(p, sizeof p, name)) unlink(p); }
     free(o.b);
 }
+static void aj_write_durations(const char *dir, char *const *names, const uint32_t *durs_ms, int nf)
+{
+    struct pj_buf o = { 0 };
+    int wrote = 0;
+    pj_add(&o, "ABDUR1\n");
+    for (int i = 0; i < nf; i++)
+    {
+        if (!names[i] || !names[i][0] || !durs_ms[i]) continue;
+        char sf[260];
+        pj_add(&o, "%s\t%u\n", pj_f(names[i], sf, sizeof sf), (unsigned)durs_ms[i]);
+        wrote++;
+    }
+    char rb[400];
+    snprintf(rb, sizeof rb, "%s/.ab_durations.tsv", dir);
+    if (wrote > 0 && o.b && !o.bad) pj_write(rb, o.b, o.n);
+    free(o.b);
+}
 /* the cover beside the book, for Now Playing, Files and our audiobooks */
-static void aj_folder_cover(struct aj_srv *s, const char *dir, const char *item)
+static void aj_folder_cover_ex(struct aj_srv *s, const char *dir, const char *item, volatile bool *stop)
 {
     char rb[400], real[600], url[900], hdr[AJ_TOK + 40];
     snprintf(rb, sizeof rb, "%s/cover.jpg", dir);
@@ -1331,7 +1368,7 @@ static void aj_folder_cover(struct aj_srv *s, const char *dir, const char *item)
     if (!m.b) return;
     struct sl_net_req r;
     memset(&r, 0, sizeof r);
-    r.method = "GET"; r.url = url; r.ua = SL_ABS_UA; r.headers = hdr; r.timeout_ms = 15000; r.stop = &aj.stop_job;
+    r.method = "GET"; r.url = url; r.ua = SL_ABS_UA; r.headers = hdr; r.timeout_ms = 15000; r.stop = stop;
     r.sink = pj_mem_sink; r.ctx = &m;
     int status = sl_net_http_req(&r);
     memset(hdr, 0, sizeof hdr);
@@ -1345,6 +1382,10 @@ static void aj_folder_cover(struct aj_srv *s, const char *dir, const char *item)
         pthread_mutex_unlock(&aj_lock);
     }
     free(m.b);
+}
+static void aj_folder_cover(struct aj_srv *s, const char *dir, const char *item)
+{
+    aj_folder_cover_ex(s, dir, item, &aj.stop_job);
 }
 static void aj_download(struct aj_job *j)
 {
@@ -1452,6 +1493,9 @@ static void aj_download(struct aj_job *j)
                 if (!strcmp(aj.q[i].item, j->arg) && !strcmp(aj.q[i].ep, j->arg2) && !(aj.dl_on && i == 0))
                     memmove(&aj.q[i], &aj.q[i + 1], (size_t)(--aj.n_q - i) * sizeof *aj.q);
             int idx = 0;
+            struct pj_buf dur_o = { 0 };
+            int dur_wrote = 0;
+            if (!ep) pj_add(&dur_o, "ABDUR1\n");
             for (int i = 0; i < l.n; i++)
             {
                 const struct sl_abs_item *it = ep ? ep : &l.it[i];
@@ -1464,7 +1508,7 @@ static void aj_download(struct aj_job *j)
                 f.idx = idx++;
                 f.n = nf;
                 f.size = it->size;
-                char base[160], name[200], ext[16];
+                char base[160], name[200], ext[16], fname[240];
                 const char *fn = ep ? sl_abs_s(&l, ep->narrator) : sl_abs_s(&l, it->title);
                 const char *e = sl_abs_s(&l, it->ext);
                 if (!e[0]) { e = strrchr(fn, '.'); e = e ? e : ".mp3"; }
@@ -1474,8 +1518,16 @@ static void aj_download(struct aj_job *j)
                 if (dot && !strcasecmp(dot, ext)) *dot = '\0';
                 sl_pod_clean_name(name, sizeof name, base);
                 if (!name[0]) snprintf(name, sizeof name, "Part");
-                if (nf > 1) snprintf(f.rel, sizeof f.rel, "%s/%02d %s%s", dir, f.idx + 1, name, ext);
-                else snprintf(f.rel, sizeof f.rel, "%s/%s%s", dir, name, ext);
+                int pad = nf >= 1000 ? 4 : nf >= 100 ? 3 : 2;
+                if (nf > 1) snprintf(fname, sizeof fname, "%0*d %s%s", pad, f.idx + 1, name, ext);
+                else snprintf(fname, sizeof fname, "%s%s", name, ext);
+                snprintf(f.rel, sizeof f.rel, "%s/%s", dir, fname);
+                if (!ep && it->dur_ms > 0)
+                {
+                    char sf[260];
+                    pj_add(&dur_o, "%s\t%u\n", pj_f(fname, sf, sizeof sf), (unsigned)it->dur_ms);
+                    dur_wrote++;
+                }
                 snprintf(f.title, sizeof f.title, "%s", k->title);
                 char real[600];
                 struct stat st;
@@ -1483,6 +1535,13 @@ static void aj_download(struct aj_job *j)
                 if (!there) aj_q_add(&f);
                 if (ep) break;
             }
+            if (!ep && dur_wrote > 0 && dur_o.b && !dur_o.bad)
+            {
+                char rb[400];
+                snprintf(rb, sizeof rb, "%s/.ab_durations.tsv", dir);
+                pj_write(rb, dur_o.b, dur_o.n);
+            }
+            free(dur_o.b);
             aj_books_save();
             aj_q_save();
             /* everything there already: whole now */
@@ -1891,9 +1950,11 @@ void sl_abs_online(bool up)
     }
     if (!up && aj.dl_on) aj_dl_stop(true);
     pthread_mutex_unlock(&aj_lock);
+    aj_sync_on_online(up, was);
 }
 void sl_abs_hold(bool hold)
 {
+    if (hold) aj_sync_on_hold(true);
     pthread_mutex_lock(&aj_lock);
     aj.hold = hold;
     aj.st.hold = hold;
@@ -1901,6 +1962,7 @@ void sl_abs_hold(bool hold)
     aj.st.seq++;
     if (!hold && (aj.n_q || aj.n_pend)) aj_start();
     pthread_mutex_unlock(&aj_lock);
+    if (!hold) aj_sync_on_hold(false);
 }
 void sl_abs_status(struct sl_abs_status *s)
 {
@@ -1908,13 +1970,20 @@ void sl_abs_status(struct sl_abs_status *s)
     *s = aj.st;
     pthread_mutex_unlock(&aj_lock);
 }
-bool sl_abs_busy(void) { return aj.up; }
+bool sl_abs_busy(void)
+{
+    pthread_mutex_lock(&aj_lock);
+    bool up = aj.up;
+    pthread_mutex_unlock(&aj_lock);
+    return up || aj_sync_is_busy();
+}
 void sl_abs_poll(void)
 {
     pthread_mutex_lock(&aj_lock);
     if (!aj.up && aj_pend_due()) aj_start();
     if (!aj.up && aj.n_q && aj.online && !aj.hold && aj.have_srv && (!aj.dl_retry_at || (int32_t)(aj_ms() - aj.dl_retry_at) >= 0)) aj_start();
     pthread_mutex_unlock(&aj_lock);
+    aj_sync_tick();
 }
 bool sl_abs_server(struct sl_abs_server *out)
 {
@@ -2078,9 +2147,1012 @@ bool sl_abs_art_want(const char *item)
     pthread_mutex_unlock(&aj_lock);
     return ok;
 }
+/* ---- full library sync (Audiobookshelf -> local SD Audiobooks folder, no size cap) ---- */
+static pthread_mutex_t aj_sync_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile bool aj_sync_stop_flag;
+static struct {
+    struct sl_abs_sync_cfg cfg;
+    struct sl_abs_sync_status st;
+    bool cfg_read, running, has_thread, auto_run;
+    pthread_t thread;
+    uint32_t auto_due_ms, last_done_ms;
+    int battery_pct;
+    bool charging, power_known;
+} aj_sync = { .battery_pct = -1 };
+
+struct aj_sync_ent {
+    char id[48], title[128], author[96];
+    long long size;
+    int files;
+    uint32_t dur_ms;
+};
+
+static void aj_sync_norm_dest(const char *in, char *out, size_t cap)
+{
+    char tmp[128];
+    const char *s = in ? in : "";
+    while (*s == ' ' || *s == '\t') s++;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '/')) len--;
+    size_t w = 0;
+    tmp[w++] = '/';
+    bool bad = false;
+    for (size_t i = 0; i < len && w + 1 < sizeof tmp; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|') { bad = true; break; }
+        if (c == '/' && tmp[w - 1] == '/') continue;
+        tmp[w++] = (char)c;
+    }
+    while (w > 1 && tmp[w - 1] == '/') w--;
+    tmp[w] = '\0';
+    for (const char *p = tmp; *p; p++)
+        if (p[0] == '.' && p[1] == '.' && (p == tmp || p[-1] == '/') && (p[2] == '\0' || p[2] == '/'))
+            bad = true;
+    if (bad || w <= 1) snprintf(out, cap, "/Audiobooks");
+    else snprintf(out, cap, "%s", tmp);
+}
+
+static void aj_sync_cfg_load_locked(void)
+{
+    if (aj_sync.cfg_read) return;
+    aj_sync.cfg_read = true;
+#if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
+    aj_sync.cfg.mode = SL_ABS_SYNC_OFF;
+#else
+    aj_sync.cfg.mode = SL_ABS_SYNC_WIFI;
+#endif
+    aj_sync.cfg.delete_missing = false;
+    aj_sync_norm_dest(sl_abs_folder[0] ? sl_abs_folder : "/Audiobooks", aj_sync.cfg.dest, sizeof aj_sync.cfg.dest);
+    char *b = pj_slurp(AJ_SYNC_CFG, 4096, NULL);
+    if (!b) return;
+    char *s = b, *line;
+    while ((line = strsep(&s, "\n")))
+    {
+        size_t l = strlen(line);
+        while (l > 0 && (line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = '\0';
+        if (!strncmp(line, "mode=", 5))
+        {
+            int m = atoi(line + 5);
+            if (m >= SL_ABS_SYNC_OFF && m <= SL_ABS_SYNC_CHARGE) aj_sync.cfg.mode = m;
+        }
+        else if (!strncmp(line, "delete=", 7)) aj_sync.cfg.delete_missing = atoi(line + 7) != 0;
+        else if (!strncmp(line, "dest=", 5)) aj_sync_norm_dest(line + 5, aj_sync.cfg.dest, sizeof aj_sync.cfg.dest);
+    }
+    free(b);
+}
+
+static bool aj_sync_power_ok_locked(bool is_auto)
+{
+    if (!aj_sync.power_known || aj_sync.charging) return true;
+    if (is_auto && aj_sync.cfg.mode == SL_ABS_SYNC_CHARGE) return false;
+    if (aj_sync.battery_pct >= 0 && aj_sync.battery_pct < (is_auto ? 15 : 5)) return false;
+    return true;
+}
+
+static bool aj_sync_have_space(long long need_bytes)
+{
+    if (need_bytes < 0) need_bytes = 0;
+    long long avail = 0;
+    if (!sl_abs_card_free(&avail)) return true;
+    return avail >= need_bytes + (128LL * 1024 * 1024);
+}
+
+static bool aj_sync_under_dest(const char *path, const char *dest)
+{
+    size_t dlen = strlen(dest);
+    return dlen > 1 && !strncasecmp(path, dest, dlen) && path[dlen] == '/';
+}
+
+static bool aj_sync_is_sidecar(const char *name)
+{
+    return !strcasecmp(name, "metadata.json") ||
+           !strcasecmp(name, "cover.jpg") ||
+           !strcasecmp(name, "cover.jpeg") ||
+           !strcasecmp(name, "cover.png") ||
+           !strcasecmp(name, "cover.webp");
+}
+
+static bool aj_sync_ends_part(const char *name)
+{
+    size_t n = strlen(name);
+    return n > 5 && !strcmp(name + n - 5, ".part");
+}
+
+/* Verify on disk (1 level inside real_dir): exact audio file count, zero .part files, matching byte sum. */
+static bool aj_sync_verify_dir(const char *real_dir, int want_files, long long want_bytes)
+{
+    if (want_files <= 0) return false;
+    DIR *d = opendir(real_dir);
+    if (!d) return false;
+    int files = 0;
+    long long bytes = 0;
+    bool bad = false;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL)
+    {
+        if (e->d_name[0] == '.') continue;
+        if (aj_sync_ends_part(e->d_name)) { bad = true; break; }
+        if (aj_sync_is_sidecar(e->d_name)) continue;
+        char full[768];
+        if (snprintf(full, sizeof full, "%s/%s", real_dir, e->d_name) >= (int)sizeof full) { bad = true; break; }
+        struct stat st;
+        if (stat(full, &st) != 0) { bad = true; break; }
+        if (!S_ISREG(st.st_mode)) continue;
+        files++;
+        bytes += (long long)st.st_size;
+    }
+    closedir(d);
+    if (bad || files != want_files) return false;
+    if (want_bytes > 0 && bytes != want_bytes) return false;
+    return true;
+}
+
+/* Remove leftover .part or stale files in real_dir not listed in want_names[0..nf-1] (keeping metadata.json & cover.*). */
+static void aj_sync_prune_dir(const char *real_dir, char *const *want_names, int nf)
+{
+    DIR *d = opendir(real_dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL)
+    {
+        if (e->d_name[0] == '.' || aj_sync_is_sidecar(e->d_name)) continue;
+        bool keep = false;
+        for (int i = 0; i < nf; i++)
+        {
+            if (want_names[i] && !strcmp(e->d_name, want_names[i])) { keep = true; break; }
+        }
+        if (keep) continue;
+        char full[768];
+        if (snprintf(full, sizeof full, "%s/%s", real_dir, e->d_name) >= (int)sizeof full) continue;
+        struct stat st;
+        if (lstat(full, &st) == 0 && S_ISREG(st.st_mode)) unlink(full);
+    }
+    closedir(d);
+}
+
+struct aj_sync_sink_ctx {
+    struct sl_net_req *req;
+    const char *part_path;
+    int fd;
+    bool opened, io_err;
+    long long have, written, base_done, last_report;
+};
+
+static bool aj_sync_file_sink(void *ctx, const char *data, size_t n)
+{
+    struct aj_sync_sink_ctx *c = (struct aj_sync_sink_ctx *)ctx;
+    if (aj_sync_stop_flag) return false;
+    if (!c->opened)
+    {
+        c->opened = true;
+        int st = c->req->status;
+        if (st != 200 && st != 206) return false;
+        if (st == 206 && c->have > 0)
+        {
+            c->fd = open(c->part_path, O_WRONLY | O_APPEND);
+            c->written = c->have;
+        }
+        else
+        {
+            c->fd = open(c->part_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            c->written = 0;
+        }
+        if (c->fd < 0) { c->io_err = true; return false; }
+    }
+    size_t off = 0;
+    while (off < n)
+    {
+        ssize_t w = write(c->fd, data + off, n - off);
+        if (w < 0) { if (errno == EINTR) continue; c->io_err = true; return false; }
+        off += (size_t)w;
+    }
+    c->written += (long long)n;
+    if (c->written - c->last_report >= 65536)
+    {
+        c->last_report = c->written;
+        pthread_mutex_lock(&aj_sync_lock);
+        aj_sync.st.done_bytes = c->base_done + c->written;
+        aj_sync.st.seq++;
+        pthread_mutex_unlock(&aj_sync_lock);
+    }
+    return true;
+}
+
+static bool aj_sync_ent_seen(const struct aj_sync_ent *ents, int n, const char *id)
+{
+    for (int i = 0; i < n; i++)
+        if (!strcmp(ents[i].id, id)) return true;
+    return false;
+}
+
+static bool aj_sync_ent_push(struct aj_sync_ent **ents, int *n, int *cap, const struct sl_abs_list *l, const struct sl_abs_item *it)
+{
+    const char *id = sl_abs_s(l, it->id);
+    if (!id || !id[0] || aj_sync_ent_seen(*ents, *n, id)) return true;
+    if (*n >= *cap)
+    {
+        int nc = *cap ? *cap * 2 : 64;
+        struct aj_sync_ent *na = realloc(*ents, (size_t)nc * sizeof **ents);
+        if (!na) return false;
+        *ents = na;
+        *cap = nc;
+    }
+    struct aj_sync_ent *e = &(*ents)[(*n)++];
+    memset(e, 0, sizeof *e);
+    snprintf(e->id, sizeof e->id, "%s", id);
+    snprintf(e->title, sizeof e->title, "%s", sl_abs_s(l, it->title));
+    snprintf(e->author, sizeof e->author, "%s", sl_abs_s(l, it->author));
+    e->size = it->size;
+    e->dur_ms = it->dur_ms;
+    return true;
+}
+
+static void aj_sync_set_cur(int done_b, long long done_bytes, const char *book_title, const char *file_name)
+{
+    pthread_mutex_lock(&aj_sync_lock);
+    aj_sync.st.done_books = done_b;
+    aj_sync.st.done_bytes = done_bytes;
+    if (file_name && file_name[0])
+        snprintf(aj_sync.st.cur, sizeof aj_sync.st.cur, "%s \xe2\x80\x94 %s", book_title ? book_title : "", file_name);
+    else
+        snprintf(aj_sync.st.cur, sizeof aj_sync.st.cur, "%s", book_title ? book_title : "");
+    aj_sync.st.seq++;
+    pthread_mutex_unlock(&aj_sync_lock);
+}
+
+static void *aj_sync_worker(void *unused)
+{
+    (void)unused;
+    struct aj_srv srv;
+    bool have_srv = aj_srv_copy(&srv);
+    bool online = false, hold = false;
+    pthread_mutex_lock(&aj_lock);
+    online = aj.online;
+    hold = aj.hold;
+    pthread_mutex_unlock(&aj_lock);
+
+    struct sl_abs_sync_cfg cfg;
+    bool is_auto = false;
+    pthread_mutex_lock(&aj_sync_lock);
+    aj_sync_cfg_load_locked();
+    cfg = aj_sync.cfg;
+    is_auto = aj_sync.auto_run;
+    aj_sync.st.total_books = aj_sync.st.done_books = aj_sync.st.downloaded = 0;
+    aj_sync.st.skipped = aj_sync.st.deleted = aj_sync.st.errors = 0;
+    aj_sync.st.total_bytes = aj_sync.st.done_bytes = 0;
+    aj_sync.st.cur[0] = '\0';
+    snprintf(aj_sync.st.msg, sizeof aj_sync.st.msg, "Checking server...");
+    aj_sync.st.seq++;
+    pthread_mutex_unlock(&aj_sync_lock);
+
+    char final_msg[96] = "";
+    bool ok_pass = false;
+    struct aj_sync_ent *ents = NULL;
+    int n_ents = 0, cap_ents = 0;
+    char (*libs)[64] = NULL;
+    int n_libs = 0;
+
+    char dest_real[640] = "";
+    if (!have_srv) snprintf(final_msg, sizeof final_msg, "Sign in to Audiobookshelf first");
+    else if (hold) snprintf(final_msg, sizeof final_msg, "Paused (USB mode)");
+    else if (!online) snprintf(final_msg, sizeof final_msg, "Waiting for Wi-Fi");
+    else if ((pj_mkdirs(cfg.dest), !pj_real(dest_real, sizeof dest_real, cfg.dest)) || access(dest_real, W_OK) != 0)
+        snprintf(final_msg, sizeof final_msg, "SD card unavailable");
+    else
+    {
+        /* 1. Best-effort fetch of /api/me so aj.prog has current server positions */
+        {
+            struct aj_b mb;
+            memset(&mb, 0, sizeof mb);
+            mb.mode = AB_ME;
+            (void)aj_call_ex(&srv, "GET", "/api/me", NULL, 30000, &aj_sync_stop_flag, &mb, NULL);
+        }
+
+        /* 2. Discover all book libraries */
+        int err = SL_ABS_OK;
+        struct sl_abs_list ll;
+        memset(&ll, 0, sizeof ll);
+        struct aj_b lb;
+        memset(&lb, 0, sizeof lb);
+        lb.l = &ll;
+        lb.mode = AB_LIBS;
+        if (!aj_sync_stop_flag)
+            err = aj_call_ex(&srv, "GET", "/api/libraries", NULL, 30000, &aj_sync_stop_flag, &lb, NULL);
+        if (!err && !aj_sync_stop_flag)
+        {
+            libs = calloc(ll.n > 0 ? (size_t)ll.n : 1, sizeof *libs);
+            if (!libs) err = SL_ABS_E_NOMEM;
+            else
+            {
+                for (int i = 0; i < ll.n; i++)
+                {
+                    if (ll.it[i].podcast) continue;
+                    const char *lid = sl_abs_s(&ll, ll.it[i].id);
+                    if (lid && lid[0]) snprintf(libs[n_libs++], sizeof libs[0], "%s", lid);
+                }
+            }
+        }
+        sl_abs_list_free(&ll);
+
+        /* 3. Paginate every item across every book library (no count or size limit) */
+        for (int li = 0; !err && !aj_sync_stop_flag && li < n_libs; li++)
+        {
+            char lenc[160];
+            lj_enc(lenc, sizeof lenc, libs[li]);
+            int page = 0, seen_in_lib = 0;
+            for (; !aj_sync_stop_flag; page++)
+            {
+                struct sl_abs_list il;
+                memset(&il, 0, sizeof il);
+                struct aj_b ib;
+                memset(&ib, 0, sizeof ib);
+                ib.l = &il;
+                ib.mode = AB_ITEMS;
+                char path[400];
+                snprintf(path, sizeof path, "/api/libraries/%s/items?limit=500&page=%d&sort=media.metadata.title&minified=1", lenc, page);
+                err = aj_call_ex(&srv, "GET", path, NULL, 45000, &aj_sync_stop_flag, &ib, NULL);
+                if (err) { sl_abs_list_free(&il); break; }
+                int page_n = il.n, total = il.total;
+                for (int i = 0; i < il.n; i++)
+                {
+                    if (il.it[i].kind == SL_ABS_PODCAST || il.it[i].podcast) continue;
+                    if (!aj_sync_ent_push(&ents, &n_ents, &cap_ents, &il, &il.it[i]))
+                    { err = SL_ABS_E_NOMEM; break; }
+                }
+                sl_abs_list_free(&il);
+                seen_in_lib += page_n;
+                if (err || page_n == 0 || (total > 0 && seen_in_lib >= total) || (total <= 0 && page_n < 500))
+                    break;
+            }
+        }
+
+        if (aj_sync_stop_flag) snprintf(final_msg, sizeof final_msg, "Stopped");
+        else if (err == SL_ABS_E_AUTH) snprintf(final_msg, sizeof final_msg, "Authentication failed");
+        else if (err == SL_ABS_E_HTTPS) snprintf(final_msg, sizeof final_msg, "TLS verification failed");
+        else if (err == SL_ABS_E_NOMEM) snprintf(final_msg, sizeof final_msg, "Not enough memory");
+        else if (err) snprintf(final_msg, sizeof final_msg, "Server unreachable");
+        else
+        {
+            long long total_b = 0;
+            for (int i = 0; i < n_ents; i++) if (ents[i].size > 0) total_b += ents[i].size;
+            pthread_mutex_lock(&aj_sync_lock);
+            aj_sync.st.total_books = n_ents;
+            aj_sync.st.total_bytes = total_b;
+            snprintf(aj_sync.st.msg, sizeof aj_sync.st.msg, "Syncing %d books...", n_ents);
+            aj_sync.st.seq++;
+            pthread_mutex_unlock(&aj_sync_lock);
+            sl_log("abssync: library %d books (%lld MB) -> %s", n_ents, total_b / (1024 * 1024), cfg.dest);
+
+            int done_books = 0, downloaded = 0, skipped = 0, errors = 0;
+            long long done_bytes = 0;
+            bool low_batt = false, disk_full = false;
+
+            for (int bi = 0; !aj_sync_stop_flag && bi < n_ents; bi++)
+            {
+                pthread_mutex_lock(&aj_sync_lock);
+                bool p_ok = aj_sync_power_ok_locked(is_auto);
+                pthread_mutex_unlock(&aj_sync_lock);
+                if (!p_ok) { low_batt = true; break; }
+
+                const struct aj_sync_ent *ent = &ents[bi];
+                /* Copy existing book record by value under aj_lock (never keep pointer across unlock). */
+                struct sl_abs_book bk;
+                bool have_bk = false;
+                pthread_mutex_lock(&aj_lock);
+                aj_books_load();
+                struct sl_abs_book *kp = aj_book_find(ent->id, "");
+                if (kp) { bk = *kp; have_bk = true; }
+                pthread_mutex_unlock(&aj_lock);
+
+                /* Fast skip check: 0 HTTP requests if already whole and matching on disk. */
+                if (have_bk && bk.whole && bk.dir[0] && aj_sync_under_dest(bk.dir, cfg.dest) &&
+                    (ent->size <= 0 || bk.size == ent->size))
+                {
+                    char real_dir[640];
+                    if (pj_real(real_dir, sizeof real_dir, bk.dir) && aj_sync_verify_dir(real_dir, bk.files, bk.size))
+                    {
+                        skipped++;
+                        done_books++;
+                        done_bytes += bk.size > 0 ? bk.size : (ent->size > 0 ? ent->size : 0);
+                        pthread_mutex_lock(&aj_sync_lock);
+                        aj_sync.st.done_books = done_books;
+                        aj_sync.st.skipped = skipped;
+                        aj_sync.st.done_bytes = done_bytes;
+                        aj_sync.st.seq++;
+                        pthread_mutex_unlock(&aj_sync_lock);
+                        continue;
+                    }
+                }
+
+                /* Fetch expanded book metadata, tracks and chapters (60 s timeout for large books). */
+                aj_sync_set_cur(done_books, done_bytes, ent->title[0] ? ent->title : ent->id, "");
+                struct sl_abs_list l;
+                memset(&l, 0, sizeof l);
+                struct aj_b ib;
+                memset(&ib, 0, sizeof ib);
+                ib.l = &l;
+                ib.mode = AB_ITEM;
+                char id_enc[160], ipath[400];
+                lj_enc(id_enc, sizeof id_enc, ent->id);
+                snprintf(ipath, sizeof ipath, "/api/items/%s?expanded=1", id_enc);
+                int ierr = aj_call_ex(&srv, "GET", ipath, NULL, 60000, &aj_sync_stop_flag, &ib, NULL);
+                if (aj_sync_stop_flag) { sl_abs_list_free(&l); break; }
+                if (ierr)
+                {
+                    sl_abs_list_free(&l);
+                    errors++;
+                    pthread_mutex_lock(&aj_sync_lock);
+                    aj_sync.st.errors = errors;
+                    aj_sync.st.seq++;
+                    pthread_mutex_unlock(&aj_sync_lock);
+                    if (errors >= 8) break;
+                    continue;
+                }
+
+                bool has_tracks = false;
+                for (int i = 0; i < l.n; i++) has_tracks |= (l.it[i].kind == SL_ABS_FILE);
+                int nf = 0;
+                long long book_total = 0;
+                for (int i = 0; i < l.n; i++)
+                {
+                    struct sl_abs_item *it = &l.it[i];
+                    if (it->kind == (SL_ABS_FILE | AJ_AFILE) && !has_tracks && it->finished != 2)
+                    {
+                        char u[200];
+                        snprintf(u, sizeof u, "/api/items/%s/file/%s", ent->id, sl_abs_s(&l, it->id));
+                        it->url = aj_pool(&l, u);
+                        it->kind = SL_ABS_FILE;
+                    }
+                    if (it->kind == SL_ABS_FILE && it->url && it->finished != 2)
+                    {
+                        nf++;
+                        if (it->size > 0) book_total += it->size;
+                    }
+                }
+                if (nf == 0)
+                {
+                    sl_abs_list_free(&l);
+                    skipped++;
+                    done_books++;
+                    pthread_mutex_lock(&aj_sync_lock);
+                    aj_sync.st.done_books = done_books;
+                    aj_sync.st.skipped = skipped;
+                    aj_sync.st.seq++;
+                    pthread_mutex_unlock(&aj_sync_lock);
+                    continue;
+                }
+
+                /* Choose target directory (reuse existing under cfg.dest, else <dest>/<author>/<title>). */
+                char dir[256] = "";
+                bool reg_ok = false;
+                pthread_mutex_lock(&aj_lock);
+                if (!aj.hold)
+                {
+                    aj_books_load();
+                    struct sl_abs_book *k = aj_book_find(ent->id, "");
+                    if (k && k->dir[0] && aj_sync_under_dest(k->dir, cfg.dest))
+                        snprintf(dir, sizeof dir, "%s", k->dir);
+                    else
+                    {
+                        const char *au = sl_abs_s(&l, l.head.author);
+                        const char *ti = sl_abs_s(&l, l.head.title);
+                        aj_dir_for_root(dir, sizeof dir, cfg.dest, au[0] ? au : ent->author, ti[0] ? ti : ent->title);
+                        char base_dir[256];
+                        snprintf(base_dir, sizeof base_dir, "%s", dir);
+                        for (int nth = 2; nth < 100; nth++)
+                        {
+                            bool taken = false;
+                            for (int i = 0; i < aj.n_books && !taken; i++)
+                                taken = (&aj.books[i] != k) && !strcmp(aj.books[i].dir, dir);
+                            if (!taken) break;
+                            snprintf(dir, sizeof dir, "%.240s (%d)", base_dir, nth);
+                        }
+                    }
+                    if (!k && aj.n_books < SL_ABS_BOOKS)
+                    {
+                        if (aj.n_books == aj.cap_books)
+                        {
+                            int want = aj.cap_books ? aj.cap_books * 2 : 16;
+                            struct sl_abs_book *nb = realloc(aj.books, (size_t)want * sizeof *nb);
+                            if (nb) { aj.books = nb; aj.cap_books = want; }
+                        }
+                        if (aj.n_books < aj.cap_books) { k = &aj.books[aj.n_books++]; memset(k, 0, sizeof *k); }
+                    }
+                    if (k)
+                    {
+                        snprintf(k->item, sizeof k->item, "%s", ent->id);
+                        k->episode[0] = '\0';
+                        snprintf(k->dir, sizeof k->dir, "%s", dir);
+                        snprintf(k->title, sizeof k->title, "%s", l.head.title ? sl_abs_s(&l, l.head.title) : ent->title);
+                        snprintf(k->author, sizeof k->author, "%s", l.head.author ? sl_abs_s(&l, l.head.author) : ent->author);
+                        k->dur_ms = l.head.dur_ms ? l.head.dur_ms : ent->dur_ms;
+                        k->size = book_total;
+                        k->files = nf;
+                        k->whole = false;
+                        if (!k->seen) k->seen = 1;
+                        pj_mkdirs(dir);
+                        aj_write_meta(dir, &l, NULL);
+                        aj_write_chapters(ent->id, "", &l, NULL);
+                        aj_books_save();
+                        reg_ok = true;
+                    }
+                }
+                pthread_mutex_unlock(&aj_lock);
+                if (!reg_ok)
+                {
+                    sl_abs_list_free(&l);
+                    if (aj.hold) break;
+                    errors++;
+                    continue;
+                }
+
+                aj_folder_cover_ex(&srv, dir, ent->id, &aj_sync_stop_flag);
+
+                char **want_names = calloc((size_t)nf, sizeof *want_names);
+                uint32_t *want_durs = calloc((size_t)nf, sizeof *want_durs);
+                int pad = nf >= 1000 ? 4 : nf >= 100 ? 3 : 2;
+                int idx = 0, book_errs = 0;
+                long long actual_bytes = 0, book_done_base = done_bytes;
+                const char *btitle = l.head.title ? sl_abs_s(&l, l.head.title) : ent->title;
+
+                for (int i = 0; !aj_sync_stop_flag && i < l.n; i++)
+                {
+                    const struct sl_abs_item *it = &l.it[i];
+                    if (it->kind != SL_ABS_FILE || !it->url || it->finished == 2) continue;
+
+                    pthread_mutex_lock(&aj_sync_lock);
+                    bool p_ok2 = aj_sync_power_ok_locked(is_auto);
+                    pthread_mutex_unlock(&aj_sync_lock);
+                    if (!p_ok2) { low_batt = true; break; }
+
+                    char base[160], name[200], ext[16], fname[240], rel[520], fin[768], part[780];
+                    const char *fn = sl_abs_s(&l, it->title);
+                    const char *e = sl_abs_s(&l, it->ext);
+                    if (!e[0]) { e = strrchr(fn, '.'); e = e ? e : ".mp3"; }
+                    snprintf(ext, sizeof ext, ".%s", sl_pod_clean_ext(e, "mp3"));
+                    snprintf(base, sizeof base, "%s", fn[0] ? fn : "Part");
+                    char *dot = strrchr(base, '.');
+                    if (dot && !strcasecmp(dot, ext)) *dot = '\0';
+                    sl_pod_clean_name(name, sizeof name, base);
+                    if (!name[0]) snprintf(name, sizeof name, "Part");
+                    if (nf > 1) snprintf(fname, sizeof fname, "%0*d %s%s", pad, idx + 1, name, ext);
+                    else snprintf(fname, sizeof fname, "%s%s", name, ext);
+                    if (want_names && idx < nf) want_names[idx] = strdup(fname);
+                    if (want_durs && idx < nf) want_durs[idx] = it->dur_ms;
+                    idx++;
+
+                    if (snprintf(rel, sizeof rel, "%s/%s", dir, fname) >= (int)sizeof rel ||
+                        !pj_real(fin, sizeof fin, rel) ||
+                        snprintf(part, sizeof part, "%s.part", fin) >= (int)sizeof part)
+                    { book_errs++; continue; }
+
+                    struct stat st;
+                    long long fsize = it->size;
+                    if (stat(fin, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+                        (fsize <= 0 || (long long)st.st_size == fsize))
+                    {
+                        actual_bytes += (long long)st.st_size;
+                        done_bytes += (long long)st.st_size;
+                        continue;
+                    }
+
+                    long long have = 0;
+                    if (stat(part, &st) == 0 && S_ISREG(st.st_mode))
+                    {
+                        if (fsize > 0 && (long long)st.st_size == fsize) have = fsize;
+                        else if (fsize > 0 && (long long)st.st_size < fsize) have = (long long)st.st_size;
+                        else if (fsize <= 0 && st.st_size > 0) have = (long long)st.st_size;
+                        else unlink(part);
+                    }
+
+                    long long need = (fsize > have) ? (fsize - have) : 0;
+                    if (!aj_sync_have_space(need)) { disk_full = true; break; }
+
+                    aj_sync_set_cur(done_books, done_bytes, btitle, fname);
+
+                    bool file_ok = (fsize > 0 && have == fsize);
+                    if (!file_ok)
+                    {
+                        const char *turl = sl_abs_s(&l, it->url);
+                        for (int attempt = 0; attempt < 2 && !aj_sync_stop_flag; attempt++)
+                        {
+                            char full_url[1400], hdr[AJ_TOK + 96];
+                            if (snprintf(full_url, sizeof full_url, "%s%s", srv.pub.url, turl) >= (int)sizeof full_url) break;
+                            if (have > 0)
+                                snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nRange: bytes=%lld-\r\n", srv.token, have);
+                            else
+                                snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\n", srv.token);
+
+                            struct sl_net_req dr;
+                            memset(&dr, 0, sizeof dr);
+                            struct aj_sync_sink_ctx dsc;
+                            memset(&dsc, 0, sizeof dsc);
+                            dsc.req = &dr; dsc.part_path = part; dsc.fd = -1;
+                            dsc.have = have; dsc.base_done = done_bytes; dsc.last_report = have;
+                            dr.method = "GET"; dr.url = full_url; dr.ua = SL_ABS_UA;
+                            dr.headers = hdr; dr.timeout_ms = 60000;
+                            dr.stop = &aj_sync_stop_flag;
+                            dr.sink = aj_sync_file_sink; dr.ctx = &dsc;
+                            int dcode = sl_net_http_req(&dr);
+                            memset(hdr, 0, sizeof hdr);
+                            memset(full_url, 0, sizeof full_url);
+                            if (dsc.fd >= 0) close(dsc.fd);
+
+                            if ((dcode == 401 || dcode == 403) && attempt == 0 && !srv.pub.api_token && !aj_relogin(&srv))
+                                continue;
+                            if ((dcode == 200 || dcode == 206) && !dsc.io_err &&
+                                stat(part, &st) == 0 && st.st_size > 0 &&
+                                (fsize <= 0 || (long long)st.st_size == fsize))
+                            {
+                                file_ok = true;
+                            }
+                            else if (dcode == 404 || dcode == 410 || dcode == 401 || dcode == 403)
+                            {
+                                unlink(part);
+                            }
+                            break;
+                        }
+                    }
+
+                    if (file_ok && rename(part, fin) == 0)
+                    {
+                        long long sz = (stat(fin, &st) == 0) ? (long long)st.st_size : fsize;
+                        actual_bytes += sz;
+                        done_bytes += sz;
+                    }
+                    else
+                    {
+                        book_errs++;
+                        if (aj_sync_stop_flag || book_errs >= 4) break;
+                    }
+                }
+
+                if (!aj_sync_stop_flag && !low_batt && !disk_full && book_errs == 0 && idx == nf)
+                {
+                    char real_dir[640];
+                    if (pj_real(real_dir, sizeof real_dir, dir) && want_names)
+                        aj_sync_prune_dir(real_dir, want_names, nf);
+                    if (want_names && want_durs)
+                        aj_write_durations(dir, want_names, want_durs, nf);
+
+                    long long upd_prog = 0;
+                    uint32_t p_cur = 0, p_dur = 0;
+                    bool p_fin = false;
+                    pthread_mutex_lock(&aj_lock);
+                    if (!aj.hold)
+                    {
+                        struct sl_abs_book *k = aj_book_find(ent->id, "");
+                        if (k)
+                        {
+                            k->whole = true;
+                            k->files = nf;
+                            k->size = actual_bytes;
+                            aj_books_save();
+                            aj.st.books_seq++;
+                            aj.st.seq++;
+                        }
+                    }
+                    struct aj_prog *ap = aj_prog_find(ent->id, "");
+                    if (ap && ap->upd > 0)
+                    {
+                        upd_prog = ap->upd;
+                        p_cur = ap->cur_ms;
+                        p_dur = l.head.dur_ms ? l.head.dur_ms : ent->dur_ms;
+                        p_fin = ap->fin != 0;
+                    }
+                    pthread_mutex_unlock(&aj_lock);
+                    if (upd_prog > 0) aj_pick_from(ent->id, "", p_cur, p_dur, p_fin, upd_prog, &srv);
+
+                    downloaded++;
+                    done_books++;
+                    pthread_mutex_lock(&aj_sync_lock);
+                    aj_sync.st.done_books = done_books;
+                    aj_sync.st.downloaded = downloaded;
+                    aj_sync.st.done_bytes = done_bytes;
+                    aj_sync.st.seq++;
+                    pthread_mutex_unlock(&aj_sync_lock);
+                }
+                else
+                {
+                    done_bytes = book_done_base;
+                    if (book_errs > 0)
+                    {
+                        errors += book_errs;
+                        pthread_mutex_lock(&aj_sync_lock);
+                        aj_sync.st.errors = errors;
+                        aj_sync.st.seq++;
+                        pthread_mutex_unlock(&aj_sync_lock);
+                    }
+                }
+
+                if (want_names)
+                {
+                    for (int i = 0; i < nf; i++) free(want_names[i]);
+                    free(want_names);
+                }
+                free(want_durs);
+                sl_abs_list_free(&l);
+                if (low_batt || disk_full || errors >= 8) break;
+            }
+
+            /* 4. Mirror deletions of previously-synced books no longer on server */
+            int deleted = 0;
+            if (!aj_sync_stop_flag && !low_batt && !disk_full && errors == 0)
+            {
+                ok_pass = true;
+                if (cfg.delete_missing)
+                {
+                    pthread_mutex_lock(&aj_lock);
+                    if (!aj.hold)
+                    {
+                        aj_books_load();
+                        bool changed = false;
+                        for (int i = aj.n_books - 1; i >= 0; i--)
+                        {
+                            struct sl_abs_book *k = &aj.books[i];
+                            if (k->episode[0] || !aj_sync_under_dest(k->dir, cfg.dest)) continue;
+                            if (aj_sync_ent_seen(ents, n_ents, k->item)) continue;
+                            char real[640], up[640];
+                            if (aj_rel_ok(k->dir) && pj_real(real, sizeof real, k->dir))
+                            {
+                                aj_rm_tree(real, 0);
+                                snprintf(up, sizeof up, "%s", real);
+                                char *sl = strrchr(up, '/');
+                                size_t dl = strlen(cfg.dest);
+                                if (sl && strlen(k->dir) > dl + 1 && strchr(k->dir + dl + 1, '/'))
+                                { *sl = '\0'; rmdir(up); }
+                            }
+                            char ch_name[96];
+                            snprintf(ch_name, sizeof ch_name, SL_ABS_STATE "/ch/%08x.txt", (unsigned)aj_key(k->item, k->episode));
+                            if (pj_real(real, sizeof real, ch_name)) unlink(real);
+                            memmove(&aj.books[i], &aj.books[i + 1], (size_t)(aj.n_books - i - 1) * sizeof *aj.books);
+                            aj.n_books--;
+                            deleted++;
+                            changed = true;
+                        }
+                        if (changed)
+                        {
+                            aj_books_save();
+                            aj.st.whole_seq++;
+                            aj.st.books_seq++;
+                            aj.st.seq++;
+                        }
+                    }
+                    pthread_mutex_unlock(&aj_lock);
+                }
+                if (downloaded > 0 || deleted > 0)
+                    snprintf(final_msg, sizeof final_msg, "Synced %d new%s", downloaded, deleted ? " (cleaned old)" : "");
+                else
+                    snprintf(final_msg, sizeof final_msg, "Up to date (%d books)", skipped);
+            }
+            else
+            {
+                if (disk_full) snprintf(final_msg, sizeof final_msg, "SD card almost full");
+                else if (low_batt) snprintf(final_msg, sizeof final_msg,
+                                            cfg.mode == SL_ABS_SYNC_CHARGE ? "Paused (unplugged)" : "Paused (low battery)");
+                else if (aj_sync_stop_flag) snprintf(final_msg, sizeof final_msg, "Stopped");
+                else snprintf(final_msg, sizeof final_msg, "Paused (%d errors)", errors);
+            }
+
+            pthread_mutex_lock(&aj_sync_lock);
+            aj_sync.st.done_books = done_books;
+            aj_sync.st.downloaded = downloaded;
+            aj_sync.st.skipped = skipped;
+            aj_sync.st.deleted = deleted;
+            aj_sync.st.errors = errors;
+            aj_sync.st.done_bytes = done_bytes;
+            if (downloaded > 0 || deleted > 0) aj_sync.st.lib_seq++;
+            pthread_mutex_unlock(&aj_sync_lock);
+            sl_log("abssync: done ok=%d dl=%d skip=%d del=%d err=%d (%s)",
+                   ok_pass, downloaded, skipped, deleted, errors, final_msg);
+        }
+    }
+
+    free(libs);
+    free(ents);
+    memset(&srv, 0, sizeof srv);
+
+    pthread_mutex_lock(&aj_sync_lock);
+    aj_sync.running = false;
+    aj_sync.st.running = false;
+    aj_sync.st.stopping = false;
+    aj_sync.st.cur[0] = '\0';
+    snprintf(aj_sync.st.msg, sizeof aj_sync.st.msg, "%s", final_msg);
+    if (ok_pass) aj_sync.st.last_ok_ts = (long long)time(NULL);
+    aj_sync.last_done_ms = aj_ms();
+    aj_sync.auto_due_ms = ok_pass ? 0 : (aj_ms() + 600000u);
+    aj_sync.st.seq++;
+    pthread_mutex_unlock(&aj_sync_lock);
+    return NULL;
+}
+
+static bool aj_sync_start_internal(bool is_auto)
+{
+    pthread_mutex_lock(&aj_sync_lock);
+    aj_sync_cfg_load_locked();
+    if (aj_sync.running) { pthread_mutex_unlock(&aj_sync_lock); return true; }
+    if (is_auto && (aj_sync.cfg.mode == SL_ABS_SYNC_OFF || !aj_sync_power_ok_locked(true)))
+    { pthread_mutex_unlock(&aj_sync_lock); return false; }
+    if (aj_sync.has_thread)
+    {
+        pthread_t old = aj_sync.thread;
+        aj_sync.has_thread = false;
+        pthread_mutex_unlock(&aj_sync_lock);
+        pthread_join(old, NULL);
+        pthread_mutex_lock(&aj_sync_lock);
+        if (aj_sync.running) { pthread_mutex_unlock(&aj_sync_lock); return true; }
+    }
+    aj_sync_stop_flag = false;
+    aj_sync.auto_run = is_auto;
+    aj_sync.running = true;
+    aj_sync.st.running = true;
+    aj_sync.st.stopping = false;
+    aj_sync.auto_due_ms = 0;
+    aj_sync.st.seq++;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 160 * 1024);
+    bool ok = pthread_create(&aj_sync.thread, &a, aj_sync_worker, NULL) == 0;
+    pthread_attr_destroy(&a);
+    if (ok) aj_sync.has_thread = true;
+    else { aj_sync.running = false; aj_sync.st.running = false; }
+    pthread_mutex_unlock(&aj_sync_lock);
+    return ok;
+}
+
+static void aj_sync_on_online(bool up, bool was)
+{
+    if (!up) { sl_abs_sync_stop(); return; }
+    if (up && !was)
+    {
+        pthread_mutex_lock(&aj_sync_lock);
+        aj_sync_cfg_load_locked();
+        if (aj_sync.cfg.mode != SL_ABS_SYNC_OFF && !aj_sync.running)
+            aj_sync.auto_due_ms = aj_ms() + 6000u;
+        pthread_mutex_unlock(&aj_sync_lock);
+    }
+}
+
+static void aj_sync_on_hold(bool hold)
+{
+    if (hold)
+    {
+        sl_abs_sync_stop();
+        pthread_mutex_lock(&aj_sync_lock);
+        bool has = aj_sync.has_thread;
+        pthread_t th = aj_sync.thread;
+        if (has) aj_sync.has_thread = false;
+        pthread_mutex_unlock(&aj_sync_lock);
+        if (has) pthread_join(th, NULL);
+    }
+}
+
+static void aj_sync_tick(void)
+{
+    bool online = false, hold = false, have_srv = false;
+    pthread_mutex_lock(&aj_lock);
+    online = aj.online; hold = aj.hold;
+    if (online && !hold) { aj_srv_load(); have_srv = aj.have_srv; }
+    pthread_mutex_unlock(&aj_lock);
+    if (!online || hold || !have_srv) return;
+
+    bool should_start = false;
+    uint32_t now = aj_ms();
+    pthread_mutex_lock(&aj_sync_lock);
+    aj_sync_cfg_load_locked();
+    if (!aj_sync.running && aj_sync.cfg.mode != SL_ABS_SYNC_OFF && aj_sync_power_ok_locked(true))
+    {
+        if (aj_sync.auto_due_ms && (int32_t)(now - aj_sync.auto_due_ms) >= 0)
+            should_start = true;
+        else if (aj_sync.last_done_ms && (uint32_t)(now - aj_sync.last_done_ms) >= 1800000u)
+            should_start = true;
+    }
+    pthread_mutex_unlock(&aj_sync_lock);
+    if (should_start) aj_sync_start_internal(true);
+}
+
+static bool aj_sync_is_busy(void)
+{
+    pthread_mutex_lock(&aj_sync_lock);
+    bool r = aj_sync.running;
+    pthread_mutex_unlock(&aj_sync_lock);
+    return r;
+}
+
+void sl_abs_sync_cfg_get(struct sl_abs_sync_cfg *out)
+{
+    pthread_mutex_lock(&aj_sync_lock);
+    aj_sync_cfg_load_locked();
+    if (out) *out = aj_sync.cfg;
+    pthread_mutex_unlock(&aj_sync_lock);
+}
+
+bool sl_abs_sync_cfg_set(const struct sl_abs_sync_cfg *cfg)
+{
+    if (!cfg) return false;
+    struct sl_abs_sync_cfg clean;
+    memset(&clean, 0, sizeof clean);
+    clean.mode = (cfg->mode >= SL_ABS_SYNC_OFF && cfg->mode <= SL_ABS_SYNC_CHARGE) ? cfg->mode : SL_ABS_SYNC_OFF;
+    clean.delete_missing = cfg->delete_missing;
+    aj_sync_norm_dest(cfg->dest, clean.dest, sizeof clean.dest);
+
+    char buf[512];
+    int n = snprintf(buf, sizeof buf, "mode=%d\ndelete=%d\ndest=%s\n",
+                     clean.mode, clean.delete_missing ? 1 : 0, clean.dest);
+    if (n <= 0 || n >= (int)sizeof buf) return false;
+
+    pthread_mutex_lock(&aj_lock);
+    bool hold = aj.hold;
+    pthread_mutex_unlock(&aj_lock);
+    if (hold) return false;
+
+    pj_mkdirs(SL_ABS_STATE);
+    if (!pj_write(AJ_SYNC_CFG, buf, (size_t)n)) return false;
+
+    if (strlen(clean.dest) < sizeof sl_abs_folder)
+    {
+        pthread_mutex_lock(&aj_lock);
+        snprintf(sl_abs_folder, sizeof sl_abs_folder, "%s", clean.dest);
+        pthread_mutex_unlock(&aj_lock);
+    }
+
+    pthread_mutex_lock(&aj_sync_lock);
+    aj_sync.cfg = clean;
+    aj_sync.cfg_read = true;
+    if (clean.mode != SL_ABS_SYNC_OFF && !aj_sync.running)
+        aj_sync.auto_due_ms = aj_ms() + 3000u;
+    aj_sync.st.seq++;
+    pthread_mutex_unlock(&aj_sync_lock);
+    return true;
+}
+
+void sl_abs_sync_status(struct sl_abs_sync_status *out)
+{
+    pthread_mutex_lock(&aj_sync_lock);
+    if (out) *out = aj_sync.st;
+    pthread_mutex_unlock(&aj_sync_lock);
+}
+
+bool sl_abs_sync_start(void) { return aj_sync_start_internal(false); }
+
+void sl_abs_sync_stop(void)
+{
+    aj_sync_stop_flag = true;
+    pthread_mutex_lock(&aj_sync_lock);
+    if (aj_sync.running && !aj_sync.st.stopping)
+    {
+        aj_sync.st.stopping = true;
+        aj_sync.st.seq++;
+    }
+    pthread_mutex_unlock(&aj_sync_lock);
+}
+
+void sl_abs_sync_power(int battery_pct, bool charging)
+{
+    pthread_mutex_lock(&aj_sync_lock);
+    bool was_chg = aj_sync.charging;
+    aj_sync.battery_pct = battery_pct;
+    aj_sync.charging = charging;
+    aj_sync.power_known = true;
+    if (charging && !was_chg && aj_sync.cfg_read &&
+        aj_sync.cfg.mode != SL_ABS_SYNC_OFF && !aj_sync.running)
+    {
+        aj_sync.auto_due_ms = aj_ms() + 3000u;
+    }
+    pthread_mutex_unlock(&aj_sync_lock);
+}
+
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
 void sl_abs_test_forget(void)
 {
+    aj_sync_on_hold(true);
+    pthread_mutex_lock(&aj_sync_lock);
+    aj_sync.cfg_read = false;
+    aj_sync.auto_due_ms = aj_sync.last_done_ms = 0;
+    memset(&aj_sync.st, 0, sizeof aj_sync.st);
+    pthread_mutex_unlock(&aj_sync_lock);
     for (int i = 0; i < 400 && aj.up; i++) usleep(10000);
     pthread_mutex_lock(&aj_lock);
     aj_dl_stop(true);
