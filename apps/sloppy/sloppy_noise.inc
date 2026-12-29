@@ -70,17 +70,10 @@ static void nw_flush(void)
 {
     if (!nw_dirty) return;
     nw_dirty = false;
-    char b[256], tmp[MAX_PATH];
+    char b[256];
     int len = nw_cfg_format(b, sizeof b, &nw_cfg);
     if (len <= 0) return;
-    mkdir(ROCKBOX_DIR "/gabagool");
-    snprintf(tmp, sizeof tmp, "%s.tmp", NW_FILE);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) return;
-    bool ok = write(fd, b, (size_t)len) == (ssize_t)len;
-    if (ok) ok = fsync(fd) == 0;
-    if (close(fd) < 0) ok = false;
-    if (!ok || rename(tmp, NW_FILE) < 0) remove(tmp);
+    (void)sl_atomic_write(NW_FILE, b, (size_t)len);
 }
 
 static void nw_get_more(const void **start, size_t *size)

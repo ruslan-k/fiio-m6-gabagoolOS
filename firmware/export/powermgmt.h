@@ -196,6 +196,7 @@ bool m6_charge_should_enable(int limit_pct, int soc_pct, bool cable_in, bool cur
 bool m6_power_charge_tick(int limit_pct, int gentle_on, int soc_pct, bool cable_in, bool force);
 bool m6_power_charge_enabled(void);
 void m6_power_set_dark(bool dark);
+void m6_power_set_dark_async(bool dark);
 void m6_power_restore_all(void);
 #endif
 #if ((CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE))

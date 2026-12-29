@@ -68,11 +68,19 @@ static void m6_cpu_boost_locked(void)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         return;
     int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-    if (boost_last_ns && now_ns - boost_last_ns < 60000000LL)
+    if (boost_last_ns && now_ns - boost_last_ns < 100000000LL)
         return;
     boost_last_ns = now_ns;
     ssize_t wr = write(boost_fd, "1", 1);
     (void)wr;
+}
+
+/* Exported for SloppyOS page transitions, Now Playing, Quick Panel, and dark wake. */
+void m6_cpu_boost(void)
+{
+    pthread_mutex_lock(&input_mtx);
+    m6_cpu_boost_locked();
+    pthread_mutex_unlock(&input_mtx);
 }
 
 static int scale_abs(int raw, const struct input_absinfo *abs, int max)
@@ -224,8 +232,10 @@ static void drain_evdev_locked(int first, int last)
                             touch_down = down;
                             button_bitmap = down ? (button_bitmap | BUTTON_TOUCHSCREEN)
                                                  : (button_bitmap & ~BUTTON_TOUCHSCREEN);
-                            if (down)
-                                m6_cpu_boost_locked();
+                            /* Boost on BOTH press and release: LVGL dispatches
+                             * LV_EVENT_CLICKED and runs page-build + 220 ms slide
+                             * animations AFTER finger-up. */
+                            m6_cpu_boost_locked();
                         }
                         continue;
                     }
@@ -253,6 +263,7 @@ static void drain_evdev_locked(int first, int last)
                          event.code == SYN_REPORT)
                 {
                     trail_push(true);       /* frame's position is complete */
+                    m6_cpu_boost_locked();  /* keep interactive frequency warm during drags (100 ms throttle) */
                 }
             }
         }
@@ -335,6 +346,7 @@ void touchscreen_inject(int x, int y, bool down)
     {
         button_bitmap &= ~BUTTON_TOUCHSCREEN;
         trail_push(false);
+        m6_cpu_boost_locked();
     }
     pthread_mutex_unlock(&input_mtx);
 }

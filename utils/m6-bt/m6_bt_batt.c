@@ -199,29 +199,31 @@ static size_t de_hdr(const uint8_t *p, size_t avail, uint8_t *type_out, size_t *
     if (type == 0) { *val_len = 0; return 1; }
     if (sz <= 4) {
         *val_len = (size_t)1u << sz;
-        return (1u + *val_len <= avail) ? 1 : 0;
+        return (*val_len <= avail - 1u) ? 1 : 0;
     }
     if (sz == 5) {
         if (avail < 2) return 0;
         *val_len = p[1];
-        return (2u + *val_len <= avail) ? 2 : 0;
+        return (*val_len <= avail - 2u) ? 2 : 0;
     }
     if (sz == 6) {
         if (avail < 3) return 0;
         *val_len = get_be16(&p[1]);
-        return (3u + *val_len <= avail) ? 3 : 0;
+        return (*val_len <= avail - 3u) ? 3 : 0;
     }
     if (sz == 7) {
         if (avail < 5) return 0;
         *val_len = get_be32(&p[1]);
-        return (5u + *val_len <= avail) ? 5 : 0;
+        return (*val_len <= avail - 5u) ? 5 : 0;
     }
     return 0;
 }
 
 /* Recursively find DES containing [UUID16 0x0003 (RFCOMM), uint8 <1..30>]. */
-static uint8_t sdp_find_rfcomm_ch(const uint8_t *p, size_t len)
+static uint8_t sdp_find_rfcomm_ch_depth(const uint8_t *p, size_t len, int depth)
 {
+    if (depth > 8)
+        return 0;
     size_t off = 0;
     while (off < len) {
         uint8_t t = 0;
@@ -249,13 +251,18 @@ static uint8_t sdp_find_rfcomm_ch(const uint8_t *p, size_t len)
                     }
                 }
             }
-            uint8_t found = sdp_find_rfcomm_ch(v, vlen);
+            uint8_t found = sdp_find_rfcomm_ch_depth(v, vlen, depth + 1);
             if (found)
                 return found;
         }
         off += h + vlen;
     }
     return 0;
+}
+
+static uint8_t sdp_find_rfcomm_ch(const uint8_t *p, size_t len)
+{
+    return sdp_find_rfcomm_ch_depth(p, len, 0);
 }
 
 static void sdp_send_query(struct m6_bt_batt *b, const uint8_t *cont, uint8_t cont_len)

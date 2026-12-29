@@ -383,10 +383,10 @@ static void sl_report_scrub(char *s, size_t cap)
 {
     char out[1024];
     size_t o = 0;
-    bool hosts = strstr(s, "tls: ") || strstr(s, " not reached") || strstr(s, " connected after ") || strstr(s, " could not prove who") ||
+    bool hosts = strstr(s, "tls: ") || strstr(s, "tailscale: ") || strstr(s, "mdns: ") || strstr(s, " not reached") || strstr(s, " connected after ") || strstr(s, " could not prove who") ||
                  strstr(s, "answer's head from ") || strstr(s, ": HTTP ") || strstr(s, "did not go to ") || strstr(s, "asked for again from ");
     static const char *const keys[] = { "password", "passwd", "psk", "token", "secret", "apikey", "api_key", "key",
-                                        "ssid", "user", "username", "session", "sk", "name", "email" };
+                                        "ssid", "user", "username", "session", "sk", "name", "email", "bearer", "basic", "authorization" };
     /* Bluetooth, Wi-Fi and accounts: what they quote is a device's or a network's name */
     bool quoted = !strncmp(s, "bluetooth", 9) || !strncmp(s, "btrx", 4) || !strncmp(s, "wifi", 4) ||
                   !strncmp(s, "wireless", 8) || !strncmp(s, "scrobble", 8) || !strncmp(s, "subsonic", 8) ||

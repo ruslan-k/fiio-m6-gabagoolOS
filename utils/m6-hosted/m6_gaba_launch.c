@@ -739,10 +739,47 @@ int main(int argc,char **argv) {
         if(mount(scratch, path, NULL, MS_BIND, NULL) < 0) fail("bind candidate data");
         snprintf(path, sizeof path, ROOT "/usr/data/tmp");
         directory(path);
+    } else {
+        /* Production runs with ROOT remounted read-only below so a compromised
+         * capless uid-0 player cannot overwrite /opt/gabagool/rockbox.m6,
+         * /lib/libc.so, or /usr/data/m6-bt-a2dp. Keep /usr/data writable as its
+         * own submount, then pin m6-bt-a2dp read-only on top of it. */
+        snprintf(path, sizeof path, ROOT "/usr/data");
+        directory(path);
+        if(mount(path, path, NULL, MS_BIND|MS_NOSUID|MS_NODEV, NULL) < 0) fail("bind prod data");
+        snprintf(path, sizeof path, ROOT "/usr/data/tmp");
+        directory(path);
+    }
+    /* Pin m6-bt-a2dp read-only (still executable) in both production and candidate
+     * so writable /usr/data cannot be used to tamper with the BT helper binary. */
+    {
+        struct stat bt_st;
+        snprintf(path, sizeof path, ROOT "/usr/data/m6-bt-a2dp");
+        if (lstat(path, &bt_st) == 0 && S_ISREG(bt_st.st_mode)) {
+            if (mount(path, path, NULL, MS_BIND, NULL) == 0)
+                (void)mount(NULL, path, NULL, MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV, NULL);
+        }
+    }
+    /* Private non-executable /tmp so nothing writes into the rootfs /tmp. */
+    snprintf(path, sizeof path, ROOT "/tmp");
+    directory(path);
+    (void)mount("tmpfs", path, "tmpfs", MS_NOSUID|MS_NODEV|MS_NOEXEC, "size=4m,mode=1777");
+    /* Bind-mount the trusted internal rootfs CA bundle read-only into the sandbox
+     * so TLS never has to trust a world-writable CA file on the removable SD card. */
+    if (access("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0) {
+        snprintf(path, sizeof path, ROOT "/etc/ssl");
+        directory(path);
+        snprintf(path, sizeof path, ROOT "/etc/ssl/certs");
+        directory(path);
+        snprintf(path, sizeof path, ROOT "/etc/ssl/certs/ca-certificates.crt");
+        int cfd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (cfd >= 0) close(cfd);
+        if (mount("/etc/ssl/certs/ca-certificates.crt", path, NULL, MS_BIND, NULL) == 0)
+            (void)mount(NULL, path, NULL, MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL);
     }
     /* Ensure the Bluetooth request dir exists in the active /usr/data (both
      * production and candidate after any scratch bind). */
-    if (mkdir(ROOT "/usr/data/m6-bt-req", 0775) < 0 && errno != EEXIST)
+    if (mkdir(ROOT "/usr/data/m6-bt-req", 0700) < 0 && errno != EEXIST)
         fprintf(stderr, "m6-gaba-launch: bt req dir: %s\n", strerror(errno));
     /* Test hook: the RAM image mounts the card under the old root, where the
      * chroot hides it; bind it to the path the player expects first. Support
@@ -811,19 +848,16 @@ int main(int argc,char **argv) {
            mount(NULL,p,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,0) < 0)
             fail("card read-only");
     }
-    if(candidate) {
-        /* Dropping capabilities removes CAP_DAC_OVERRIDE, but the player is
-         * still uid 0 and the installed binary is root-owned with the write
-         * bit set: ordinary permission, not a capability.  Without this a
-         * candidate bug overwrites the production player.  The scratch, the
-         * card, /sys and /proc are separate mounts and keep their own flags. */
-        /* MS_REC matters: a plain bind of the root shadows every mount made
-         * beneath it - the scratch and the card vanish, and the player reports
-         * the card as not mounted. */
-        if(mount(ROOT,ROOT,NULL,MS_BIND|MS_REC,NULL)<0)fail("root bind");
-        if(mount(NULL,ROOT,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,0)<0)
-            fail("root read-only");
-    }
+    /* Dropping capabilities removes CAP_DAC_OVERRIDE, but the player is still
+     * uid 0 and the installed binaries/libraries are root-owned with owner write
+     * bits set: ordinary DAC permission, not a capability. Remount ROOT itself
+     * read-only in ALL modes (production, candidate, self-test) so a compromised
+     * player can never modify /opt/gabagool/rockbox.m6 or /lib/libc.so.
+     * /usr/data, /data/mnt/sd_0, /run/wifi/req, /tmp, /sys and /proc are
+     * separate mounts and keep their own flags (MS_REMOUNT without MS_REC). */
+    if(mount(ROOT,ROOT,NULL,MS_BIND|MS_REC,NULL)<0)fail("root bind");
+    if(mount(NULL,ROOT,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,0)<0)
+        fail("root read-only");
     if(chroot(ROOT)<0 || chdir("/")<0)fail("chroot");
     /* Android mounts the SD as 0770 media_rw, /dev/scsc_h4_0 as 0660 bluetooth,
      * and the kernel's CONFIG_ANDROID_PARANOID_NETWORK requires AID_INET (3003)
@@ -871,15 +905,17 @@ int main(int argc,char **argv) {
     if(prctl(PR_SET_PDEATHSIG,SIGKILL)<0)fail("PDEATHSIG after credentials");
     if(write(ready[1],"R",1)!=1)fail("parent handshake");
     close(ready[1]);
+    /* Clear inherited environment so debug/test overrides (M6_CANDIDATE, M6_CMD,
+     * SL_NET_ROOT, SL_TS_STATUS_FILE, M6_PROBE_LOG, M6_NO_TIMERS, LD_PRELOAD, etc.)
+     * can never leak into a production player run. */
+    char *saved_perf = candidate ? getenv("M6_PERF_STATS") : NULL;
+    char perf_copy[16] = "";
+    if (saved_perf && saved_perf[0]) snprintf(perf_copy, sizeof perf_copy, "%s", saved_perf);
+    if (clearenv() != 0) fail("clearenv");
     setenv("HOME","/usr/data",1);setenv("TMPDIR","/usr/data/tmp",1);
     setenv("PATH","/bin:/sbin:/usr/bin:/usr/sbin",1);
-    /* The command file is a test channel.  Never inherit an authorisation:
-     * whatever started us may carry M6_CANDIDATE or M6_CMD, and a production
-     * run must not pick it up.  Only this launcher, and only for a candidate
-     * session, sets the mark - and a failure to set it stops the launch
-     * rather than silently leaving the channel off. */
-    unsetenv("M6_CANDIDATE");unsetenv("M6_CMD");
-    if(candidate&&setenv("M6_CANDIDATE","1",1))fail("candidate mark");
+    if (candidate && setenv("M6_CANDIDATE","1",1)) fail("candidate mark");
+    if (candidate && perf_copy[0]) (void)setenv("M6_PERF_STATS", perf_copy, 1);
     if(test) {
         int deathsig=0;
         if(prctl(PR_GET_PDEATHSIG,&deathsig)<0 || deathsig!=SIGKILL)fail("PDEATHSIG lost");
@@ -920,9 +956,16 @@ int main(int argc,char **argv) {
             }
         }
         if(statvfs("/sys/class/graphics/fb0/blank",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("blank sysfs writable");
-        puts("M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro raw_devices=absent backlight=fds pdeath=SIGKILL");
+        if(statvfs("/",&fs)<0 || !(fs.f_flag&ST_RDONLY))fail("rootfs not readonly");
+        if(stat("/opt/gabagool/rockbox.m6",&st)==0 && (statvfs("/opt/gabagool/rockbox.m6",&fs)<0 || !(fs.f_flag&ST_RDONLY)))fail("player binary writable");
+        if(stat("/usr/data/m6-bt-a2dp",&st)==0 && (statvfs("/usr/data/m6-bt-a2dp",&fs)<0 || !(fs.f_flag&ST_RDONLY)))fail("bt helper writable");
+        puts("M6_SANDBOX_SELF_TEST_OK pid=1 ppid=0 caps=0 no_new_privs=1 sys=ro proc=ro root=ro raw_devices=absent backlight=fds pdeath=SIGKILL");
         return 0;
     } else {
+        /* Default file creation mask: prevent world-readable/writable files
+         * (e.g. logs, metadata, backups) on the SD card from being exposed to
+         * other local uids such as adbd (uid 2000). */
+        umask(0027);
         /* The kernel-side musl via the ld-musl-armhf.so.1 symlink dies inside
          * _start (SEGV_ACCERR) on this firmware; loading the same libc
          * explicitly with a relative program path works. */

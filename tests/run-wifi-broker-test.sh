@@ -156,6 +156,32 @@ grep -q '^OK$' "$TMP/ipc/res/reply"
 grep -q '^enable_network all$' "$TEST_LOG"
 grep -q '^reconnect$' "$TEST_LOG"
 
+# Security: shell broker must reject symlinks (no arbitrary read/truncate) and embedded newlines
+printf 'DO_NOT_TOUCH_HOST_SECRET\n' > "$TMP/host-victim-sh"
+mkdir -p "$TMP/ipc/req/.tmp.105"
+printf '0' > "$TMP/ipc/req/.tmp.105/a2"
+printf 'psk' > "$TMP/ipc/req/.tmp.105/a3"
+ln -s "$TMP/host-victim-sh" "$TMP/ipc/req/.tmp.105/a4"
+mv "$TMP/ipc/req/.tmp.105" "$TMP/ipc/req/105.set_network"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    grep -q '^id=105$' "$TMP/ipc/res/reply" 2>/dev/null && break
+    sleep 0.1
+done
+grep -q '^FAIL$' "$TMP/ipc/res/reply"
+[ "$(cat "$TMP/host-victim-sh")" = "DO_NOT_TOUCH_HOST_SECRET" ]
+
+mkdir -p "$TMP/ipc/req/.tmp.106"
+printf '0' > "$TMP/ipc/req/.tmp.106/a2"
+printf 'psk\nget_network 0 psk' > "$TMP/ipc/req/.tmp.106/a3"
+printf '"abc"' > "$TMP/ipc/req/.tmp.106/a4"
+mv "$TMP/ipc/req/.tmp.106" "$TMP/ipc/req/106.set_network"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    grep -q '^id=106$' "$TMP/ipc/res/reply" 2>/dev/null && break
+    sleep 0.1
+done
+grep -q '^FAIL$' "$TMP/ipc/res/reply"
+! grep -q 'get_network' "$TEST_LOG"
+
 # 3. Test native C inotify m6-wifi-broker.c and m6-deploy-watch.c
 gcc -O2 -Wall -Wextra -Werror utils/m6-native/m6-wifi-broker.c -o "$TMP/m6-wifi-broker"
 gcc -O2 -Wall -Wextra -Werror utils/m6-native/m6-deploy-watch.c -o "$TMP/m6-deploy-watch"
@@ -238,6 +264,38 @@ try:
             break
         time.sleep(0.01)
     assert body == "id=202\nFAIL\n", f"bad reject reply: {body!r}"
+
+    # Security: symlink a4 must NEVER be read or truncated by C broker
+    victim = os.path.join(tmp, "host-victim-c")
+    open(victim, "w").write("SENSITIVE_ROOT_FILE\n")
+    sym = os.path.join(ipc, "req", ".tmp.205")
+    os.makedirs(sym)
+    open(os.path.join(sym, "a2"), "w").write("0")
+    open(os.path.join(sym, "a3"), "w").write("psk")
+    os.symlink(victim, os.path.join(sym, "a4"))
+    os.rename(sym, os.path.join(ipc, "req", "205.set_network"))
+    for _ in range(50):
+        body = open(reply_path).read()
+        if "id=205\n" in body:
+            break
+        time.sleep(0.01)
+    assert body == "id=205\nFAIL\n", f"symlink attack not rejected: {body!r}"
+    assert open(victim).read() == "SENSITIVE_ROOT_FILE\n", "victim file modified/truncated!"
+    assert not any("SENSITIVE_ROOT_FILE" in s for s in seen), seen
+
+    # Security: invalid key_mgmt and control bytes in a4 rejected
+    bad_km = os.path.join(ipc, "req", ".tmp.206")
+    os.makedirs(bad_km)
+    open(os.path.join(bad_km, "a2"), "w").write("0")
+    open(os.path.join(bad_km, "a3"), "w").write("key_mgmt")
+    open(os.path.join(bad_km, "a4"), "w").write("WPA-PSK\nGET_NETWORK 0 psk")
+    os.rename(bad_km, os.path.join(ipc, "req", "206.set_network"))
+    for _ in range(50):
+        body = open(reply_path).read()
+        if "id=206\n" in body:
+            break
+        time.sleep(0.01)
+    assert body == "id=206\nFAIL\n", f"bad key_mgmt not rejected: {body!r}"
 
     # radio_off and radio_on ops in C broker
     roff = os.path.join(ipc, "req", ".tmp.203")

@@ -26,6 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "sloppy_net.h"
+#include "sloppy_keyfiles.h"
 #include "sloppy_share.h"
 #include "sloppy_share_page.h"
 
@@ -338,18 +339,57 @@ static void sh_value(const char *h, char *out, size_t n)
     size_t l = strcspn(h, "\r\n");
     snprintf(out, n, "%.*s", (int)(l < n ? l : n - 1), h);
 }
+static bool sh_host_local(const char *host)
+{
+    if (!host || !host[0]) return false;
+    if (host[0] == '[')
+    {
+        const char *rb = strchr(host + 1, ']');
+        if (!rb || rb == host + 1) return false;
+        for (const char *p = host + 1; p < rb; p++)
+            if (!isxdigit((unsigned char)*p) && *p != ':' && *p != '.') return false;
+        if (rb[1] == '\0') return true;
+        if (rb[1] != ':' || !rb[2]) return false;
+        for (const char *p = rb + 2; *p; p++)
+            if (!isdigit((unsigned char)*p)) return false;
+        return true;
+    }
+    const char *colon = strchr(host, ':');
+    size_t hl = colon ? (size_t)(colon - host) : strlen(host);
+    if (!hl) return false;
+    if (colon)
+    {
+        if (!colon[1]) return false;
+        for (const char *p = colon + 1; *p; p++)
+            if (!isdigit((unsigned char)*p)) return false;
+    }
+    if (hl == 9 && !strncasecmp(host, "localhost", 9)) return true;
+    if (hl >= 64) return false;
+    char ip[64];
+    memcpy(ip, host, hl);
+    ip[hl] = '\0';
+    struct in_addr a;
+    return inet_pton(AF_INET, ip, &a) == 1;
+}
 /* The phone remote's rule (rm_trusted): only the page this player serves, at its own address. */
 static bool sh_foreign(const char *host, const char *origin, const char *site)
 {
     if (site[0] && strcmp(site, "same-origin") && strcmp(site, "none")) return true;
-    if (host[0])
-    {
-        size_t hl = strcspn(host, ":");
-        bool ip = hl > 0;
-        for (size_t i = 0; i < hl; i++) if (!isdigit((unsigned char)host[i]) && host[i] != '.') ip = false;
-        if (!ip && !(hl == 9 && !strncasecmp(host, "localhost", 9)) && host[0] != '[') return true;
-    }
+    if (!sh_host_local(host)) return true;
     return origin[0] && (strncmp(origin, "http://", 7) || strcmp(origin + 7, host));
+}
+static bool sh_parse_nonneg(const char *s, int base, long long *out)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s || *s == '-' || *s == '+') return false;
+    errno = 0;
+    char *end = NULL;
+    long long v = strtoll(s, &end, base);
+    if (errno == ERANGE || v < 0 || end == s) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end && *end != '\r' && *end != '\n' && *end != ';') return false;
+    *out = v;
+    return true;
 }
 /* reads the head into its own buffer; c->buf then holds only body bytes */
 static bool sh_parse(struct sh_conn *c)
@@ -384,10 +424,17 @@ static bool sh_parse(struct sh_conn *c)
     c->chunk_left = 0;
     c->tok[0] = '\0';
     char host[200] = "", origin[200] = "", site[32] = "";
+    bool seen_cl = false;
     for (char *l = strstr(sp2 + 1, "\r\n"); l; l = strstr(l + 2, "\r\n"))
     {
         const char *h = l + 2;
-        if (!strncasecmp(h, "Content-Length:", 15)) c->length = strtoll(h + 15, NULL, 10);
+        if (!strncasecmp(h, "Content-Length:", 15))
+        {
+            long long clv = 0;
+            if (seen_cl || !sh_parse_nonneg(h + 15, 10, &clv)) return false;
+            seen_cl = true;
+            c->length = clv;
+        }
         else if (!strncasecmp(h, "Transfer-Encoding:", 18) && strcasestr(h, "chunked")) c->chunked = true;
         else if (!strncasecmp(h, "Expect:", 7) && strcasestr(h, "100-continue")) c->cont = true;
         else if (!strncasecmp(h, "Cookie:", 7))
@@ -401,6 +448,7 @@ static bool sh_parse(struct sh_conn *c)
         else if (!strncasecmp(h, "Origin:", 7)) sh_value(h + 7, origin, sizeof origin);
         else if (!strncasecmp(h, "Sec-Fetch-Site:", 15)) sh_value(h + 15, site, sizeof site);
     }
+    if (seen_cl && c->chunked) return false;
     c->foreign = sh_foreign(host, origin, site);
     if (c->cont) sh_send(c->fd, "HTTP/1.1 100 Continue\r\n\r\n", 25);
     return true;
@@ -438,7 +486,9 @@ static ssize_t sh_body(struct sh_conn *c, char *out, size_t n)
             char line[64];
             if (!sh_raw_line(c, line, sizeof line)) return -1;
             if (!line[0] && !sh_raw_line(c, line, sizeof line)) return -1;   /* the CRLF after a chunk */
-            c->chunk_left = strtoll(line, NULL, 16);
+            long long clv = 0;
+            if (!sh_parse_nonneg(line, 16, &clv)) return -1;
+            c->chunk_left = clv;
             if (!c->chunk_left) { c->chunk_left = -1; sh_raw_line(c, line, sizeof line); return 0; }
         }
         ssize_t r = sh_raw(c, out, (size_t)c->chunk_left < n ? (size_t)c->chunk_left : n);
@@ -634,12 +684,20 @@ static int sh_receive(struct sh_conn *c, const char *rel, uint64_t size, const c
     sh_sha_init(&h);
     char *buf = malloc(SH_BUF);
     int code = buf ? 200 : 500;
-    uint64_t got = 0;
+    uint64_t got = 0, last_space_chk = 0;
     while (code == 200)
     {
         ssize_t r = sh_body(c, buf, SH_BUF);
         if (r < 0) { code = 500; break; }
         if (!r) break;
+        if (size && got + (uint64_t)r > size) { code = 413; break; }
+        if (got - last_space_chk >= (256ULL << 10) || last_space_chk == 0)
+        {
+            struct statvfs v;
+            if (!fstatvfs(fd, &v) && v.f_blocks && (uint64_t)v.f_bavail * (uint64_t)v.f_frsize < (32ULL << 20) + (uint64_t)r)
+            { code = 507; break; }
+            last_space_chk = got;
+        }
         pthread_mutex_lock(&sh_lock);
         bool held = sh_held, moved = gen != ss.gen;
         if (!held && !moved) { sh_st.bytes += (uint64_t)r; ss.last_ms = sh_ms(); }
@@ -701,8 +759,11 @@ static void sh_pairs_save(void)
     if (!sh_pair_path(p, sizeof p)) return;
     if (!sh_npairs) { unlink(p); return; }
     snprintf(t, sizeof t, "%s.tmp", p);
-    FILE *f = fopen(t, "w");
-    if (!f) return;
+    int fd = open(t, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    (void)fchmod(fd, 0600);
+    FILE *f = fdopen(fd, "w");
+    if (!f) { close(fd); unlink(t); return; }
     for (int i = 0; i < sh_npairs; i++) fprintf(f, "%s\n", sh_pairs[i]);
     bool ok = !fflush(f) && !fsync(fileno(f));
     if (fclose(f) || !ok || rename(t, p)) unlink(t);
@@ -744,22 +805,29 @@ static void sh_pair(struct sh_conn *c)
     }
     if (mine < 0) mine = room;
     if (mine < 0 || sh_wrong[mine].n >= SH_TRIES) st = 429;
-    else if (!sh_code[0] || strcmp(code, sh_code))
-    {
-        st = 403;
-        snprintf(sh_wrong[mine].ip, sizeof sh_wrong[mine].ip, "%s", c->ip);
-        sh_wrong[mine].n++;
-        sh_wrong[mine].at = now;
-    }
     else
     {
-        st = 200;
-        sh_wrong[mine].n = 0;
-        sh_rand(tok, sizeof tok);
-        sh_pairs_load();
-        if (sh_npairs == SH_PAIRS) { memmove(sh_pairs[0], sh_pairs[1], sizeof sh_pairs[0] * (SH_PAIRS - 1)); sh_npairs--; }
-        memcpy(sh_pairs[sh_npairs++], tok, sizeof tok);
-        sh_pairs_save();
+        size_t la = strlen(code), lb = strlen(sh_code);
+        unsigned diff = (unsigned)(la ^ lb);
+        size_t cn = la < lb ? la : lb;
+        for (size_t i = 0; i < cn; i++) diff |= (unsigned char)(code[i] ^ sh_code[i]);
+        if (!sh_code[0] || diff != 0 || la != 6)
+        {
+            st = 403;
+            snprintf(sh_wrong[mine].ip, sizeof sh_wrong[mine].ip, "%s", c->ip);
+            sh_wrong[mine].n++;
+            sh_wrong[mine].at = now;
+        }
+        else
+        {
+            st = 200;
+            sh_wrong[mine].n = 0;
+            sh_rand(tok, sizeof tok);
+            sh_pairs_load();
+            if (sh_npairs == SH_PAIRS) { memmove(sh_pairs[0], sh_pairs[1], sizeof sh_pairs[0] * (SH_PAIRS - 1)); sh_npairs--; }
+            memcpy(sh_pairs[sh_npairs++], tok, sizeof tok);
+            sh_pairs_save();
+        }
     }
     pthread_mutex_unlock(&sh_pair_lock);
     if (st != 200) { sh_json(c->fd, st, "{\"ok\":false}"); return; }
@@ -790,6 +858,13 @@ void sl_share_forget(void)
     sh_npairs = 0;
     sh_pairs_read = true;
     sh_pairs_save();
+    const char *root = sl_net_card_root();
+    if (root)
+    {
+        char rb[256];
+        snprintf(rb, sizeof rb, "%s" SL_RB_DIR, root);
+        sl_keyfiles_signed_out(rb, SL_KEYS_SHARE);
+    }
     pthread_mutex_unlock(&sh_pair_lock);
 }
 
@@ -1074,6 +1149,7 @@ static void ls_upload(struct sh_conn *c)
 }
 static void sh_ls(struct sh_conn *c)
 {
+    if (c->foreign) { sh_json(c->fd, 403, "{\"message\":\"Forbidden\"}"); return; }
     char out[512];
     if (!strcmp(c->path, "/api/localsend/v2/info") || !strcmp(c->path, "/api/localsend/v1/info"))
     { ls_info(out, sizeof out, false); sh_json(c->fd, 200, out); return; }

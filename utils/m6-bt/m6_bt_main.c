@@ -401,6 +401,10 @@ static void cb_acl_connected(struct m6_bt_hci *hci, uint16_t handle,
             m6_a2dp_start_connect(&app->a2dp);
         else
             m6_hci_authenticate(hci, handle);
+    } else if (!hci->acl_encrypted) {
+        /* Authenticate/encrypt incoming paired ACL links before any profile
+         * L2CAP channel is allowed to open. */
+        m6_hci_authenticate(hci, handle);
     }
 }
 

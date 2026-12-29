@@ -2984,11 +2984,7 @@ static void snd_out_write(void)
             len += snprintf(b + len, sizeof b - len, "%d%s", o->n[i], i + 1 < SND_OUT_NUMS ? " " : "\n");
     }
     if (len >= (int)sizeof b) { sl_log("sound by output: too long, not saved"); return; }
-    mkdir(ROCKBOX_DIR "/gabagool");
-    int fd = open(SND_OUT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    bool ok = fd >= 0 && write(fd, b, len) == len && fsync(fd) == 0;
-    if (fd >= 0 && close(fd) < 0) ok = false;
-    if (!ok || rename(SND_OUT_FILE ".tmp", SND_OUT_FILE) < 0) { remove(SND_OUT_FILE ".tmp"); sl_log("sound by output: not saved"); }
+    if (!sl_atomic_write(SND_OUT_FILE, b, (size_t)len)) sl_log("sound by output: not saved");
 }
 static struct snd_out *snd_out_find(const char *key)
 {
@@ -3085,7 +3081,11 @@ static void speed_set(int pct)
     if (!global_settings.sloppy_untouched)   /* held at 1x: kept for when it ends */
         dsp_set_timestretch((int32_t)pct * PITCH_SPEED_PRECISION);
     global_status.resume_speed = (int32_t)pct * PITCH_SPEED_PRECISION;   /* settings_startup restores it */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    status_save(false);
+#else
     status_save(true);
+#endif
 }
 static void speed_next(void)
 {

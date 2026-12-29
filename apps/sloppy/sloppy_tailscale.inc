@@ -24,7 +24,7 @@ static char ts_ui_test_msg[128];
 static char ts_ui_arg_host[128];
 static char ts_ui_arg_key[264];
 
-static lv_obj_t *ts_page_obj, *ts_page_body;
+static lv_obj_t *ts_page_obj, *ts_page_body, *ts_page_sw, *ts_page_hl, *ts_page_sl, *ts_page_tl, *ts_page_lower;
 static lv_obj_t *ts_key_obj, *ts_key_ta;
 static uint32_t ts_next_poll_ms;
 static uint32_t ts_init_at_ms;
@@ -117,6 +117,7 @@ static void *ts_worker_fn(void *p)
             r.url = url;
             r.ua = "GabagoolOS-TailscaleTest";
             r.timeout_ms = 10000;
+            r.allow_tailscale = true;
             uint32_t t0 = sl_ms();
             int code = sl_net_http_req(&r);
             uint32_t dt = sl_ms() - t0;
@@ -277,16 +278,14 @@ static void ts_fill(lv_obj_t *body)
     bool running = st.running && !strcmp(st.state, "Running");
     bool needs_login = st.enabled && !running && (!strcmp(st.state, "NeedsLogin") || st.auth_url[0]);
 
-    /* Status card */
-    lv_obj_t *card = opt_card(body, NULL, NULL);
+    /* Status card + enable switch persist across polls so the switch's knob-slide
+     * animation is never destroyed mid-flight. */
     const char *headline = !st.installed ? "Tailscale not installed" :
                            running ? "Connected" :
                            needs_login ? "Sign-in required" :
                            st.running ? st.state :
                            st.enabled ? "Waiting for Wi-Fi" : "Off";
     uint32_t hcol = running ? 0x3aa856 : needs_login ? 0xe89a1c : C_TEXT;
-    lv_obj_t *hl = text(card, headline, &ss_semibold_21, hcol);
-    lv_obj_set_width(hl, lv_pct(100));
     char sub[220] = "";
     if (running && st.dns[0] && st.ip[0])
         snprintf(sub, sizeof sub, "%s\n%s", st.dns, st.ip);
@@ -300,23 +299,50 @@ static void ts_fill(lv_obj_t *body)
         snprintf(sub, sizeof sub, "Connects automatically over Wi-Fi.");
     else
         snprintf(sub, sizeof sub, "Uses zero memory and battery while Off.");
-    lv_obj_t *sl = text(card, sub, &ss_regular_16, C_SUB);
-    lv_obj_set_width(sl, lv_pct(100));
-    lv_label_set_long_mode(sl, LV_LABEL_LONG_WRAP);
-    if (ts_ui_test_msg[0])
-    {
-        lv_obj_t *tl = text(card, ts_ui_test_msg, &ss_regular_16, C_TEXT);
-        lv_obj_set_width(tl, lv_pct(100));
-        lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
-        lv_obj_set_style_pad_top(tl, SL_SP_XS, 0);
-    }
 
-    /* Enable toggle */
-    if (st.installed)
+    if (!ts_page_lower)
     {
-        lv_obj_t *g = set_group(body, NULL);
-        set_switch(g, "Tailscale", "Userspace proxy on 127.0.0.1:1055", st.enabled, ts_toggle_cb);
+        lv_obj_clean(body);
+        lv_obj_t *card = opt_card(body, NULL, NULL);
+        ts_page_hl = text(card, headline, &ss_semibold_21, hcol);
+        lv_obj_set_width(ts_page_hl, lv_pct(100));
+        ts_page_sl = text(card, sub, &ss_regular_16, C_SUB);
+        lv_obj_set_width(ts_page_sl, lv_pct(100));
+        lv_label_set_long_mode(ts_page_sl, LV_LABEL_LONG_WRAP);
+        ts_page_tl = text(card, ts_ui_test_msg, &ss_regular_16, C_TEXT);
+        lv_obj_set_width(ts_page_tl, lv_pct(100));
+        lv_label_set_long_mode(ts_page_tl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_pad_top(ts_page_tl, SL_SP_XS, 0);
+        hidden_if_changed(ts_page_tl, !ts_ui_test_msg[0]);
+
+        ts_page_sw = NULL;
+        if (st.installed)
+        {
+            lv_obj_t *g = set_group(body, NULL);
+            ts_page_sw = set_switch(g, "Tailscale", "Userspace proxy on 127.0.0.1:1055", st.enabled, ts_toggle_cb);
+        }
+
+        ts_page_lower = box(body);
+        lv_obj_set_size(ts_page_lower, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(ts_page_lower, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(ts_page_lower, 2, 0);
     }
+    else
+    {
+        if (ts_page_hl) {
+            label_if_changed(ts_page_hl, sl_tr(headline));
+            lv_obj_set_style_text_color(ts_page_hl, lv_color_hex(hcol), 0);
+        }
+        if (ts_page_sl) label_if_changed(ts_page_sl, sub);
+        if (ts_page_tl) {
+            label_if_changed(ts_page_tl, ts_ui_test_msg);
+            hidden_if_changed(ts_page_tl, !ts_ui_test_msg[0]);
+        }
+        if (ts_page_sw && lv_obj_has_state(ts_page_sw, LV_STATE_CHECKED) != st.enabled)
+            lv_obj_set_state(ts_page_sw, LV_STATE_CHECKED, st.enabled);
+        lv_obj_clean(ts_page_lower);
+    }
+    body = ts_page_lower;
 
     /* QR Code login card */
     if (st.installed && !running && st.auth_url[0])
@@ -388,7 +414,6 @@ static void ts_refill(void)
 {
     if (!ts_page_body) return;
     int32_t y = lv_obj_get_scroll_y(ts_page_body);
-    lv_obj_clean(ts_page_body);
     ts_fill(ts_page_body);
     lv_obj_update_layout(ts_page_body);
     lv_obj_scroll_to_y(ts_page_body, y, LV_ANIM_OFF);
@@ -397,7 +422,7 @@ static void ts_refill(void)
 static void ts_page_deleted(lv_event_t *e)
 {
     if (lv_event_get_current_target(e) != ts_page_obj) return;
-    ts_page_obj = ts_page_body = NULL;
+    ts_page_obj = ts_page_body = ts_page_sw = ts_page_hl = ts_page_sl = ts_page_tl = ts_page_lower = NULL;
 }
 
 static void ts_page(void)

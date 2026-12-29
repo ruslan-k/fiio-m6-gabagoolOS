@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* ---- Mock HCI H4 transport capture ---- */
@@ -534,6 +535,7 @@ static void init_batt_ctx(struct test_ctx *ctx, const char *keypath)
     m6_batt_init(&ctx->batt, &ctx->l2, t_batt_changed, ctx);
     ctx->hci.ready = true;
     ctx->hci.acl_up = true;
+    ctx->hci.acl_encrypted = true;
     ctx->hci.acl_handle = 1;
     ctx->hci.acl_max_pkts = 8;
     ctx->hci.acl_avail_pkts = 8;
@@ -692,6 +694,127 @@ static void test_battery_protocols(void)
     unlink(keypath);
 }
 
+static void test_bt_security(void)
+{
+    char keypath[] = "/tmp/m6-bt-sec-keys-XXXXXX";
+    int kfd = mkstemp(keypath); assert(kfd >= 0); close(kfd);
+    static struct test_ctx ctx;
+    uint8_t ptype, pkt[1040];
+    size_t plen, cur;
+
+    /* 1. Link-key DB permissions must be 0600 */
+    uint8_t bd[6] = { 0x11,0x22,0x33,0x44,0x55,0x66 };
+    uint8_t lk[16] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
+    init_batt_ctx(&ctx, keypath);
+    ctx.hci.acl_up = false;
+    ctx.hci.acl_encrypted = false;
+    ctx.hci.acl_handle = 0;
+    m6_hci_key_put(&ctx.hci, bd, lk, 0x04);
+    struct stat st;
+    assert(stat(keypath, &st) == 0 && (st.st_mode & 0777) == 0600);
+
+    /* 2. Unpaired incoming HCI_EVT_CONN_REQUEST must be rejected (0x040A, reason 0x0F) */
+    ctx.hci.cmd_credits = 8;
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    uint8_t rogue_creq[13] = {
+        HCI_H4_EVT, 0x04u, 10,
+        0xAA,0xBB,0xCC,0xDD,0xEE,0xFF, /* unknown rogue BD */
+        0x04,0x04,0x24, 0x01 /* ACL */
+    };
+    m6_hci_feed_rx(&ctx.hci, rogue_creq, sizeof rogue_creq);
+    drain_tx(&ctx.hci);
+    assert(pop_tx_pkt(&cur, &ptype, pkt, &plen) && ptype == HCI_H4_CMD);
+    uint16_t op = (uint16_t)(pkt[0] | (pkt[1] << 8));
+    assert(op == 0x040Au && pkt[9] == 0x0Fu); /* Reject_Connection_Request, Unacceptable BD_ADDR */
+
+    /* 3. Unsolicited SSP IO_CAP_REQ / LINK_KEY_NOTIFY when !pairing_allowed must be rejected */
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    uint8_t io_req[9] = { HCI_H4_EVT, 0x31u, 6, 0xAA,0xBB,0xCC,0xDD,0xEE,0xFF };
+    m6_hci_feed_rx(&ctx.hci, io_req, sizeof io_req);
+    drain_tx(&ctx.hci);
+    assert(pop_tx_pkt(&cur, &ptype, pkt, &plen) && ptype == HCI_H4_CMD);
+    op = (uint16_t)(pkt[0] | (pkt[1] << 8));
+    assert(op == 0x0434u); /* IO_Capability_Request_Negative_Reply */
+
+    uint8_t bogus_lk[26] = {
+        HCI_H4_EVT, 0x18u, 23,
+        0xAA,0xBB,0xCC,0xDD,0xEE,0xFF,
+        9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9, 0x04
+    };
+    m6_hci_feed_rx(&ctx.hci, bogus_lk, sizeof bogus_lk);
+    uint8_t out_lk[16];
+    uint8_t rogue_bd[6] = { 0xFF,0xEE,0xDD,0xCC,0xBB,0xAA };
+    assert(!m6_hci_key_get(&ctx.hci, rogue_bd, out_lk, NULL));
+
+    /* 4. Unencrypted incoming L2CAP CONN_REQ for AVDTP/RFCOMM must be blocked (0x0003) */
+    init_batt_ctx(&ctx, keypath);
+    ctx.hci.acl_encrypted = false;
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    uint8_t avdtp_creq[8] = { 0x02, 7, 4,0, 0x19,0x00, 0x55,0x00 }; /* PSM 0x0019 AVDTP */
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, avdtp_creq, sizeof avdtp_creq);
+    drain_tx(&ctx.hci);
+    assert(pop_tx_pkt(&cur, &ptype, pkt, &plen) && ptype == HCI_H4_ACL);
+    /* L2CAP sig rsp: code=0x03, id=7, len=8, dcid=0, scid=0x55, result=0x0003 */
+    assert(pkt[8] == 0x03u && pkt[9] == 7u && pkt[16] == 0x03u && pkt[17] == 0x00u);
+
+    /* 5. Premature AVDTP_SI_START before OPEN must be rejected (no busy-loop DoS) */
+    init_batt_ctx(&ctx, keypath);
+    /* Open AVDTP sig channel via incoming CONN_REQ while encrypted */
+    uint8_t av_creq[8] = { 0x02, 8, 4,0, 0x19,0x00, 0x56,0x00 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, av_creq, sizeof av_creq);
+    uint8_t av_cfg[8] = { 0x04, 9, 4,0, 0x40,0x00, 0,0 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, av_cfg, sizeof av_cfg);
+    uint8_t av_crsp[10] = { 0x05, 1, 6,0, 0x40,0x00, 0,0, 0,0 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, av_crsp, sizeof av_crsp);
+    assert(ctx.a2dp.sig_ch != NULL);
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    /* Peer sends AVDTP_SI_START (0x07) while state != OPEN -> must reply REJECT (msg_type=3) */
+    uint8_t bad_start[3] = { 0x10u, 0x07u, 0x04u };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.a2dp.sig_ch->lcid, bad_start, sizeof bad_start);
+    assert(ctx.a2dp.state != A2DP_STREAMING && !ctx.streaming);
+    drain_tx(&ctx.hci);
+    assert(pop_tx_pkt(&cur, &ptype, pkt, &plen) && ptype == HCI_H4_ACL);
+    assert((pkt[8] & 0x03u) == 0x03u && (pkt[9] & 0x3Fu) == 0x07u);
+
+    /* 6. Crafted 32-bit overflow SDP header (sz=7, dl=0xFFFFFFFB) & deep nesting must not crash */
+    uint8_t sdp_creq[8] = { 0x02, 12, 4,0, 0x01,0x00, 0x57,0x00 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, sdp_creq, sizeof sdp_creq);
+    uint8_t sdp_cfg[8] = { 0x04, 13, 4,0, 0x41,0x00, 0,0 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, sdp_cfg, sizeof sdp_cfg);
+    uint8_t sdp_crsp[10] = { 0x05, 1, 6,0, 0x41,0x00, 0,0, 0,0 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, sdp_crsp, sizeof sdp_crsp);
+    /* SDP ServiceSearchAttributeRequest with 32-bit wrap payload length 0xFFFFFFFB */
+    uint8_t bad_sdp[16] = {
+        0x06, 0x00,0x09, 0x00,11,
+        0x37, 0xFF,0xFF,0xFF,0xFB, 0x19,0x11,0x0A, 0x00,0x64, 0x00
+    };
+    feed_l2cap_from_peer(&ctx.hci, 1, 0x0041, bad_sdp, sizeof bad_sdp);
+
+    /* Client-side SDP batt parser: 32-bit wrap + 16-level nesting */
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_start(&ctx.batt);
+    open_outgoing_l2(&ctx.hci, ctx.batt.sdp_ch, 0x79);
+    uint8_t bad_sdp_rsp[16] = {
+        0x07, 0x00,0x01, 0x00,9, 0x00,6,
+        0x37, 0xFF,0xFF,0xFF,0xFB, 0x08, 0x05, 0x00, 0x00
+    };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.sdp_ch->lcid, bad_sdp_rsp, sizeof bad_sdp_rsp);
+    uint8_t deep_sdp_rsp[48];
+    memset(deep_sdp_rsp, 0, sizeof deep_sdp_rsp);
+    deep_sdp_rsp[0] = 0x07; deep_sdp_rsp[2] = 0x01;
+    deep_sdp_rsp[3] = 0; deep_sdp_rsp[4] = 35;
+    deep_sdp_rsp[5] = 0; deep_sdp_rsp[6] = 32;
+    for (int d = 0; d < 16; d++) {
+        deep_sdp_rsp[7 + d * 2] = 0x35;
+        deep_sdp_rsp[8 + d * 2] = (uint8_t)(30 - d * 2);
+    }
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.sdp_ch->lcid, deep_sdp_rsp, 40);
+    assert(ctx.batt.fp_rfcomm_ch == 0);
+
+    unlink(keypath);
+    printf("  [OK] BT security hardening (ACL/SSP/L2CAP enc/AVDTP state/SDP overflow & depth/0600 DB)\n");
+}
+
 int main(void)
 {
     printf("Running clean-room m6-bt stack unit tests...\n");
@@ -699,6 +822,7 @@ int main(void)
     test_link_key_db();
     test_full_stack_flow();
     test_battery_protocols();
+    test_bt_security();
     printf("ALL m6-bt UNIT TESTS PASSED!\n");
     return 0;
 }

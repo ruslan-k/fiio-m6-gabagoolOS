@@ -164,6 +164,19 @@ out="$("$ROOT/utils/m6-native/m6-tailscale.sh" disable)"
 [ ! -e "$M6_TS_STATE_DIR/enabled" ]
 printf '%s\n' "$out" | grep -qx 'enabled=0'
 printf '%s\n' "$out" | grep -qx 'running=0'
+
+# Orphan daemon recovery: stale PID file pointing at a dead PID while an orphan
+# tailscaled holds the socket must be adopted/recovered cleanly on wifi-up/status.
+"$ROOT/utils/m6-native/m6-tailscale.sh" enable >/dev/null
+REAL_PID="$(cat "$M6_TS_RUN_DIR/tailscaled.pid")"
+[ -n "$REAL_PID" ] && kill -0 "$REAL_PID"
+echo 999999 > "$M6_TS_RUN_DIR/tailscaled.pid"
+out="$("$ROOT/utils/m6-native/m6-tailscale.sh" status)"
+printf '%s\n' "$out" | grep -qx 'running=1'
+[ "$(cat "$M6_TS_RUN_DIR/tailscaled.pid")" = "$REAL_PID" ]
+out="$("$ROOT/utils/m6-native/m6-tailscale.sh" disable)"
+printf '%s\n' "$out" | grep -qx 'running=0'
+! kill -0 "$REAL_PID" 2>/dev/null
 echo "m6-tailscale.sh OK"
 
 # ---- 3. Unit-test m6-wifi-broker.c Tailscale verbs ----
@@ -342,23 +355,26 @@ int main(int argc, char **argv)
     struct buf b;
     struct sl_net_req r;
 
-    /* 1. Direct *.ts.net via proxy */
+    /* 1. Direct *.ts.net via proxy (requires explicit allow_tailscale) */
     memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
     snprintf(url, sizeof url, "http://demo-nas.tail1234.ts.net:%d/status", up_port);
     r.method = "GET"; r.url = url; r.timeout_ms = 5000; r.sink = sink_buf; r.ctx = &b;
+    r.allow_tailscale = true;
     assert(sl_net_http_req(&r) == 200);
     assert(strstr(b.data, "tailscale") != NULL);
 
-    /* 2. Direct 100.64.0.0/10 via proxy */
+    /* 2. Direct 100.64.0.0/10 via proxy (requires explicit allow_tailscale) */
     memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
     snprintf(url, sizeof url, "http://100.64.0.42:%d/status", up_port);
     r.method = "GET"; r.url = url; r.timeout_ms = 5000; r.sink = sink_buf; r.ctx = &b;
+    r.allow_tailscale = true;
     assert(sl_net_http_req(&r) == 200);
 
     /* 3. .local fallback to matching peer *.ts.net (first call populates miss cache) */
     memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
     snprintf(url, sizeof url, "http://demo-nas.local:%d/status", up_port);
     r.method = "GET"; r.url = url; r.timeout_ms = 5000; r.sink = sink_buf; r.ctx = &b;
+    r.allow_tailscale = true;
     assert(sl_net_http_req(&r) == 200);
     assert(strstr(b.data, "tailscale") != NULL);
 
@@ -366,12 +382,47 @@ int main(int argc, char **argv)
     long t0 = mono_ms();
     memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
     r.method = "GET"; r.url = url; r.timeout_ms = 5000; r.sink = sink_buf; r.ctx = &b;
+    r.allow_tailscale = true;
     assert(sl_net_http_req(&r) == 200);
     long dt = mono_ms() - t0;
     fprintf(stderr, "second .local fallback dt=%ld ms\n", dt);
     assert(dt < 500);
 
-    /* 5. Inspect proxy observations */
+    /* 5. Security: public_only or allow_tailscale=false must NEVER route through Tailscale proxy */
+    memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
+    snprintf(url, sizeof url, "http://100.64.0.42:%d/forbidden-public", up_port);
+    r.method = "GET"; r.url = url; r.timeout_ms = 1500; r.sink = sink_buf; r.ctx = &b;
+    r.public_only = true; r.allow_tailscale = true;
+    assert(sl_net_http_req(&r) <= 0);
+
+    memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
+    snprintf(url, sizeof url, "http://demo-nas.tail1234.ts.net:%d/forbidden-no-optin", up_port);
+    r.method = "GET"; r.url = url; r.timeout_ms = 1500; r.sink = sink_buf; r.ctx = &b;
+    r.allow_tailscale = false;
+    assert(sl_net_http_req(&r) <= 0);
+
+    /* Security: self Tailscale IP/DNS must NOT be routed via proxy */
+    memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
+    snprintf(url, sizeof url, "http://100.64.0.9:%d/self-ip", up_port);
+    r.method = "GET"; r.url = url; r.timeout_ms = 1500; r.sink = sink_buf; r.ctx = &b;
+    r.allow_tailscale = true;
+    assert(sl_net_http_req(&r) <= 0);
+
+    /* Security: fake 100.64.x.y.evil.example must NOT match CGNAT IPv4 */
+    memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
+    snprintf(url, sizeof url, "http://100.64.0.42.evil.invalid:%d/x", up_port);
+    r.method = "GET"; r.url = url; r.timeout_ms = 1500; r.sink = sink_buf; r.ctx = &b;
+    r.allow_tailscale = true;
+    assert(sl_net_http_req(&r) <= 0);
+
+    /* Security: URL containing space / control characters must be rejected before CONNECT */
+    memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
+    snprintf(url, sizeof url, "http://demo-nas.tail1234.ts.net:%d/bad url", up_port);
+    r.method = "GET"; r.url = url; r.timeout_ms = 1500; r.sink = sink_buf; r.ctx = &b;
+    r.allow_tailscale = true;
+    assert(sl_net_http_req(&r) <= 0);
+
+    /* 6. Inspect proxy observations */
     memset(&b, 0, sizeof b); memset(&r, 0, sizeof r);
     snprintf(url, sizeof url, "http://127.0.0.1:%d/seen", ctl_port);
     r.method = "GET"; r.url = url; r.timeout_ms = 5000; r.sink = sink_buf; r.ctx = &b;
@@ -382,10 +433,12 @@ int main(int argc, char **argv)
     assert(strstr(b.data, expect) != NULL);
     snprintf(expect, sizeof expect, "100.64.0.42:%d", up_port);
     assert(strstr(b.data, expect) != NULL);
-    /* .local rewritten to demo-nas.tail1234.ts.net:<port> */
+    /* .local rewritten to demo-nas.tail1234.ts.net:<port>; forbidden targets never proxied */
     assert(strstr(b.data, "demo-nas.local") == NULL);
+    assert(strstr(b.data, "100.64.0.9") == NULL);
+    assert(strstr(b.data, "evil.invalid") == NULL);
 
-    printf("tailscale proxy + .local fallback test OK\n");
+    printf("tailscale proxy + .local fallback + SSRF guard test OK\n");
     return 0;
 }
 EOF

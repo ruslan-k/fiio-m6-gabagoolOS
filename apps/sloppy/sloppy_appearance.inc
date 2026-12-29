@@ -1025,7 +1025,6 @@ static void appearance_reload(void *settings_only)
 {
     sl_log("customization reload: begin (pages %d, style %d, wallpaper %d)",
            npages, global_settings.sloppy_home_style, global_settings.sloppy_home_wallpaper);
-    sl_log_flush();
     appearance_reload_pending = false;
     if (cf_is_open()) cf_close();          /* the pages live on the main screen */
     pv_close();
@@ -1074,7 +1073,6 @@ static void appearance_reload(void *settings_only)
     wall_own_trim();                     /* a wallpaper no longer shown, by whatever way it went */
     wallpaper_card_trim();
     sl_log("customization reload: complete (pages %d)", npages);
-    sl_log_flush();
 }
 
 static void appearance_reload_cb(lv_timer_t *timer)

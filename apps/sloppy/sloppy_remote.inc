@@ -9,6 +9,8 @@ static char rm_out[24 * 1024];
 static unsigned rm_cost_us, rm_cost_max_us, rm_cost_n;   /* the last answer's time on this thread, for the tests */
 static uint64_t rm_cost_sum_us;
 static lv_obj_t *rm_code;                /* the Wi-Fi page's code to scan, while it is open */
+static char rm_code_url[64];
+static bool rm_code_filled;
 
 /* the page's words: each is looked up in the player's language */
 static const char *const rm_words[] = {
@@ -386,7 +388,12 @@ static void rm_forget_cb(lv_event_t *e)
 }
 static void rm_tick(lv_timer_t *timer)
 {
-    (void)timer;
+    static bool rm_was_dark;
+    if (rm_was_dark != wallpaper_screen_dark)
+    {
+        rm_was_dark = wallpaper_screen_dark;
+        lv_timer_set_period(timer, wallpaper_screen_dark ? 500 : 50);
+    }
     char path[64], query[256], v[128];
     rm_pair_poll();
     if (!sl_net_remote_take(path, sizeof path, query, sizeof query)) return;
@@ -420,20 +427,39 @@ static void rm_tick(lv_timer_t *timer)
     rm_cost_n++;
     sl_net_remote_answer(rm_out);
 }
+static void rm_code_fill(void);
 static void rm_set(int on)
 {
     if (on && !sl_net_remote_start()) { toast_warn("The remote did not start"); return; }
     if (!on) { sl_net_remote_stop(); sl_net_remote_pair_cancel(); rm_pair_close(); }
     if (on) sl_net_remote_tint(sl_accent(), sl_ink_on(sl_accent()));
-    if (on && !rm_timer) rm_timer = lv_timer_create(rm_tick, 50, NULL);
+    if (on && !rm_timer) rm_timer = lv_timer_create(rm_tick, wallpaper_screen_dark ? 500 : 50, NULL);
     if (rm_timer) { if (on) lv_timer_resume(rm_timer); else lv_timer_pause(rm_timer); }
     rm_cov_track[0] = '\0';               /* found again, on the next ask */
-    if (rm_code) hidden_if_changed(rm_code, !on);
+    if (rm_code)
+    {
+        if (on && !rm_code_filled) rm_code_fill();
+        hidden_if_changed(rm_code, !on);
+    }
     if (on) toast("Remote on: open the address on your phone");
 }
 
 /* ---- on the player: the code to scan, inside the Wi-Fi page's Phone remote card */
-static void rm_code_deleted(lv_event_t *e) { (void)e; rm_code = NULL; }
+static void rm_code_deleted(lv_event_t *e) { (void)e; rm_code = NULL; rm_code_filled = false; }
+static void rm_code_fill(void)
+{
+    if (!rm_code || rm_code_filled || !rm_code_url[0]) return;
+    rm_code_filled = true;
+    qr_tile(rm_code, rm_code_url, 200);
+    lv_obj_t *a = text(rm_code, rm_code_url, &ss_bold_28, C_ACCENT_TXT);   /* as the transfer page writes its own */
+    lv_obj_set_style_margin_top(a, -SL_SP_S, 0);
+    lv_obj_t *n = text(rm_code, "Scan with your phone's camera. Add the page to your home screen to keep it as an app.",
+                       &ss_regular_16, C_SUB);
+    lv_obj_set_width(n, lv_pct(100));
+    lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(n, LV_TEXT_ALIGN_CENTER, 0);
+    sl_label_deep(n);
+}
 static void rm_code_row(lv_obj_t *card, const char *url)
 {
     lv_obj_t *r = box(card);
@@ -443,17 +469,11 @@ static void rm_code_row(lv_obj_t *card, const char *url)
     lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(r, SL_GUTTER, 0);
-    qr_tile(r, url, 200);
-    lv_obj_t *a = text(r, url, &ss_bold_28, C_ACCENT_TXT);   /* as the transfer page writes its own */
-    lv_obj_set_style_margin_top(a, -SL_SP_S, 0);
-    lv_obj_t *n = text(r, "Scan with your phone's camera. Add the page to your home screen to keep it as an app.",
-                       &ss_regular_16, C_SUB);
-    lv_obj_set_width(n, lv_pct(100));
-    lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(n, LV_TEXT_ALIGN_CENTER, 0);
-    sl_label_deep(n);
     set_sep(card, r, SL_INSET);
     rm_code = r;
+    rm_code_filled = false;
+    strlcpy(rm_code_url, url ? url : "", sizeof rm_code_url);
     lv_obj_add_event_cb(r, rm_code_deleted, LV_EVENT_DELETE, NULL);
-    if (!sl_net_remote_on()) lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+    if (sl_net_remote_on()) rm_code_fill();
+    else lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
 }

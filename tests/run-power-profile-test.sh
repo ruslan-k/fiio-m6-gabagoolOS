@@ -233,6 +233,10 @@ int main(int argc, char **argv)
     m6_power_set_dark(true);
     check_file(argv[3], "1\n");
     check_file(argv[4], "449000\n");
+    m6_power_set_dark_async(false);
+    check_file(argv[4], "-1\n");
+    m6_power_set_dark_async(true);
+    check_file(argv[4], "449000\n");
     m6_power_charge_tick(80, 1, 85, true, false);
     check_file(argv[1], "0\n");
     check_file(argv[2], "50\n");
@@ -247,7 +251,7 @@ int main(int argc, char **argv)
 EOF
 mkdir -p "$work/inc"
 : > "$work/inc/powermgmt-target.h"
-gcc -O2 -Wall -Wextra -Werror -D__CONFIG_H__ -D__POWER_H__ -DINIT_ATTR= -DFIIO_M6_LINUX -DHAVE_SLOPPY_UI \
+gcc -O2 -Wall -Wextra -Werror -pthread -D__CONFIG_H__ -D__POWER_H__ -DINIT_ATTR= -DFIIO_M6_LINUX -DHAVE_SLOPPY_UI \
     -I"$work/inc" -Ifirmware/export \
     "$work/chg_test.c" firmware/target/hosted/fiio/fiio_m6/powermgmt-fiio-m6.c \
     -o "$work/chg_test"

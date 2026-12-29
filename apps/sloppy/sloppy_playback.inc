@@ -1982,15 +1982,8 @@ static void eq_profile_save(const char *name)
 {
     strlcpy(eq_profile, name, sizeof eq_profile);
     eq_profile_read = true;
-    if (!name[0]) { remove(EQ_PROFILE_FILE); return; }
-    mkdir(ROCKBOX_DIR "/gabagool");
-    /* through a .tmp: emptied by a power cut, the bands would quietly
-     * turn back into octaves */
-    int fd = open(EQ_PROFILE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) return;
-    bool ok = write(fd, name, strlen(name)) == (ssize_t)strlen(name) && fsync(fd) == 0;
-    if (close(fd) < 0) ok = false;
-    if (!ok || rename(EQ_PROFILE_FILE ".tmp", EQ_PROFILE_FILE) < 0) { remove(EQ_PROFILE_FILE ".tmp"); sl_log("eq profile: not saved"); }
+    if (!name[0]) { (void)sl_atomic_write(EQ_PROFILE_FILE, NULL, 0); return; }
+    if (!sl_atomic_write(EQ_PROFILE_FILE, name, strlen(name))) sl_log("eq profile: not saved");
 }
 static bool eq_parametric(void) { eq_profile_load(); return eq_profile[0] != '\0'; }
 static bool eq_shelf(int i) { return i == 0 || i == EQ_NUM_BANDS - 1; }
@@ -2139,10 +2132,8 @@ static int eq_curve(const struct eq_band_setting *bs, bool user, struct eq_bq *o
     }
     return n;
 }
-static float eq_curve_db(const struct eq_bq *f, int n, float hz)
+static float eq_curve_db_cs(const struct eq_bq *f, int n, float c1, float s1, float c2, float s2)
 {
-    const float w = 2.0f * 3.14159265f * hz / 44100.0f;
-    const float c1 = cosf(w), s1 = sinf(w), c2 = cosf(2 * w), s2 = sinf(2 * w);
     float m = 1;
     for (int k = 0; k < n; k++, f++)
     {
@@ -2151,6 +2142,11 @@ static float eq_curve_db(const struct eq_bq *f, int n, float hz)
         m *= (nr * nr + ni * ni) / (dr * dr + di * di);
     }
     return m > 1e-30f ? 10.0f * log10f(m) : -300.0f;
+}
+static float eq_curve_db(const struct eq_bq *f, int n, float hz)
+{
+    const float w = 2.0f * 3.14159265f * hz / 44100.0f;
+    return eq_curve_db_cs(f, n, cosf(w), sinf(w), cosf(2 * w), sinf(2 * w));
 }
 static float eq_response_of(const struct eq_band_setting *bs, bool user, float f)
 {
@@ -2190,10 +2186,31 @@ static void eq_graph_draw(lv_event_t *e)
     /* the response: a soft fill to 0 dB, then the line. Each band's own
      * frequency is a point of the line too, so a Q 20 notch narrower than
      * the step shows its full depth */
+    /* Precompute the log-frequency trig LUT for the graph width once so live
+     * dot dragging evaluates the curve with zero pow()/sinf()/cosf() calls. */
+    struct eq_graph_pt { float c1, s1, c2, s2; };
+    static struct eq_graph_pt eq_lut[256];
+    static int eq_lut_gw, eq_lut_n;
+    int gw = EQ_GW;
+    if (gw > 0 && gw != eq_lut_gw)
+    {
+        int cnt = 0;
+        for (int dx = 0; dx <= gw && cnt < (int)ARRAYLEN(eq_lut); dx += 3, cnt++)
+        {
+            float f = 20.0f * (float)pow(10.0, 3.0f * (float)dx / (float)gw);
+            float w = 2.0f * 3.14159265f * f / 44100.0f;
+            eq_lut[cnt].c1 = cosf(w);
+            eq_lut[cnt].s1 = sinf(w);
+            eq_lut[cnt].c2 = cosf(2 * w);
+            eq_lut[cnt].s2 = sinf(2 * w);
+        }
+        eq_lut_gw = gw;
+        eq_lut_n = cnt;
+    }
     struct eq_bq cq[EQ_NUM_BANDS];
     int nq = eq_curve(global_settings.eq_band_settings, true, cq);
     int zero = oy + eq_y(0), px = -1, py = 0;
-    for (int x = x0; x <= x1; x += 3)
+    for (int x = x0, idx = 0; x <= x1; x += 3, idx++)
     {
         for (int i = 0; px >= 0 && i < EQ_NUM_BANDS; i++)
         {
@@ -2203,8 +2220,12 @@ static void eq_graph_draw(lv_event_t *e)
             wallpaper_line(layer, px, py, bx, by, acc, LV_OPA_COVER, 3);
             px = bx; py = by;
         }
-        float f = 20.0f * (float)pow(10.0, 3.0f * (x - x0) / (float)EQ_GW);
-        int y = oy + eq_y(eq_curve_db(cq, nq, f));
+        float db;
+        if (idx < eq_lut_n && gw == eq_lut_gw)
+            db = eq_curve_db_cs(cq, nq, eq_lut[idx].c1, eq_lut[idx].s1, eq_lut[idx].c2, eq_lut[idx].s2);
+        else
+            db = eq_curve_db(cq, nq, 20.0f * (float)pow(10.0, 3.0f * (x - x0) / (float)gw));
+        int y = oy + eq_y(db);
         if (y != zero)
             wallpaper_rect(layer, x - 1, y < zero ? y : zero, x + 1, y < zero ? zero : y, acc, 46, 0);
         if (px >= 0) wallpaper_line(layer, px, py, x, y, acc, LV_OPA_COVER, 3);
@@ -2400,13 +2421,9 @@ static void eq_mine_write(void)
         for (int i = 0; i < EQ_NUM_BANDS; i++)
             len += snprintf(b + len, sizeof b - len, "%d%s", eq_mine[k].g[i], i + 1 < EQ_NUM_BANDS ? " " : "\n");
     }
-    mkdir(ROCKBOX_DIR "/gabagool");
-    int fd = open(EQ_MINE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) { toast_warn("Could not save the preset. Check the card."); return; }
-    bool ok = write(fd, b, len) == len;
-    if (ok) ok = fsync(fd) == 0;
-    if (close(fd) < 0) ok = false;
-    if (!ok || rename(EQ_MINE_FILE ".tmp", EQ_MINE_FILE) < 0) { remove(EQ_MINE_FILE ".tmp"); toast_warn("Could not save the preset. Check the card."); }
+    if (len < 0) return;
+    if ((size_t)len >= sizeof b) len = (int)sizeof b - 1;
+    if (!sl_atomic_write(EQ_MINE_FILE, b, (size_t)len)) toast_warn("Could not save the preset. Check the card.");
 }
 static void eq_chips_fill(void);
 static void eq_mine_cb(lv_event_t *e)
@@ -5758,6 +5775,7 @@ static void qp_release(int dy, int vy)
     if (dy > H) dy = H;
     if (dy > H / 3 || vy > 500)
     {
+        m6_cpu_boost();
         if (!qp_open) sfx_play(SFX_UI_PANEL_OPEN);
         qp_open = true;
         qp_after_close = NULL;

@@ -721,7 +721,7 @@ static int st_fetch(const char *name, char *b, int *fd, uint32_t cap, uint32_t *
     memset(&r, 0, sizeof r);
     r.method = "GET"; r.url = url; r.ua = "GabagoolOS/" SL_VERSION; r.timeout_ms = 20000; r.stop = &ad.stop;
     r.sink = st_sink_cb; r.ctx = &k;
-    r.any_host = r.public_only = true;
+    r.any_host = r.public_only = r.https_only = true;
     pthread_mutex_lock(&ad_lock);
     bool go = !ad.stop && !ad.hold;
     ad.net = go;
@@ -1033,6 +1033,7 @@ bool sl_store_picture(int k) { struct st_item it; return st_at(k, &it) && it.pic
 #if SL_APPS
 bool sl_addon_data(const char *id, char *path, size_t n)
 {
+    if (!id_ok(id)) return false;
     snprintf(path, n, "%s" SL_ADDON_DATA, ad_root());
     mkdir(path, 0777);
     if ((size_t)snprintf(path, n, "%s" SL_ADDON_DATA "/%s", ad_root(), id) >= n) return false;

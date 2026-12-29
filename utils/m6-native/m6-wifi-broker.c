@@ -128,11 +128,16 @@ static bool is_digits(const char *s)
     return true;
 }
 
-static bool read_arg_file(const char *path, char *out, size_t maxlen)
+static bool read_arg_file_at(int dirfd, const char *name, char *out, size_t maxlen)
 {
     out[0] = '\0';
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return true;
+    int fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return false;
+    }
     ssize_t n = read(fd, out, maxlen + 1);
     close(fd);
     if (n <= 0) { out[0] = '\0'; return true; }
@@ -143,10 +148,40 @@ static bool read_arg_file(const char *path, char *out, size_t maxlen)
     return true;
 }
 
+static void wipe_file_fd(int fd)
+{
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 65536) {
+        unsigned char zeros[512];
+        memset(zeros, 0, sizeof zeros);
+        off_t rem = st.st_size;
+        (void)lseek(fd, 0, SEEK_SET);
+        while (rem > 0) {
+            size_t chunk = (size_t)rem < sizeof zeros ? (size_t)rem : sizeof zeros;
+            ssize_t w = write(fd, zeros, chunk);
+            if (w <= 0) break;
+            rem -= w;
+        }
+    }
+    (void)ftruncate(fd, 0);
+}
+
+static void wipe_file_at(int dirfd, const char *name)
+{
+    int fd = openat(dirfd, name, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0) {
+        wipe_file_fd(fd);
+        close(fd);
+    }
+}
+
 static void wipe_file(const char *path)
 {
-    int fd = open(path, O_WRONLY | O_TRUNC | O_CLOEXEC);
-    if (fd >= 0) close(fd);
+    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0) {
+        wipe_file_fd(fd);
+        close(fd);
+    }
 }
 
 static void write_reply(const char *base, const char *id, const char *body)
@@ -154,8 +189,10 @@ static void write_reply(const char *base, const char *id, const char *body)
     char tmp[PATH_MAX], dst[PATH_MAX];
     if (snprintf(tmp, sizeof tmp, "%s/res/.reply.tmp.%ld", base, (long)getpid()) >= (int)sizeof tmp) return;
     if (snprintf(dst, sizeof dst, "%s/res/reply", base) >= (int)sizeof dst) return;
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0640);
     if (fd < 0) return;
+    if (geteuid() == 0) (void)fchown(fd, 0, 1023);
+    (void)fchmod(fd, 0640);
     char hdr[64];
     int hn = snprintf(hdr, sizeof hdr, "id=%s\n", id);
     if (hn > 0) { ssize_t w = write(fd, hdr, (size_t)hn); (void)w; }
@@ -416,13 +453,16 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
         return false;
     if (rename(src, claim) != 0) return false;
 
-    char a2[164], a3[164], a4[516], fp[PATH_MAX];
-    bool ok2 = true, ok3 = true, ok4 = true;
-    if (snprintf(fp, sizeof fp, "%s/a2", claim) < (int)sizeof fp) ok2 = read_arg_file(fp, a2, 160);
-    if (snprintf(fp, sizeof fp, "%s/a3", claim) < (int)sizeof fp) ok3 = read_arg_file(fp, a3, 160);
-    if (snprintf(fp, sizeof fp, "%s/a4", claim) < (int)sizeof fp) {
-        ok4 = read_arg_file(fp, a4, 512);
-        wipe_file(fp);
+    char a2[164], a3[164], a4[516];
+    a2[0] = a3[0] = a4[0] = '\0';
+    bool ok2 = false, ok3 = false, ok4 = false;
+    int claim_fd = open(claim, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (claim_fd >= 0) {
+        ok2 = read_arg_file_at(claim_fd, "a2", a2, 160);
+        ok3 = read_arg_file_at(claim_fd, "a3", a3, 160);
+        ok4 = read_arg_file_at(claim_fd, "a4", a4, 512);
+        wipe_file_at(claim_fd, "a4");
+        close(claim_fd);
     }
     rm_rf(claim);
 
@@ -480,7 +520,18 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
         } else if (!strcmp(op, "set_network")) {
             bool k_ok = !strcmp(a3, "ssid") || !strcmp(a3, "psk") ||
                         !strcmp(a3, "key_mgmt") || !strcmp(a3, "scan_ssid");
-            if (is_digits(a2) && k_ok && a4[0] != '\0')
+            bool v_ok = a4[0] != '\0';
+            for (const char *p = a4; v_ok && *p; p++) {
+                unsigned char c = (unsigned char)*p;
+                if (c < 0x20 || c == 0x7f) v_ok = false;
+            }
+            if (v_ok && !strcmp(a3, "key_mgmt")) {
+                v_ok = !strcmp(a4, "NONE") || !strcmp(a4, "WPA-PSK") ||
+                       !strcmp(a4, "WPA-EAP") || !strcmp(a4, "SAE");
+            } else if (v_ok && !strcmp(a3, "scan_ssid")) {
+                v_ok = !strcmp(a4, "0") || !strcmp(a4, "1");
+            }
+            if (is_digits(a2) && k_ok && v_ok)
                 snprintf(cmd, sizeof cmd, "set_network %s %s %s", a2, a3, a4);
             else valid = false;
         } else {
@@ -590,14 +641,22 @@ int main(void)
     const char *base = getenv("M6_WIFI_IPC_DIR");
     if (!base || !base[0]) base = "/data/local/gabagool/wifi-ipc";
 
-    umask(022);
+    umask(027);
     char req_dir[PATH_MAX], res_dir[PATH_MAX];
     if (snprintf(req_dir, sizeof req_dir, "%s/req", base) >= (int)sizeof req_dir ||
         snprintf(res_dir, sizeof res_dir, "%s/res", base) >= (int)sizeof res_dir)
         return 1;
-    mkdir(base, 0775);
-    mkdir(req_dir, 0775);
-    mkdir(res_dir, 0775);
+    mkdir(base, 0755);
+    mkdir(req_dir, 0770);
+    mkdir(res_dir, 0750);
+    if (geteuid() == 0) {
+        (void)chown(base, 0, 0);
+        (void)chmod(base, 0755);
+        (void)chown(req_dir, 0, 1023);
+        (void)chmod(req_dir, 0770);
+        (void)chown(res_dir, 0, 1023);
+        (void)chmod(res_dir, 0750);
+    }
 
     if (!take_lock(base)) {
         fprintf(stderr, "m6-wifi-broker: another instance is running\n");

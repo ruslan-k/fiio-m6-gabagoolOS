@@ -18,7 +18,9 @@
  *   - Zero PCM tap activity when OFF: m6_bt_stop() unlinks /usr/data/m6-bt-pcm
  *     and pcm-m6.c gates the tap on m6_bt_get().
  */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "m6_bt.h"
 
 #include <errno.h>
@@ -67,6 +69,9 @@
 #ifndef BT_NOISE_REQ_PATH
 #define BT_NOISE_REQ_PATH "/usr/data/m6-bt-noise.req"
 #endif
+#ifndef BT_KEYS_PATH
+#define BT_KEYS_PATH     "/usr/data/m6-bt-keys.db"
+#endif
 #ifndef BT_HCI_NODE
 #define BT_HCI_NODE    "/dev/scsc_h4_0"
 #endif
@@ -77,6 +82,7 @@
 #define BT_HCI_MINOR   0
 #endif
 
+static pthread_mutex_t bt_op_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t bt_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pid_t bt_pid = -1;
 static int bt_state = M6_BT_OFF;
@@ -280,9 +286,9 @@ static bool bt_write_peer_locked(const char *mac)
     bt_copy_upper_mac(mac, norm);
     char tmp[128];
     snprintf(tmp, sizeof tmp, "%s.tmp", BT_PEER_FILE);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
-        fd = open(BT_PEER_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        fd = open(BT_PEER_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd < 0)
             return false;
         char line[20];
@@ -325,33 +331,35 @@ static void bt_note_state_locked(void)
 }
 
 /* Parse one log line emitted by m6-bt-a2dp into coarse supervisor state.
- * Never match bare "scsc": normal startup prints "btstack_uart_scsc.c" and
- * "scsc h4 open fd N".  Match explicit error strings only. */
+ * Ignore peer-controlled lines (M6_PEER_NAME) and anchor prefixes so a remote
+ * Bluetooth device name can never spoof supervisor states via log injection. */
 static void bt_fold_line_locked(const char *line)
 {
+    if (strncmp(line, "M6_PEER_NAME ", 13) == 0)
+        return;
     enum m6_bt_state st = bt_load_state();
-    if (strstr(line, "A2DP Source: Stream started"))
+    if (strncmp(line, "A2DP Source: Stream started", 27) == 0)
         st = M6_BT_STREAMING;
-    else if (strstr(line, "A2DP Source: Stream paused") ||
-             strstr(line, "A2DP Source: Stream released") ||
-             strstr(line, "A2DP Source: Signaling released") ||
-             strstr(line, "Signaling connection released") ||
-             strstr(line, "M6_BT_DISCONNECTED") ||
-             strstr(line, "M6_HANGUP") ||
-             strstr(line, "A2DP Source: Connection failed"))
+    else if (strncmp(line, "A2DP Source: Stream paused", 26) == 0 ||
+             strncmp(line, "A2DP Source: Stream released", 28) == 0 ||
+             strncmp(line, "A2DP Source: Signaling released", 31) == 0 ||
+             strncmp(line, "Signaling connection released", 29) == 0 ||
+             strncmp(line, "M6_BT_DISCONNECTED", 18) == 0 ||
+             strncmp(line, "M6_HANGUP", 9) == 0 ||
+             strncmp(line, "A2DP Source: Connection failed", 30) == 0)
         st = M6_BT_IDLE;
-    else if (strstr(line, "M6_AUTO_CONNECT") ||
-             strstr(line, "Create A2DP Source connection") ||
+    else if (strncmp(line, "M6_AUTO_CONNECT", 15) == 0 ||
+             strncmp(line, "Create A2DP Source connection", 29) == 0 ||
              strstr(line, "trying to connect"))
         st = M6_BT_CONNECTING;
-    else if (strstr(line, "BTstack up and running") ||
-             strstr(line, "HCI_STATE_WORKING")) {
+    else if (strncmp(line, "BTstack up and running", 22) == 0 ||
+             strncmp(line, "HCI_STATE_WORKING", 17) == 0) {
         if (st == M6_BT_STARTING)
             st = M6_BT_IDLE;
-    } else if (strstr(line, "scsc open failed") ||
-               strstr(line, "HCI_INIT failed") ||
-               strstr(line, "BTSTACK_EVENT_POWERON_FAILED") ||
-               strstr(line, "Unable to open"))
+    } else if (strncmp(line, "scsc open failed", 16) == 0 ||
+               strncmp(line, "HCI_INIT failed", 15) == 0 ||
+               strncmp(line, "BTSTACK_EVENT_POWERON_FAILED", 28) == 0 ||
+               strncmp(line, "Unable to open", 14) == 0)
         st = M6_BT_FAILED;
     bt_store_state(st);
 }
@@ -441,10 +449,17 @@ static void bt_ensure_fifo(void)
     (void)mkfifo(BT_PCM_FIFO, 0660);
 }
 
+/* Caller holds bt_op_mtx AND bt_mtx on entry; releases bt_mtx across the
+ * nanosleep() waitpid loop so UI m6_bt_poll() / battery / peer reads NEVER
+ * stall for up to 1.5 s while the BT helper exits. */
 static bool bt_stop_locked(void)
 {
     pid_t pid = bt_pid;
     if (pid > 0) {
+        bt_pid = -1;
+        bt_store_state(M6_BT_OFF);
+        pthread_mutex_unlock(&bt_mtx);
+
         kill(pid, SIGTERM);
         struct timespec ts = { 0, 25000000L }; /* 25 ms */
         bool reaped = false;
@@ -469,7 +484,8 @@ static bool bt_stop_locked(void)
                 break;
             }
         }
-        bt_pid = -1;
+
+        pthread_mutex_lock(&bt_mtx);
     }
     if (bt_log_fd >= 0) {
         close(bt_log_fd);
@@ -616,24 +632,30 @@ static int bt_take_req_locked(void)
 
 bool m6_bt_start(void)
 {
+    pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     bool ok = bt_start_locked();
     pthread_mutex_unlock(&bt_mtx);
+    pthread_mutex_unlock(&bt_op_mtx);
     return ok;
 }
 
 void m6_bt_stop(void)
 {
+    pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     bt_stop_locked();
     pthread_mutex_unlock(&bt_mtx);
+    pthread_mutex_unlock(&bt_op_mtx);
 }
 
 bool m6_bt_connect(const char *mac)
 {
+    pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     if (!bt_write_peer_locked(mac)) {
         pthread_mutex_unlock(&bt_mtx);
+        pthread_mutex_unlock(&bt_op_mtx);
         return false;
     }
     /* Restart cleanly so BTstack targets the newly selected peer without
@@ -642,36 +664,82 @@ bool m6_bt_connect(const char *mac)
         bt_stop_locked();
     bool ok = bt_start_locked();
     pthread_mutex_unlock(&bt_mtx);
+    pthread_mutex_unlock(&bt_op_mtx);
     return ok;
 }
 
 bool m6_bt_disconnect(void)
 {
+    pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     bool ok = bt_disconnect_locked();
     pthread_mutex_unlock(&bt_mtx);
+    pthread_mutex_unlock(&bt_op_mtx);
     return ok;
 }
 
 bool m6_bt_reconnect(void)
 {
+    pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     char mac[18];
     if (!bt_read_peer_locked(mac)) {
         pthread_mutex_unlock(&bt_mtx);
+        pthread_mutex_unlock(&bt_op_mtx);
         return false;
     }
     if (bt_check_child_locked()) {
         enum m6_bt_state st = bt_load_state();
         if (st == M6_BT_STARTING || st == M6_BT_CONNECTING || st == M6_BT_STREAMING) {
             pthread_mutex_unlock(&bt_mtx);
+            pthread_mutex_unlock(&bt_op_mtx);
             return true;
         }
         bt_stop_locked();
     }
     bool ok = bt_start_locked();
     pthread_mutex_unlock(&bt_mtx);
+    pthread_mutex_unlock(&bt_op_mtx);
     return ok;
+}
+
+static bool bt_keys_remove_locked(const char *mac)
+{
+    if (!mac || !mac[0]) {
+        return unlink(BT_KEYS_PATH) == 0;
+    }
+    FILE *in = fopen(BT_KEYS_PATH, "r");
+    if (!in)
+        return false;
+    char tmp[160];
+    snprintf(tmp, sizeof tmp, "%s.tmp", BT_KEYS_PATH);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        fclose(in);
+        return false;
+    }
+    (void)fchmod(fd, 0600);
+    FILE *out = fdopen(fd, "w");
+    if (!out) {
+        close(fd);
+        unlink(tmp);
+        fclose(in);
+        return false;
+    }
+    bool removed = false;
+    char line[256];
+    while (fgets(line, sizeof line, in)) {
+        if (bt_valid_mac(line) && strncasecmp(line, mac, 17) == 0) {
+            removed = true;
+            continue;
+        }
+        fputs(line, out);
+    }
+    fclose(in);
+    bool ok = (fflush(out) == 0 && fsync(fileno(out)) == 0);
+    if (fclose(out) != 0 || !ok || !removed || rename(tmp, BT_KEYS_PATH) != 0)
+        unlink(tmp);
+    return removed;
 }
 
 static bool bt_scan_remove_locked(const char *mac)
@@ -709,27 +777,35 @@ static bool bt_scan_remove_locked(const char *mac)
 
 bool m6_bt_forget(const char *mac)
 {
+    pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     char saved[18];
     bool had = bt_read_peer_locked(saved);
     bool match = !mac || !mac[0] || (had && strcasecmp(saved, mac) == 0);
+    bool key_rm = bt_keys_remove_locked(mac);
     if (match) {
         unlink(BT_PEER_FILE);
         bt_peer_cached[0] = '\0';
         bt_info_clear_locked(true);
-        if (bt_pid > 0)
-            bt_disconnect_locked();
+    }
+    /* If daemon is running and key/peer was removed, restart it in idle mode
+     * so the deleted link key is also purged from daemon RAM immediately. */
+    if ((match || key_rm) && bt_pid > 0) {
+        bt_stop_locked();
+        bt_start_locked();
     }
     bool scan_rm = bt_scan_remove_locked(mac);
     pthread_mutex_unlock(&bt_mtx);
-    return match || scan_rm;
+    pthread_mutex_unlock(&bt_op_mtx);
+    return match || key_rm || scan_rm;
 }
 
 bool m6_bt_scan_start(void)
 {
+    pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     unlink(BT_SCAN_RES_PATH);
-    int fd = open(BT_SCAN_REQ_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    int fd = open(BT_SCAN_REQ_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd >= 0)
         close(fd);
     bool ok;
@@ -739,6 +815,7 @@ bool m6_bt_scan_start(void)
         ok = bt_start_locked();
     }
     pthread_mutex_unlock(&bt_mtx);
+    pthread_mutex_unlock(&bt_op_mtx);
     return ok;
 }
 
@@ -839,13 +916,20 @@ bool m6_bt_set_noise(int mode)
     if (ok) {
         char tmp[160];
         snprintf(tmp, sizeof tmp, "%s.tmp", BT_NOISE_REQ_PATH);
-        FILE *f = fopen(tmp, "w");
-        if (f) {
-            fprintf(f, "%d\n", mode);
-            fflush(f);
-            fclose(f);
-            ok = (rename(tmp, BT_NOISE_REQ_PATH) == 0);
-            if (!ok) unlink(tmp);
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            FILE *f = fdopen(fd, "w");
+            if (f) {
+                fprintf(f, "%d\n", mode);
+                fflush(f);
+                fclose(f);
+                ok = (rename(tmp, BT_NOISE_REQ_PATH) == 0);
+                if (!ok) unlink(tmp);
+            } else {
+                close(fd);
+                unlink(tmp);
+                ok = false;
+            }
         } else {
             ok = false;
         }
@@ -874,14 +958,23 @@ const char *m6_bt_text(void)
 
 bool m6_bt_poll(void)
 {
+    int req = 0;
     pthread_mutex_lock(&bt_mtx);
-    int req = bt_take_req_locked();
+    req = bt_take_req_locked();
     if (req == 2) {
         bt_disconnect_locked();
     } else if (req == 1) {
-        if (bt_pid > 0)
-            bt_stop_locked();
-        bt_start_locked();
+        /* Avoid blocking UI on stop/fork if another op is in progress. */
+        pthread_mutex_unlock(&bt_mtx);
+        if (pthread_mutex_trylock(&bt_op_mtx) == 0) {
+            pthread_mutex_lock(&bt_mtx);
+            if (bt_pid > 0)
+                bt_stop_locked();
+            bt_start_locked();
+            pthread_mutex_unlock(&bt_mtx);
+            pthread_mutex_unlock(&bt_op_mtx);
+        }
+        pthread_mutex_lock(&bt_mtx);
     }
 
     if (!bt_check_child_locked()) {

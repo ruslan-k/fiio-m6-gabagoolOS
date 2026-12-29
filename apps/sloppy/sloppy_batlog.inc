@@ -22,7 +22,13 @@ struct bl_pt { int32_t t; int8_t level; uint8_t flags; uint16_t mv; };
  * 2 linked, 3 carrying music), the brightness, the panel awake, the clock. */
 #define BL_HEAD "time,level,mv,charging,screen,playing,loops,cpu_ms,wakes,wifi,bt,bright,lcd,mhz,gauge,ma,gauge_mv\n"
 static uint32_t bl_loops;                /* counted by the main loop */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+struct bl_snap { long t; int level, mv, charging, screen, playing, wifi, bt, bright; uint32_t loops; };
+static void bl_radios(int *wifi, int *bt);
+static int bl_extra_m6(const struct bl_snap *s, char *b, int n);
+#else
 static int bl_extra(char *b, int n);     /* sloppy.c, where the radios are known */
+#endif
 
 static uint32_t bl_writes;               /* lines written this session, for the tests */
 /* from the status tick: a minute since the last line? */
@@ -37,7 +43,7 @@ static uint32_t bl_writes;               /* lines written this session, for the 
 enum { BL_EMPTY, BL_READY, BL_BUSY };
 static pthread_cond_t bl_cond = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t bl_lock = PTHREAD_MUTEX_INITIALIZER;
-static char bl_line[176];                /* the writer's own, under bl_lock only */
+static struct bl_snap bl_box;            /* the writer's own, under bl_lock only */
 static int bl_state = BL_EMPTY;          /* under bl_lock, read atomically to skip the lock */
 static bool bl_up;
 static pthread_t bl_thread;
@@ -45,7 +51,7 @@ static pthread_t bl_thread;
 static bool bl_write_line(const char *b, int n)
 {
     mkdir(ROCKBOX_DIR "/gabagool");
-    int fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0666);
+    int fd = open(BL_FILE, O_WRONLY | O_APPEND | O_CREAT, 0640);
     if (fd < 0) return false;
     off_t size = lseek(fd, 0, SEEK_END);
     if (size == 0) write(fd, BL_HEAD, sizeof BL_HEAD - 1);
@@ -69,17 +75,20 @@ static void *bl_loop(void *arg)
     for (;;)
     {
         while (bl_state != BL_READY) pthread_cond_wait(&bl_cond, &bl_lock);
+        struct bl_snap s = bl_box;
         bl_state = BL_BUSY;
-        pthread_mutex_unlock(&bl_lock);  /* the writer owns bl_line: no I/O under the lock */
-        if (bl_write_line(bl_line, (int)strlen(bl_line))) __atomic_add_fetch(&bl_writes, 1, __ATOMIC_RELAXED);
+        pthread_mutex_unlock(&bl_lock);  /* sysfs reads and SD I/O run completely off the UI thread */
+        char line[192];
+        int n = bl_extra_m6(&s, line, (int)sizeof line);
+        if (n > 0 && bl_write_line(line, n < (int)sizeof line ? n : (int)sizeof line - 1))
+            __atomic_add_fetch(&bl_writes, 1, __ATOMIC_RELAXED);
         pthread_mutex_lock(&bl_lock);
         bl_state = BL_EMPTY;
     }
     return NULL;
 }
-/* the line is sent as it stands, so the sender never touches a slot the
- * writer owns; a pending line is merged in rather than dropped */
-static void bl_send(char *line)
+/* the snapshot is sent as it stands, so the UI thread does zero sysfs/SD I/O */
+static void bl_send(const struct bl_snap *snap)
 {
     if (!bl_up)
     {
@@ -90,10 +99,8 @@ static void bl_send(char *line)
         pthread_attr_destroy(&a);
         if (!bl_up) return;
     }
-    /* the line is composed outside the mailbox, so a half-written line is
-     * never handed over; a line already waiting is replaced, not queued up */
     pthread_mutex_lock(&bl_lock);
-    memcpy(bl_line, line, sizeof bl_line);
+    bl_box = *snap;
     bl_state = BL_READY;
     pthread_cond_signal(&bl_cond);
     pthread_mutex_unlock(&bl_lock);
@@ -109,11 +116,18 @@ static void bl_write(void)
 #else
     bool charging = false;
 #endif
-    char line[176];
-    int n = snprintf(line, sizeof line, "%ld,%d,%d,%d,%d,%d", (long)time(NULL), level, battery_voltage(),
-                     charging, !wallpaper_screen_dark, is_playing());
-    n += bl_extra(line + n, (int)sizeof line - n);
-    bl_send(line);
+    struct bl_snap snap = {
+        .t = (long)time(NULL),
+        .level = level,
+        .mv = battery_voltage(),
+        .charging = charging ? 1 : 0,
+        .screen = !wallpaper_screen_dark ? 1 : 0,
+        .playing = is_playing() ? 1 : 0,
+        .bright = global_settings.brightness,
+        .loops = bl_loops,
+    };
+    bl_radios(&snap.wifi, &snap.bt);
+    bl_send(&snap);
 }
 static void bl_tick(void)
 {

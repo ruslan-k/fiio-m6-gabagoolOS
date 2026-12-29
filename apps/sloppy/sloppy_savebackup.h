@@ -57,7 +57,7 @@ static bool sl_savebackup_walk(const char *from, const char *to, const char *rel
             snprintf(deeper, sizeof deeper, "%s/", sub);
             if (sl_cardmove_cache(deeper)) continue;
             if (!strcmp(deeper, "addons/") || !strcmp(deeper, "addon-data/")) continue;   /* the add-ons: big, installed again from where they came; apps, which keep something of their own, are off */
-            mkdir(b, 0777);
+            mkdir(b, 0750);
             ok = sl_savebackup_walk(a, b, deeper, r, pass);
         }
         else if (S_ISREG(st.st_mode))
@@ -176,7 +176,7 @@ static void sl_savebackup(const char *rockbox, const char *build, struct sl_save
     if (!strcmp(b, build) && !have_old) { r->why = 1; return; }
     struct statvfs v;
     if (!statvfs(rockbox, &v) && (unsigned long long)v.f_bavail * v.f_frsize < SL_SAVEBACKUP_CARD_MIN) { r->why = 3; return; }
-    mkdir(bk, 0777);
+    mkdir(bk, 0750);
     /* a copy a power cut stopped half way: ours, and of no use */
     DIR *d = opendir(bk);
     struct dirent *e;
@@ -195,15 +195,15 @@ static void sl_savebackup(const char *rockbox, const char *build, struct sl_save
     for (char *c = safe; *c; c++) if (*c == '/' || *c == ' ' || *c == ':') *c = '_';
     snprintf(r->name, sizeof r->name, "%04d-%s", sl_savebackup_next(bk), safe);
     snprintf(p, sizeof p, "%s/%s.part", bk, r->name);
-    if (mkdir(p, 0777)) { r->why = 4; return; }
+    if (mkdir(p, 0750)) { r->why = 4; return; }
     char sub[640];
     bool ok = true;
     /* the history and the lists of both folders first, then the rest, and the themes' wallpaper pictures (768 KB
      * each) in what room is left */
     for (int pass = 0; ok && pass < 3; pass++)
     {
-        if (have_new) { snprintf(sub, sizeof sub, "%s/gabagool", p); mkdir(sub, 0777); ok = sl_savebackup_walk(folder, sub, "", r, pass); }
-        if (ok && have_old) { snprintf(sub, sizeof sub, "%s/sloppy", p); mkdir(sub, 0777); ok = sl_savebackup_walk(old, sub, "", r, pass); }
+        if (have_new) { snprintf(sub, sizeof sub, "%s/gabagool", p); mkdir(sub, 0750); ok = sl_savebackup_walk(folder, sub, "", r, pass); }
+        if (ok && have_old) { snprintf(sub, sizeof sub, "%s/sloppy", p); mkdir(sub, 0750); ok = sl_savebackup_walk(old, sub, "", r, pass); }
     }
     if (!ok)
     {

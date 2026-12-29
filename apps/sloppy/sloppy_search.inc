@@ -1050,7 +1050,8 @@ static void sq_deleted(lv_event_t *e)
     sq_kbd = NULL;
     sq_drawing = false;
     sq_pls_free();
-    sq_idx_free();
+    /* Keep sq_idx cached across Search opens (validated against lib_epoch in
+     * sq_idx_ensure(), reclaimed under memory pressure in sl_mem_release()). */
     sq_kb_shown = false;
 }
 

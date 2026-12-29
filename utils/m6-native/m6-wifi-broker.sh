@@ -59,10 +59,14 @@ take_lock || { echo "m6-wifi-broker: another instance is running" >&2; exit 0; }
 trap 'rm -rf "$LOCK" 2>/dev/null' EXIT
 trap 'rm -rf "$LOCK" 2>/dev/null; exit 0' INT TERM
 
-arg() { # $1=file $2=maxlen -> prints content without trailing newlines, empty on excess
-    [ -f "$1" ] || return 0
+arg() { # $1=file $2=maxlen -> prints single-line regular file content, empty on excess/symlink/newline
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
     v=$(cat "$1" 2>/dev/null)
     [ "${#v}" -le "$2" ] || return 0
+    case "$v" in
+        *'
+'*|*''*) return 0 ;;
+    esac
     printf %s "$v"
 }
 
@@ -130,10 +134,13 @@ dhcp_kick() {
 
 reply_write() {
     # $1=id, body on stdin
+    umask 027
     {
         printf 'id=%s\n' "$1"
         cat
     } > "$B/res/.reply.tmp.$$"
+    chmod 0640 "$B/res/.reply.tmp.$$" 2>/dev/null || true
+    [ "$(id -u 2>/dev/null || echo 1)" = 0 ] && chown 0:1023 "$B/res/.reply.tmp.$$" 2>/dev/null || true
     mv -f "$B/res/.reply.tmp.$$" "$B/res/reply"
 }
 
@@ -210,8 +217,8 @@ while :; do
         a2=$(arg "$claim/a2" 160)
         a3=$(arg "$claim/a3" 160)
         a4=$(arg "$claim/a4" 512)
-        # Immediately remove credential staging files from disk before running wpa_cmd
-        [ -f "$claim/a4" ] && : > "$claim/a4" 2>/dev/null
+        # Immediately wipe and remove credential staging files from disk before running wpa_cmd
+        [ -f "$claim/a4" ] && [ ! -L "$claim/a4" ] && { dd if=/dev/zero of="$claim/a4" bs=1 count=512 conv=notrunc 2>/dev/null || true; : > "$claim/a4" 2>/dev/null; }
         rm -rf "$claim"
         valid=1
         case "$op" in
@@ -252,10 +259,9 @@ while :; do
                 TS_MGR="${M6_TS_MGR:-/usr/sbin/m6-tailscale}"
                 if [ -x "$TS_MGR" ]; then
                     kp="$B/.tskey.$$"
-                    umask 077
-                    printf '%s\n' "$a4" > "$kp"
+                    ( umask 077; printf '%s\n' "$a4" > "$kp" )
                     run_t 20 "$TS_MGR" authkey "$kp" | reply_write "$id"
-                    : > "$kp" 2>/dev/null || true
+                    [ -f "$kp" ] && [ ! -L "$kp" ] && { dd if=/dev/zero of="$kp" bs=1 count=256 conv=notrunc 2>/dev/null || true; : > "$kp" 2>/dev/null || true; }
                     rm -f "$kp" 2>/dev/null || true
                 else
                     printf 'FAIL\n' | reply_write "$id"

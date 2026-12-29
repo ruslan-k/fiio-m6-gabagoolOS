@@ -5,6 +5,7 @@
  * counters before the pids pointer. */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -60,21 +61,35 @@ _Static_assert(sizeof(struct m6_ctl_value) == 712 &&
 #define M6_CTL_TYPE_INTEGER    2
 #define M6_CTL_TYPE_ENUMERATED 3
 
+static pthread_mutex_t ctl_cache_mtx = PTHREAD_MUTEX_INITIALIZER;
+static struct m6_ctl_id ctl_ids[128];
+static uint32_t ctl_ids_used;
+static int ctl_ids_loaded;
+
 static uint32_t find_numid(int fd, const char *name)
 {
-    static struct m6_ctl_id ids[128];
-    struct m6_ctl_list list;
-
-    memset(&list, 0, sizeof list);
-    list.pids = ids;
-    list.space = sizeof ids / sizeof ids[0];
-    if (ioctl(fd, M6_CTL_LIST, &list) < 0)
-        return 0;
-
-    for (uint32_t i = 0; i < list.used && i < list.space; i++)
-        if (!strcmp((const char *)ids[i].name, name))
-            return ids[i].numid;
-    return 0;
+    pthread_mutex_lock(&ctl_cache_mtx);
+    if (!ctl_ids_loaded)
+    {
+        struct m6_ctl_list list;
+        memset(&list, 0, sizeof list);
+        list.pids = ctl_ids;
+        list.space = sizeof ctl_ids / sizeof ctl_ids[0];
+        if (ioctl(fd, M6_CTL_LIST, &list) == 0)
+        {
+            ctl_ids_used = list.used < list.space ? list.used : list.space;
+            ctl_ids_loaded = 1;
+        }
+    }
+    uint32_t found = 0;
+    for (uint32_t i = 0; i < ctl_ids_used; i++)
+        if (!strcmp((const char *)ctl_ids[i].name, name))
+        {
+            found = ctl_ids[i].numid;
+            break;
+        }
+    pthread_mutex_unlock(&ctl_cache_mtx);
+    return found;
 }
 
 static int write_value(int fd, uint32_t numid, int32_t value, uint32_t count)

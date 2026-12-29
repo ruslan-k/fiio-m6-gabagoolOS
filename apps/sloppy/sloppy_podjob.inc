@@ -2354,16 +2354,16 @@ void sl_pod_status(struct sl_pod_status *s)
 }
 bool sl_pod_busy(void)
 {
-    pthread_mutex_lock(&pj_lock);
-    bool up = pj.up;
-    pthread_mutex_unlock(&pj_lock);
-    return up;
+    return __atomic_load_n(&pj.up, __ATOMIC_ACQUIRE);
 }
 void sl_pod_poll(void)
 {
-    pthread_mutex_lock(&pj_lock);
-    if (!pj.up && pj.n_q && pj.online && !pj.hold) pj_start();
-    pthread_mutex_unlock(&pj_lock);
+    if (!__atomic_load_n(&pj.up, __ATOMIC_ACQUIRE))
+    {
+        pthread_mutex_lock(&pj_lock);
+        if (!pj.up && pj.n_q && pj.online && !pj.hold) pj_start();
+        pthread_mutex_unlock(&pj_lock);
+    }
 }
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
 /* the tests' fresh start: what is in memory goes, the files are read again */

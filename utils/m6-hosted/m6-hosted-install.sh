@@ -581,8 +581,11 @@ fi
 for sc in autostart.sh start-player.sh m6-wifi-broker.sh power-profile.sh soak-monitor.sh start-sshd.sh; do
     install_bin "$STAGE_DIR/gabagool/\$sc" "$BASE_DIR/\$sc" 0755
 done
-chown 0:1023 "$BASE_DIR/wifi-ipc" "$BASE_DIR/wifi-ipc/req" "$BASE_DIR/wifi-ipc/res"
-chmod 0775 "$BASE_DIR/wifi-ipc" "$BASE_DIR/wifi-ipc/req" "$BASE_DIR/wifi-ipc/res"
+chown 0:0 "$BASE_DIR/wifi-ipc"
+chmod 0755 "$BASE_DIR/wifi-ipc"
+chown 0:1023 "$BASE_DIR/wifi-ipc/req" "$BASE_DIR/wifi-ipc/res"
+chmod 0770 "$BASE_DIR/wifi-ipc/req"
+chmod 0750 "$BASE_DIR/wifi-ipc/res"
 
 mkdir -p /data/adb/post-fs-data.d /data/adb/service.d
 install_bin "$STAGE_DIR/adb/post-fs-data.d/50-m6-wpa-reply.sh" /data/adb/post-fs-data.d/50-m6-wpa-reply.sh 0755

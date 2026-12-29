@@ -72,7 +72,7 @@ static bool start(const char *build)
 }
 static void live(void) { for (int i = 0; i < 4; i++) put(j(G, keys[i]), good[i]); put(G "plays.dat", "history"); }
 /* a copy as 1.6.4 and 1.6.5 made them, keys in; what else is in it has names close to the keys' */
-static const char *const others[] = { "plays.dat", "keys.bin", "radio.txt", "podcasts/shows.tsv", "lastfm.tsv", "scrobble.tsv", "listenbrainz.token.bak",
+static const char *const others[] = { "plays.dat", "radio.txt", "podcasts/shows.tsv", "lastfm.tsv", "scrobble.tsv", "listenbrainz.token.bak",
                                       "my-listenbrainz.token", "lastfm.session.older10", "subsonic/prefs.txt", "subsonic/queue.tsv", "abs/progress.tsv", "abs/servers.tsv",
                                       "server.tsv", "subsonic/server.tsv", "notes/listenbrainz.token" };
 static void copy_165(const char *folder)
@@ -96,12 +96,29 @@ int main(void)
 
     fresh("1 a new copy");
     live(); put(G LB ".tmp", good[0]); put(G LFM ".older1", good[1]);
-    put(G "keys.bin", "app's"); put(G "radio.txt", "stations"); put(G "podcasts/shows.tsv", "PODS1\nshow\n"); put(G "subsonic/prefs.txt", "SUBP 0 2"); put(G "abs/progress.tsv", "places");
+    put_n(G "keys.bin", "GBK1\x00\x01\x02\x03\x04\x05\x06\x07", 12);
+    put(G "remote-phones", "deadbeef0123456789abcdef01234567\n");
+    put(G "transfer-devices", "cafebabe0123456789abcdef01234567\n");
+    put(G "tls-pins", "example.local 0123456789abcdef\n");
+    put(G "radio.txt", "stations"); put(G "podcasts/shows.tsv", "PODS1\nshow\n"); put(G "subsonic/prefs.txt", "SUBP 0 2"); put(G "abs/progress.tsv", "places");
     start("1.6.6");
     CHECK(bk.why == 0 && !keys_in(B) && live_there());
-    CHECK(is(B "0001-1.6.6/gabagool/plays.dat", "history") && is(B "0001-1.6.6/gabagool/keys.bin", "app's") && is(B "0001-1.6.6/gabagool/radio.txt", "stations") &&
+    CHECK(!there(B "0001-1.6.6/gabagool/keys.bin") && !there(B "0001-1.6.6/gabagool/remote-phones") &&
+          !there(B "0001-1.6.6/gabagool/transfer-devices") && !there(B "0001-1.6.6/gabagool/tls-pins"));
+    CHECK(there(G "keys.bin") && there(G "remote-phones") && there(G "transfer-devices") && there(G "tls-pins"));
+    CHECK(is(B "0001-1.6.6/gabagool/plays.dat", "history") && is(B "0001-1.6.6/gabagool/radio.txt", "stations") &&
           is(B "0001-1.6.6/gabagool/podcasts/shows.tsv", "PODS1\nshow\n") && is(B "0001-1.6.6/gabagool/subsonic/prefs.txt", "SUBP 0 2") && is(B "0001-1.6.6/gabagool/abs/progress.tsv", "places"));
     CHECK(!there(G LB ".tmp") && !there(G LFM ".older1"));
+    /* Old backups containing keys.bin / remote-phones / transfer-devices / tls-pins must also be scrubbed */
+    put_n(B "0001-1.6.5/gabagool/keys.bin", "GBK1\x00\x01\x02\x03", 8);
+    put(B "0001-1.6.5/gabagool/remote-phones", "oldtok\n");
+    put(B "0001-1.6.5/gabagool/transfer-devices", "olddev\n");
+    put(B "0001-1.6.5/gabagool/tls-pins", "oldpin\n");
+    put(B "last-build", "1.6.5\n");
+    CHECK(start("1.6.6"));
+    CHECK(!there(B "0001-1.6.5/gabagool/keys.bin") && !there(B "0001-1.6.5/gabagool/remote-phones") &&
+          !there(B "0001-1.6.5/gabagool/transfer-devices") && !there(B "0001-1.6.5/gabagool/tls-pins"));
+    CHECK(there(G "keys.bin") && there(G "remote-phones") && there(G "transfer-devices") && there(G "tls-pins"));
 
     fresh("2 copies of 1.6.4 and 1.6.5");
     live(); copy_165(B "0001-1.6.4/gabagool/"); copy_165(B "0002-1.6.5/gabagool/"); copy_165(B "0002-1.6.5/sloppy/"); copy_165("my own/gabagool/"); copy_165(B "mine/gabagool/");

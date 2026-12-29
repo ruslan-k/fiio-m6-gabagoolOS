@@ -939,6 +939,7 @@ static int sj_jf_call(const struct sj_srv *s, const char *method, const char *pa
     memset(&r, 0, sizeof r);
     r.method = method; r.url = url; r.ua = SL_SUB_UA; r.headers = hdr; r.body = body;
     r.timeout_ms = 20000; r.stop = &sj.stop_job; r.sink = sjf_sink; r.ctx = m;
+    r.allow_tailscale = true; r.has_creds = true;
     int status = sl_net_http_req(&r);
     memset(hdr, 0, sizeof hdr);
     memset(url, 0, sizeof url);
@@ -1376,7 +1377,7 @@ static void sj_dl_start_next(void)
     bool own = s->pub.family ? ext && !strcasecmp(ext + 1, q->s.f[SF_SUFFIX]) : sj.prefs.quality == SL_SUB_Q_ORIGINAL;
     struct sl_stream_words w = { q->s.f[SF_TITLE], q->s.f[SF_ARTIST], q->s.f[SF_ALBUM] };
     q->stream = sl_stream_begin(song, part, rpart, -1, est, q->s.dur * 1000, &w);
-    struct sl_net_song how = { .id = q->stream, .least = own ? est / 10 * 9 : est / 4 };
+    struct sl_net_song how = { .id = q->stream, .least = own ? est / 10 * 9 : est / 4, .allow_tailscale = true, .has_creds = true };
     bool started = q->stream ? sl_net_dl_start_song(&sj.dl, url, SL_SUB_UA, part, &how) : sl_net_dl_start_checked(&sj.dl, url, SL_SUB_UA, part);
     memset(url, 0, sizeof url);
     if (!started) { sj.dl_fails++; sj.dl_retry_at = sj_ms() + 30000; return; }
@@ -1963,11 +1964,19 @@ static void sj_art(const char *cover)
     char big[96], row[96];
     sl_sub_art_name(big, sizeof big, sid, cover, SL_SUB_ART_BIG);
     sl_sub_art_name(row, sizeof row, sid, cover, SL_SUB_ART_ROW);
+    bool hold_now;
     pthread_mutex_lock(&sj_lock);
-    if (!sj.hold && pj_art_square(big, SL_SUB_STATE "/art", rgb, w, h, SL_SUB_ART_BIG, NULL) &&
-        pj_art_square(row, SL_SUB_STATE "/art", rgb, w, h, SL_SUB_ART_ROW, NULL))
-    { sj.st.art_seq++; sj.st.seq++; }
+    hold_now = sj.hold;
     pthread_mutex_unlock(&sj_lock);
+    bool art_ok = !hold_now &&
+                  pj_art_square(big, SL_SUB_STATE "/art", rgb, w, h, SL_SUB_ART_BIG, NULL) &&
+                  pj_art_square(row, SL_SUB_STATE "/art", rgb, w, h, SL_SUB_ART_ROW, NULL);
+    if (art_ok)
+    {
+        pthread_mutex_lock(&sj_lock);
+        if (!sj.hold) { sj.st.art_seq++; sj.st.seq++; }
+        pthread_mutex_unlock(&sj_lock);
+    }
     sl_art_rgb_free(rgb);
 }
 static void sj_star(struct sj_job *j)
@@ -2293,17 +2302,17 @@ void sl_sub_status(struct sl_sub_status *s)
 }
 bool sl_sub_busy(void)
 {
-    pthread_mutex_lock(&sj_lock);
-    bool up = sj.up;
-    pthread_mutex_unlock(&sj_lock);
-    return up || sj_sync_is_busy();
+    return __atomic_load_n(&sj.up, __ATOMIC_ACQUIRE) || sj_sync_is_busy();
 }
 void sl_sub_poll(void)
 {
-    pthread_mutex_lock(&sj_lock);
-    if (!sj.up && !sj.hold && sj.online && (sj.n_q || sj.n_art || (sj.n_scrob && (!sj.scrob_retry_at || (int32_t)(sj_ms() - sj.scrob_retry_at) >= 0))))
-        sj_start();
-    pthread_mutex_unlock(&sj_lock);
+    if (!__atomic_load_n(&sj.up, __ATOMIC_ACQUIRE))
+    {
+        pthread_mutex_lock(&sj_lock);
+        if (!sj.up && !sj.hold && sj.online && (sj.n_q || sj.n_art || (sj.n_scrob && (!sj.scrob_retry_at || (int32_t)(sj_ms() - sj.scrob_retry_at) >= 0))))
+            sj_start();
+        pthread_mutex_unlock(&sj_lock);
+    }
     sj_sync_tick();
 }
 int sl_sub_servers(struct sl_sub_server *out, int max)
@@ -3091,6 +3100,7 @@ static bool sj_sync_radio_catalog(const struct sj_srv *srv, volatile bool *stop_
     sc.req = &r; sc.part_path = cat_part; sc.fd = -1;
     r.method = "GET"; r.url = url; r.ua = SL_SUB_UA; r.timeout_ms = 20000;
     r.stop = stop_flag; r.sink = sj_cat_sink; r.ctx = &sc;
+    r.allow_tailscale = true; r.has_creds = true;
     int code = sl_net_http_req(&r);
     memset(url, 0, sizeof url);
     if (sc.fd >= 0) close(sc.fd);
@@ -3141,6 +3151,7 @@ static void sj_sync_cover_once(const struct sj_srv *srv, const char *real_dir,
     sc.req = &r; sc.part_path = part; sc.fd = -1;
     r.method = "GET"; r.url = url; r.ua = SL_SUB_UA; r.timeout_ms = 15000;
     r.stop = &sj_sync_stop_flag; r.sink = sj_sync_file_sink; r.ctx = &sc;
+    r.allow_tailscale = true; r.has_creds = true;
     int code = sl_net_http_req(&r);
     memset(url, 0, sizeof url);
     if (sc.fd >= 0) close(sc.fd);
@@ -3288,6 +3299,7 @@ static void *sj_sync_worker(void *unused)
                 msc.req = &mr; msc.part_path = man_part; msc.fd = -1;
                 mr.method = "GET"; mr.url = url; mr.ua = SL_SUB_UA; mr.timeout_ms = 30000;
                 mr.stop = &sj_sync_stop_flag; mr.sink = sj_sync_file_sink; mr.ctx = &msc;
+                mr.allow_tailscale = true; mr.has_creds = true;
                 int mcode = sl_net_http_req(&mr);
                 memset(url, 0, sizeof url);
                 if (msc.fd >= 0) close(msc.fd);
@@ -3445,6 +3457,7 @@ static void *sj_sync_worker(void *unused)
                                     dr.timeout_ms = 30000;
                                     dr.stop = &sj_sync_stop_flag;
                                     dr.sink = sj_sync_file_sink; dr.ctx = &dsc;
+                                    dr.allow_tailscale = true; dr.has_creds = true;
                                     int dcode = sl_net_http_req(&dr);
                                     memset(durl, 0, sizeof durl);
                                     if (dsc.fd >= 0) close(dsc.fd);
@@ -3635,10 +3648,7 @@ static void sj_sync_tick(void)
 }
 static bool sj_sync_is_busy(void)
 {
-    pthread_mutex_lock(&sj_sync_lock);
-    bool r = sj_sync.running;
-    pthread_mutex_unlock(&sj_sync_lock);
-    return r;
+    return __atomic_load_n(&sj_sync.running, __ATOMIC_ACQUIRE);
 }
 void sl_sub_sync_cfg_get(struct sl_sub_sync_cfg *out)
 {

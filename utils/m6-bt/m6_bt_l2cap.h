@@ -41,6 +41,7 @@ struct m6_l2cap_ch {
     bool     cfg_in_done;
     bool     cfg_out_done;
     uint8_t  pending_ident;
+    uint8_t  cfg_retries;
 };
 
 struct m6_bt_l2cap;

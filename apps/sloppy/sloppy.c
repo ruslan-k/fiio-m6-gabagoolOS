@@ -529,7 +529,7 @@ static void log_put(const char *b, int n)
             mkdir(ROCKBOX_DIR "/gabagool");
             log_keep();
         }
-        log_fd = open(ROCKBOX_DIR "/gabagool/sloppy.log", O_WRONLY | O_CREAT | how, 0666);
+        log_fd = open(ROCKBOX_DIR "/gabagool/sloppy.log", O_WRONLY | O_CREAT | how, 0640);
         if (log_fd < 0) return;
         if (!log_started && log_rotated) log_last_end();
         log_started = true;
@@ -573,8 +573,12 @@ void sl_log(const char *fmt, ...)
 }
 
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+extern void m6_cpu_boost(void);
 void m6_async_cfg_flush(void);
+#else
+static inline void m6_cpu_boost(void) { }
 #endif
+static bool sl_atomic_write(const char *rb_path, const void *data, size_t len);
 static void sl_log_flush(void)
 {
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
@@ -2563,6 +2567,13 @@ static void ui_reveal_item(lv_obj_t *obj, unsigned delay)
 }
 static void ui_reveal_page(lv_obj_t *p)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    /* On M6 the live horizontal slide is already ~12 ms/frame; adding 5
+     * staggered opacity+translate-Y child animations stretches every push by
+     * ~165-345 ms of extra full-card alpha blending. */
+    (void)p;
+    return;
+#else
     if (!lv_obj_has_flag(p, LV_OBJ_FLAG_USER_2)) return;
     lv_obj_t *header = lv_obj_get_child(p, 0);
     lv_obj_t *body = lv_obj_get_child(p, 1);
@@ -2572,6 +2583,7 @@ static void ui_reveal_page(lv_obj_t *p)
     if (count > 5) count = 5;
     for (uint32_t i = 0; i < count; i++)
         ui_reveal_item(lv_obj_get_child(body, i), 45 + i * 30);
+#endif
 }
 
 /* A push slides two snapshots, not two live pages (a live slide costs about 50 ms a frame on the R1,
@@ -2839,6 +2851,7 @@ static void page_title_tx(void *o, int32_t v) { lv_obj_set_style_translate_x(o, 
 static uint64_t page_from_us;            /* measuring: when the page being built was begun */
 static void page_push(lv_obj_t *p)
 {
+    m6_cpu_boost();
     uint64_t built = gp.on ? sl_perf_now_us() : 0;
     if (npages >= MAX_PAGES)
     {
@@ -2924,6 +2937,7 @@ static void page_pop_from(int x)
     if (pet_care_locked) return;
     if (npages < 2)
         return;
+    m6_cpu_boost();
     pv_close();
     ps_end();
     ps_look(x ? NULL : pages[npages - 1]);
@@ -3483,10 +3497,15 @@ static bool np_ready(void)
 }
 static void np_show(void)
 {
+    m6_cpu_boost();
     if (!np_ready()) return;
     lv_obj_set_x(np, 0);
     mini_hide();
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    np_anim_y(H, 0, 280, np_shown_cb);
+#else
     np_anim_y(H, 0, 460, np_shown_cb);
+#endif
 }
 /* the sound is not a song's: a station, AirPlay, a phone */
 static bool sl_sound_elsewhere(void);
@@ -3516,8 +3535,13 @@ static void np_leave(void)
 }
 static void np_hide(int from)
 {
+    m6_cpu_boost();
     np_leave();
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    np_anim_y(from, H, 240, np_hidden_cb);
+#else
     np_anim_y(from, H, 380, np_hidden_cb);
+#endif
 }
 /* A swipe from right to left brings Now Playing in from the right, under the finger; one from the left
  * edge takes it out the same way. With nothing loaded there is no picture to drag yet: the last song is
@@ -8080,24 +8104,46 @@ static void fav_set(int a, bool on)
     if ((at >= 0) == on || a < 0 || a >= sl_lib.n_albums) return;
     const struct sl_album *al = &sl_lib.albums[a];
     if (on && fav_n >= FAV_MAX) { toast("That's as many favourite albums as there can be"); return; }
-    /* the file again, this one added at the end or left out; then read back */
-    mkdir(ROCKBOX_DIR "/gabagool");
-    int fd = open(FAV_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    bool ok = fd >= 0;
-    for (int i = 0; ok && i <= fav_n; i++)
+    size_t total = 0;
+    for (int i = 0; i <= fav_n; i++)
     {
         if (i == at || (i == fav_n && !on)) continue;
-        const char *ar = i < fav_n ? fav_artist[i] : al->artist, *ti = i < fav_n ? fav_title[i] : al->title;
-        ok = write(fd, ar, strlen(ar)) == (ssize_t)strlen(ar) && write(fd, "\t", 1) == 1
-          && write(fd, ti, strlen(ti)) == (ssize_t)strlen(ti) && write(fd, "\n", 1) == 1;
+        const char *ar = i < fav_n ? fav_artist[i] : al->artist;
+        const char *ti = i < fav_n ? fav_title[i] : al->title;
+        total += strlen(ar) + 1 + strlen(ti) + 1;
     }
-    if (ok) ok = fsync(fd) == 0;   /* on the card before the rename */
-    if (fd >= 0 && close(fd) < 0) ok = false;
-    if (!ok || rename(FAV_FILE ".tmp", FAV_FILE) < 0) { remove(FAV_FILE ".tmp"); toast_warn("Could not save that. Check the card."); return; }
+    char *wire = malloc(total + 1);
+    char *mem = malloc(total + 1);
+    if (!wire || !mem) { free(wire); free(mem); toast_warn("Could not save that. Check the card."); return; }
+    size_t off = 0;
+    for (int i = 0; i <= fav_n; i++)
+    {
+        if (i == at || (i == fav_n && !on)) continue;
+        const char *ar = i < fav_n ? fav_artist[i] : al->artist;
+        const char *ti = i < fav_n ? fav_title[i] : al->title;
+        size_t alen = strlen(ar), tlen = strlen(ti);
+        memcpy(wire + off, ar, alen); off += alen;
+        wire[off++] = '\t';
+        memcpy(wire + off, ti, tlen); off += tlen;
+        wire[off++] = '\n';
+    }
+    wire[off] = '\0';
+    memcpy(mem, wire, off + 1);
+    bool ok = sl_atomic_write(FAV_FILE, wire, off);
+    free(wire);
+    if (!ok) { free(mem); toast_warn("Could not save that. Check the card."); return; }
     free(fav_buf);
-    fav_buf = NULL;
-    fav_n = -1;
-    fav_load();
+    fav_buf = mem;
+    fav_n = 0;
+    for (char *p = fav_buf; *p && fav_n < FAV_MAX; )
+    {
+        char *e = p + strcspn(p, "\n"), *tab = memchr(p, '\t', (size_t)(e - p));
+        bool last = !*e;
+        *e = '\0';
+        if (tab) { *tab = '\0'; fav_artist[fav_n] = p; fav_title[fav_n++] = tab + 1; }
+        if (last) break;
+        p = e + 1;
+    }
 }
 /* the favourites in the library now, newest first */
 static int fav_albums(int **out)
@@ -8719,19 +8765,14 @@ static void ord_load(const char *file, const char *magic, int n, uint8_t *order,
 }
 static void ord_save(const char *file, const char *magic, int n, const uint8_t *order, const bool *hidden)
 {
-    char b[24 + 32 * 8], tmp[MAX_PATH];
+    char b[24 + 32 * 8];
     int len = snprintf(b, sizeof b, "%s", magic);
     for (int i = 0; i < n; i++) len += snprintf(b + len, sizeof b - len, "%d\n", order[i]);
     len += snprintf(b + len, sizeof b - len, "-\n");
     for (int i = 0; i < n; i++) if (hidden[i]) len += snprintf(b + len, sizeof b - len, "%d\n", i);
-    mkdir(ROCKBOX_DIR "/gabagool");
-    snprintf(tmp, sizeof tmp, "%s.tmp", file);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) return;
-    bool ok = write(fd, b, len) == len;
-    if (ok) ok = fsync(fd) == 0;
-    if (close(fd) < 0) ok = false;
-    if (!ok || rename(tmp, file) < 0) remove(tmp);
+    if (len < 0) return;
+    if ((size_t)len >= sizeof b) len = (int)sizeof b - 1;
+    (void)sl_atomic_write(file, b, (size_t)len);
 }
 static void ha_load(void)
 {
@@ -9211,13 +9252,9 @@ static void mu_save(void)
     char b[16 + MU_N * 8];
     int len = snprintf(b, sizeof b, "SLM1\n");
     for (int i = 0; i < MU_N; i++) len += snprintf(b + len, sizeof b - len, "%d %d\n", mu_order[i], mu_hidden[mu_order[i]]);
-    mkdir(ROCKBOX_DIR "/gabagool");
-    int fd = open(MU_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) return;
-    bool ok = write(fd, b, len) == len;
-    if (ok) ok = fsync(fd) == 0;
-    if (close(fd) < 0) ok = false;
-    if (!ok || rename(MU_FILE ".tmp", MU_FILE) < 0) remove(MU_FILE ".tmp");
+    if (len < 0) return;
+    if ((size_t)len >= sizeof b) len = (int)sizeof b - 1;
+    (void)sl_atomic_write(MU_FILE, b, (size_t)len);
 }
 static void music_page(void);
 static void mu_arrange_page(void);
@@ -10192,7 +10229,11 @@ static bool probe_log_on(void) { static int on = -1; if (on < 0) on = getenv("M6
 
 static void rm_set(int on);
 static void rm_code_row(lv_obj_t *card, const char *url);
-static bool m6_remote_once = true;   /* the remote starts by itself on every launch */
+#ifdef SIMULATOR
+static bool m6_remote_once = true;   /* simulator harnesses drive the player over 127.0.0.1:4400 */
+#else
+static bool m6_remote_once;          /* production: opt-in only (Settings > Wi-Fi > Remote) */
+#endif
 static unsigned m6_cmd_ticks;        /* passes of the loop that read /run/m6-cmd */
 /* A tap asked for by the host: press is queued at once, the release on the
  * next pass, as a real contact reaches the button thread. */
@@ -14005,6 +14046,7 @@ static void sl_mem_release(const char *why, bool images)
         sl_log("memory: released Now Playing's backdrops (%s)", why);
     }
     xe_free();                               /* colour emoji: read again as words need them */
+    if (images && !sq_page) sq_idx_free();   /* cached folded search index: rebuilds on next open if reclaimed */
     if (images) lv_image_cache_drop(NULL);   /* decoded art reloads from the thumbnails */
     /* Cover Flow's covers, shut: kept 10 minutes for a quick return, but
      * short of memory they go now (they can hold 3.7 MB) */
@@ -14283,6 +14325,37 @@ static void bl_probe(void)
     }
 }
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+static void bl_radios(int *wifi, int *bt)
+{
+    *wifi = !global_settings.sloppy_wifi ? 0 : wf_resting ? 1 : wf_st.connected ? 3 : 2;
+    *bt = !sl_bt_state.enabled ? 0 : !sl_bt_state.connected ? 1 : sl_bt_streaming() ? 3 : 2;
+}
+static int bl_extra_m6(const struct bl_snap *s, char *b, int n)
+{
+    static struct rusage was;
+    static uint32_t loops_was;
+    static bool probed;
+    struct rusage ru;
+    if (!probed) { probed = true; bl_probe(); }
+    getrusage(RUSAGE_SELF, &ru);
+    long cpu_ms = (ru.ru_utime.tv_sec - was.ru_utime.tv_sec + ru.ru_stime.tv_sec - was.ru_stime.tv_sec) * 1000L
+                  + (ru.ru_utime.tv_usec - was.ru_utime.tv_usec + ru.ru_stime.tv_usec - was.ru_stime.tv_usec) / 1000;
+    long wakes = ru.ru_nvcsw - was.ru_nvcsw;
+    uint32_t loops = s->loops - loops_was;
+    was = ru; loops_was = s->loops;
+    long khz = devhud_read_long("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
+    long gauge = devhud_read_long("/sys/class/power_supply/battery/capacity");
+    long ua = devhud_read_long("/sys/class/power_supply/battery/current_avg");
+    long uv = devhud_read_long("/sys/class/power_supply/battery/voltage_avg");
+    long mv = uv >= 0 ? uv / 1000 : -1;
+    return snprintf(b, n, "%ld,%d,%d,%d,%d,%d,%lu,%ld,%ld,%d,%d,%d,%d,%ld,%ld,%ld,%ld\n",
+                    s->t, s->level, s->mv, s->charging, s->screen, s->playing,
+                    (unsigned long)loops, cpu_ms, wakes, s->wifi, s->bt,
+                    s->bright, s->screen, khz > 0 ? khz / 1000 : 0, gauge,
+                    ua >= 0 ? ua / 1000 : -1, mv);
+}
+#else
 static int bl_extra(char *b, int n)
 {
     static struct rusage was;
@@ -14307,9 +14380,6 @@ static int bl_extra(char *b, int n)
     long gauge = devhud_read_long("/sys/class/power_supply/battery/capacity");   /* the kernel's own percent */
     long ua = -1, mv = -1;
 #if defined(FIIO_M6_LINUX)
-    /* the M6 has no axp_battery node: its own averaged current and volts are
-     * what answer here, and a failed read stays -1 rather than becoming a
-     * zero that reads like a measured "no current" */
     ua = devhud_read_long("/sys/class/power_supply/battery/current_avg");
     long uv = devhud_read_long("/sys/class/power_supply/battery/voltage_avg");
     mv = uv >= 0 ? uv / 1000 : -1;
@@ -14320,6 +14390,7 @@ static int bl_extra(char *b, int n)
                     global_settings.brightness, lcd_on, khz > 0 ? khz / 1000 : 0, gauge,
                     ua >= 0 ? ua / 1000 : -1, mv);
 }
+#endif
 
 /* Sleep when dark: suspend to RAM after five dark, silent minutes with nothing needing it awake, as HiBy's
  * own player does; never with a cable in or Wi-Fi or Bluetooth up. The power key or the clock (next thing due) wakes it; panel and touch
@@ -14916,7 +14987,7 @@ static void periodic(lv_timer_t *t)
     per_mark("covers");
     static uint32_t per_told;
     uint32_t per_ms = sl_ms() - per_start;
-    if (per_ms >= 100 && (!per_told || sl_ms() - per_told > 10000))
+    if (!sl_pass_slept && per_ms >= 100 && (!per_told || sl_ms() - per_told > 10000))
     {
         per_told = sl_ms();
         sl_log("periodic: %u ms, most in %s (%u ms)", (unsigned)per_ms, per_worst, (unsigned)per_worst_ms);
@@ -15323,6 +15394,118 @@ static pthread_mutex_t m6_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t m6_cfg_io_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { char buf[16384]; size_t len; bool pending; } m6_cfg_q[2];
 
+#define M6_FILE_Q_MAX 16
+static struct {
+    char rb_path[MAX_PATH];
+    char *buf;
+    size_t len;
+    bool pending;
+    bool remove;
+} m6_file_q[M6_FILE_Q_MAX];
+
+static bool sl_atomic_write_sync(const char *rb_path, const void *data, size_t len)
+{
+    if (!rb_path || !rb_path[0]) return false;
+    if (!data)
+    {
+        remove(rb_path);
+        return true;
+    }
+    char tmp[MAX_PATH + 8];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", rb_path) >= (int)sizeof tmp) return false;
+    mkdir(ROCKBOX_DIR "/gabagool");
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0640);
+    if (fd < 0) return false;
+    const char *p = (const char *)data;
+    size_t off = 0;
+    bool ok = true;
+    while (off < len)
+    {
+        ssize_t wr = write(fd, p + off, len - off);
+        if (wr <= 0) { ok = false; break; }
+        off += (size_t)wr;
+    }
+    if (ok && fsync(fd) != 0) ok = false;
+    if (close(fd) < 0) ok = false;
+    if (!ok || rename(tmp, rb_path) < 0) { remove(tmp); return false; }
+    return true;
+}
+
+static bool sl_atomic_write(const char *rb_path, const void *data, size_t len)
+{
+    if (!rb_path || rb_path[0] != '/' || strlen(rb_path) >= MAX_PATH)
+        return false;
+    if (log_held || (data && len > 65536))
+        return sl_atomic_write_sync(rb_path, data, len);
+    char *copy = NULL;
+    if (data && len > 0)
+    {
+        copy = malloc(len);
+        if (!copy)
+            return sl_atomic_write_sync(rb_path, data, len);
+        memcpy(copy, data, len);
+    }
+    pthread_mutex_lock(&m6_cfg_lock);
+    if (log_held)
+    {
+        pthread_mutex_unlock(&m6_cfg_lock);
+        free(copy);
+        return sl_atomic_write_sync(rb_path, data, len);
+    }
+    int slot = -1;
+    for (int i = 0; i < M6_FILE_Q_MAX; i++)
+    {
+        if (m6_file_q[i].pending && !strcmp(m6_file_q[i].rb_path, rb_path))
+        { slot = i; break; }
+        if (slot < 0 && !m6_file_q[i].pending)
+            slot = i;
+    }
+    if (slot < 0)
+    {
+        pthread_mutex_unlock(&m6_cfg_lock);
+        free(copy);
+        return sl_atomic_write_sync(rb_path, data, len);
+    }
+    free(m6_file_q[slot].buf);
+    strlcpy(m6_file_q[slot].rb_path, rb_path, sizeof m6_file_q[slot].rb_path);
+    m6_file_q[slot].buf = copy;
+    m6_file_q[slot].len = data ? len : 0;
+    m6_file_q[slot].remove = (data == NULL);
+    m6_file_q[slot].pending = true;
+    pthread_mutex_unlock(&m6_cfg_lock);
+    return true;
+}
+
+static void m6_async_file_write_one(const char *rb_path, const char *data, size_t len, bool do_remove)
+{
+    const char *root = sl_net_card_root();
+    char target[MAX_PATH], tmp[MAX_PATH + 8], gdir[MAX_PATH];
+    if (!root || !rb_path[0]) return;
+    if (snprintf(target, sizeof target, "%s%s", root, rb_path) >= (int)sizeof target) return;
+    if (do_remove)
+    {
+        (void)syscall(SYS_unlinkat, AT_FDCWD, target, 0);
+        return;
+    }
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", target) >= (int)sizeof tmp) return;
+    if (snprintf(gdir, sizeof gdir, "%s" ROCKBOX_DIR "/gabagool", root) < (int)sizeof gdir)
+        (void)syscall(SYS_mkdirat, AT_FDCWD, gdir, 0750);
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0640);
+    if (fd < 0) return;
+    size_t off = 0;
+    bool ok = true;
+    while (off < len)
+    {
+        ssize_t wr = (ssize_t)syscall(SYS_write, fd, data + off, len - off);
+        if (wr <= 0) { ok = false; break; }
+        off += (size_t)wr;
+    }
+    if (ok && syscall(SYS_fsync, fd) != 0) ok = false;
+    if (syscall(SYS_close, fd) != 0) ok = false;
+    if (!ok || syscall(SYS_renameat, AT_FDCWD, tmp, AT_FDCWD, target) != 0)
+        (void)syscall(SYS_unlinkat, AT_FDCWD, tmp, 0);
+}
+
 bool m6_async_cfg_enqueue(int slot, const char *data, size_t len)
 {
     if (slot < 0 || slot > 1 || !data || !len || len > sizeof m6_cfg_q[0].buf)
@@ -15355,7 +15538,7 @@ static void m6_async_cfg_write_slot(int slot, const char *data, size_t len)
         return;
     if (slot == 0 && snprintf(lastgood, sizeof lastgood, "%s.lastgood", target) >= (int)sizeof lastgood)
         return;
-    int fd = (int)syscall(SYS_openat, AT_FDCWD, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0640);
     if (fd < 0)
         return;
     size_t off = 0;
@@ -15406,6 +15589,32 @@ void m6_async_cfg_flush(void)
         pthread_mutex_unlock(&m6_cfg_lock);
         if (len > 0)
             m6_async_cfg_write_slot(slot, out, len);
+    }
+    for (int i = 0; i < M6_FILE_Q_MAX; i++)
+    {
+        char path[MAX_PATH];
+        char *buf = NULL;
+        size_t len = 0;
+        bool do_remove = false, has = false;
+        pthread_mutex_lock(&m6_cfg_lock);
+        if (m6_file_q[i].pending)
+        {
+            strlcpy(path, m6_file_q[i].rb_path, sizeof path);
+            buf = m6_file_q[i].buf;
+            len = m6_file_q[i].len;
+            do_remove = m6_file_q[i].remove;
+            m6_file_q[i].buf = NULL;
+            m6_file_q[i].len = 0;
+            m6_file_q[i].pending = false;
+            m6_file_q[i].remove = false;
+            has = true;
+        }
+        pthread_mutex_unlock(&m6_cfg_lock);
+        if (has)
+        {
+            m6_async_file_write_one(path, buf ? buf : "", len, do_remove);
+            free(buf);
+        }
     }
     pthread_mutex_unlock(&m6_cfg_io_lock);
 }
@@ -15467,6 +15676,34 @@ static void *m6_log_sync_worker(void *arg)
         }
     }
     return NULL;
+}
+#else
+static bool sl_atomic_write(const char *rb_path, const void *data, size_t len)
+{
+    if (!rb_path || !rb_path[0]) return false;
+    if (!data)
+    {
+        remove(rb_path);
+        return true;
+    }
+    char tmp[MAX_PATH + 8];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", rb_path) >= (int)sizeof tmp) return false;
+    mkdir(ROCKBOX_DIR "/gabagool");
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0640);
+    if (fd < 0) return false;
+    const char *p = (const char *)data;
+    size_t off = 0;
+    bool ok = true;
+    while (off < len)
+    {
+        ssize_t wr = write(fd, p + off, len - off);
+        if (wr <= 0) { ok = false; break; }
+        off += (size_t)wr;
+    }
+    if (ok && fsync(fd) != 0) ok = false;
+    if (close(fd) < 0) ok = false;
+    if (!ok || rename(tmp, rb_path) < 0) { remove(tmp); return false; }
+    return true;
 }
 #endif
 
@@ -15736,8 +15973,13 @@ static void sloppy_run(void)
         uint32_t lap_us[5] = { 0 };
 #define LAP(i) do { uint64_t t_ = sl_perf_now_us(); lap_us[i] += (uint32_t)(t_ - lap_at); lap_at = t_; } while (0)
         long btn;
-        /* The phone remote is started here too: it is the way in when the
-         * panel itself is what needs checking. */
+        /* Phone remote is opt-in on hardware (Settings > Wi-Fi > Remote); in
+         * simulator or when M6_REMOTE_AUTOSTART=1 is explicitly set for tests,
+         * auto-start it once. */
+        if (!m6_remote_once) {
+            const char *ra = getenv("M6_REMOTE_AUTOSTART");
+            if (ra && !strcmp(ra, "1")) m6_remote_once = true;
+        }
         if (m6_remote_once) { m6_remote_once = false; rm_set(1); }
         m6_cmd_poll();
         while ((btn = sl_flip_key(button_get(false))) != BUTTON_NONE)
@@ -15938,7 +16180,6 @@ static void sloppy_run(void)
         long cap = deep ? HZ / 10 : HZ / 20;
         m6_cmd_poll();                 /* the touched cmd file, from this loop: the
                                         * classic one below is not the one running */
-        if (m6_remote_once) { m6_remote_once = false; rm_set(1); }
         if (probe_log_on() && !(++m6_cmd_ticks % 20))
             sl_log("probe: pass %u, g_state %d, wait %u, deep %d, anims %d, %s",
                    (unsigned)bl_loops, (int)g_state, (unsigned)wait, (int)deep,

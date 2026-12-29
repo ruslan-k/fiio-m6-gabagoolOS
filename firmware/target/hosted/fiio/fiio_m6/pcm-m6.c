@@ -618,9 +618,12 @@ static void m6_wait_cond_ms(long ms)
         sleep_ms(ms);
 }
 
+static volatile int sleep_close_req;
+
 bool m6_pcm_sleep_close(void)
 {
     pcm_play_lock();
+    __atomic_store_n(&sleep_close_req, 0, __ATOMIC_RELEASE);
     bool closed = false;
     if (!active && !draining && (dsp_fd >= 0 || m6_amp_state != 0))
     {
@@ -629,6 +632,19 @@ bool m6_pcm_sleep_close(void)
     }
     pcm_play_unlock();
     return closed;
+}
+
+/* Non-blocking request for the writer thread to power down ES9018Q2C/PCM once
+ * idle: avoids blocking the UI thread on pcm_mtx or ALSA mixer ioctls when
+ * entering dark screen. */
+void m6_pcm_sleep_close_async(void)
+{
+    __atomic_store_n(&sleep_close_req, 1, __ATOMIC_RELEASE);
+    if (pthread_mutex_trylock(&pcm_mtx) == 0)
+    {
+        pthread_cond_signal(&pcm_cond);
+        pthread_mutex_unlock(&pcm_mtx);
+    }
 }
 
 static bool bt_pacing;
@@ -646,6 +662,11 @@ static void *writer_thread(void *arg)
         while (!active && !draining)
         {
             bt_pacing = false;
+            if (__atomic_exchange_n(&sleep_close_req, 0, __ATOMIC_ACQ_REL))
+            {
+                if (dsp_fd >= 0 || m6_amp_state != 0)
+                    m6_release_audio_locked();
+            }
             if (dsp_fd >= 0)
             {
                 struct timespec ts;

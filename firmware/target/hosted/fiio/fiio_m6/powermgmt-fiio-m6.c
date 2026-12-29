@@ -11,6 +11,9 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#ifndef SIMULATOR
+#include <pthread.h>
+#endif
 #include "powermgmt.h"
 #include "power.h"
 
@@ -112,11 +115,53 @@ bool m6_power_charge_tick(int limit_pct, int gentle_on, int soc_pct, bool cable_
     return flipped;
 }
 
+#ifndef SIMULATOR
+static pthread_mutex_t g_pwr_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_pwr_cond = PTHREAD_COND_INITIALIZER;
+static bool g_pwr_worker_up;
+static bool g_pwr_busy;
+static int  g_pwr_want_dark = -1;
+
+static void *m6_pwr_worker(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_pwr_mtx);
+    for (;;)
+    {
+        while (g_pwr_want_dark < 0 || g_pwr_want_dark == g_applied_dark)
+            pthread_cond_wait(&g_pwr_cond, &g_pwr_mtx);
+        int want = g_pwr_want_dark;
+        g_pwr_busy = true;
+        pthread_mutex_unlock(&g_pwr_mtx);
+
+        bool ok_cpu = m6_sysfs_fd_put(M6_CPUMAX_FD, want ? "1\n" : "2\n");
+
+        pthread_mutex_lock(&g_pwr_mtx);
+        if (ok_cpu)
+            g_applied_dark = want;
+        else if (g_pwr_want_dark == want)
+            g_pwr_want_dark = g_applied_dark; /* avoid tight retry loop if fd unavailable */
+        g_pwr_busy = false;
+        pthread_cond_broadcast(&g_pwr_cond);
+    }
+    pthread_mutex_unlock(&g_pwr_mtx);
+    return NULL;
+}
+#endif
+
 void m6_power_set_dark(bool dark)
 {
     int want = dark ? 1 : 0;
+#ifndef SIMULATOR
+    pthread_mutex_lock(&g_pwr_mtx);
+    g_pwr_want_dark = -1;
+    while (g_pwr_busy)
+        pthread_cond_wait(&g_pwr_cond, &g_pwr_mtx);
     if (want == g_applied_dark)
+    {
+        pthread_mutex_unlock(&g_pwr_mtx);
         return;
+    }
     bool ok_cpu;
     if (dark)
     {
@@ -130,10 +175,56 @@ void m6_power_set_dark(bool dark)
     }
     if (ok_cpu)
         g_applied_dark = want;
+    pthread_mutex_unlock(&g_pwr_mtx);
+#else
+    if (want == g_applied_dark)
+        return;
+    g_applied_dark = want;
+#endif
+}
+
+/* Non-blocking dark/wake transition for the UI thread: cpufreq cap changes
+ * immediately (<50 us), while CPU1 hotplug (stop_machine, 100-350 ms on Exynos
+ * 7270) executes on the background power worker so screen-off/wake never stalls. */
+void m6_power_set_dark_async(bool dark)
+{
+#ifndef SIMULATOR
+    int want = dark ? 1 : 0;
+    (void)m6_sysfs_fd_put(M6_CPUFREQ_MAX_FD, dark ? M6_DARK_CPUFREQ_MAX : "-1\n");
+    pthread_mutex_lock(&g_pwr_mtx);
+    if (!g_pwr_worker_up)
+    {
+        pthread_attr_t a;
+        if (pthread_attr_init(&a) == 0)
+        {
+            pthread_attr_setstacksize(&a, 32 * 1024);
+            pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+            pthread_t th;
+            if (pthread_create(&th, &a, m6_pwr_worker, NULL) == 0)
+                g_pwr_worker_up = true;
+            pthread_attr_destroy(&a);
+        }
+    }
+    if (g_pwr_worker_up)
+    {
+        g_pwr_want_dark = want;
+        pthread_cond_signal(&g_pwr_cond);
+        pthread_mutex_unlock(&g_pwr_mtx);
+        return;
+    }
+    pthread_mutex_unlock(&g_pwr_mtx);
+#endif
+    m6_power_set_dark(dark);
 }
 
 void m6_power_restore_all(void)
 {
+#ifndef SIMULATOR
+    pthread_mutex_lock(&g_pwr_mtx);
+    g_pwr_want_dark = -1;
+    while (g_pwr_busy)
+        pthread_cond_wait(&g_pwr_cond, &g_pwr_mtx);
+#endif
     (void)m6_sysfs_fd_put(M6_CPUFREQ_MAX_FD, "-1\n");
     (void)m6_sysfs_fd_put(M6_CPUMAX_FD, "2\n");
     (void)m6_sysfs_fd_put(M6_SIOP_FD, "100\n");
@@ -142,4 +233,7 @@ void m6_power_restore_all(void)
     g_applied_chg = 1;
     g_applied_gentle = 0;
     g_applied_dark = 0;
+#ifndef SIMULATOR
+    pthread_mutex_unlock(&g_pwr_mtx);
+#endif
 }

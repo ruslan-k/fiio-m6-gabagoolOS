@@ -259,6 +259,13 @@ static void avdtp_on_command(struct m6_bt_a2dp *a2dp, uint8_t label, uint8_t sig
         break;
 
     case AVDTP_SI_START:
+        if ((a2dp->state != A2DP_OPEN && a2dp->state != A2DP_SUSPENDED) ||
+            a2dp->sbc_pcm_frames == 0 || !a2dp->media_ch ||
+            a2dp->media_ch->state != L2CAP_CH_OPEN) {
+            uint8_t rej[1] = { 0x31u }; /* BAD_STATE */
+            avdtp_send(a2dp, label, AVDTP_MSG_RSP_REJECT, sig_id, rej, 1);
+            break;
+        }
         a2dp->state = A2DP_STREAMING;
         a2dp_update_framing(a2dp);
         avdtp_send(a2dp, label, AVDTP_MSG_RSP_ACCEPT, sig_id, NULL, 0);
@@ -340,6 +347,8 @@ static void avdtp_on_response(struct m6_bt_a2dp *a2dp, uint8_t msg_type, uint8_t
 
     case AVDTP_SI_GET_ALL_CAPABILITIES:
     case AVDTP_SI_GET_CAPABILITIES: {
+        if (a2dp->state != A2DP_GET_CAPS || a2dp->sink_idx >= a2dp->sink_count)
+            break;
         size_t o = 0;
         bool found_sbc = false;
         while (o + 2u <= plen) {

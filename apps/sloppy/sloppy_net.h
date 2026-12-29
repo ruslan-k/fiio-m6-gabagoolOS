@@ -229,7 +229,7 @@ bool sl_net_dl_start_follow(struct sl_net_dl *d, const char *url, const char *ua
  * that stops are tried again from where it was for a minute, a server that sends it from the
  * start again is compared with what is here. least: fewer bytes than this without a length
  * are a song cut short, not a whole one (0 not known). The owner ends the stream itself. */
-struct sl_net_song { int id; long long least; const char *headers; bool any_host, not_self; };
+struct sl_net_song { int id; long long least; const char *headers; bool any_host, not_self, allow_tailscale, has_creds; };
 bool sl_net_dl_start_song(struct sl_net_dl *d, const char *url, const char *ua, const char *path, const struct sl_net_song *w);
 void sl_net_dl_why(const struct sl_net_dl *d, char *out, size_t cap);   /* after a failed end: what went wrong */
 int  sl_net_dl_poll(struct sl_net_dl *d);
@@ -258,7 +258,10 @@ struct sl_net_req {
     bool any_cert;                        /* set: no secret goes out and what comes back is checked otherwise (a signed update) */
     const char *trace;                    /* set: each step of the way is logged under this name */
     bool any_host;                        /* its headers are no sign-in: redirects may lead to another host */
-    bool public_only;                     /* an address a stranger may have written: HTTPS all the way, never into the home network */
+    bool public_only;                     /* an address a stranger may have written: never into loopback, home network, or Tailnet */
+    bool https_only;                      /* refuse plaintext http:// (even on redirect) */
+    bool allow_tailscale;                 /* explicitly configured home server: may route via Tailscale proxy */
+    bool has_creds;                       /* carries auth secret in URL/headers: never redirect cross-host or downgrade */
     char why[96];                         /* after a failure: what went wrong ("" otherwise) */
     int stall_ms;                         /* set: how long the body may stand still, when not timeout_ms */
     bool not_self, self;                  /* set: no address of this player itself; it was one */

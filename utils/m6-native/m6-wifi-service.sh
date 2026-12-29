@@ -30,10 +30,16 @@ while :; do
     if existing_supplicant >/dev/null || [ ! -d /sys/class/net/wlan0 ]; then
         sleep 10; continue
     fi
-    # The player's sandbox bind-mounts this same directory and runs as gid 1023, so
-    # it must be searchable by that group whatever umask the supplicant creates it with.
+    # Only root-side m6-wifi-broker talks to /run/ws (the player sandbox never
+    # mounts it). Keep both the control dir and wpa_supplicant.conf root-only
+    # so unprivileged users (e.g. adb shell uid=2000) cannot read Wi-Fi PSKs.
+    umask 077
     mkdir -p /run/ws || { sleep 10; continue; }
-    chown 0:1023 /run/ws && chmod 0775 /run/ws || { sleep 10; continue; }
+    chown 0:0 /run/ws && chmod 0700 /run/ws || { sleep 10; continue; }
+    if [ -f /etc/m6-wpa_supplicant.conf ]; then
+        chown 0:0 /etc/m6-wpa_supplicant.conf 2>/dev/null || :
+        chmod 0600 /etc/m6-wpa_supplicant.conf 2>/dev/null || :
+    fi
     /sbin/ip link set wlan0 up || { sleep 10; continue; }
     if [ -x /usr/sbin/m6-seccomp-wrap ]; then
         exec /usr/sbin/m6-seccomp-wrap /usr/sbin/m6-wpa_supplicant -Dnl80211 -iwlan0 \

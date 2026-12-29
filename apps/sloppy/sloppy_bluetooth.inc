@@ -754,7 +754,7 @@ void sloppy_usbc_pulled(void)
 }
 #endif
 
-static lv_obj_t *sl_bt_page_obj, *sl_bt_body, *sl_bt_busy_label, *sl_bt_scan_label;
+static lv_obj_t *sl_bt_page_obj, *sl_bt_body, *sl_bt_lower, *sl_bt_busy_label, *sl_bt_scan_label;
 static lv_timer_t *sl_bt_scan_timer, *sl_bt_refresh_timer;
 static struct hiby_bt_status sl_bt_state;
 static bool sl_bt_known;                 /* sl_bt_state came from the stack, not a guess */
@@ -1797,7 +1797,7 @@ static void sl_bt_watch_cb(lv_timer_t *timer)
 static void sl_bt_deleted(lv_event_t *e)
 {
     if (lv_event_get_current_target(e) != sl_bt_page_obj) return;
-    sl_bt_page_obj = sl_bt_body = sl_bt_busy_label = sl_bt_scan_label = sl_bt_switch = NULL;
+    sl_bt_page_obj = sl_bt_body = sl_bt_lower = sl_bt_busy_label = sl_bt_scan_label = sl_bt_switch = NULL;
     if (sl_bt_refresh_timer) lv_timer_pause(sl_bt_refresh_timer);
     if (sl_bt_watch_timer) lv_timer_pause(sl_bt_watch_timer);
 }
@@ -1809,14 +1809,15 @@ static void sl_bt_rebuild(void)
     /* what the AirPods said, connected or not: kept here, not only by their rows,
      * or every 4 s look finds it "changed" and rebuilds the page */
     sl_bt_aap_status(&sl_bt_aap_shown);
-    lv_obj_clean(sl_bt_body);
-    sl_bt_busy_label = sl_bt_scan_label = NULL;
-    sl_bt_switch = NULL;
-    if (!sl_bt_supported()) { sl_wireless_gone(sl_bt_body, IC_BLUETOOTH, "Bluetooth isn't driven on this player yet"); return; }
+    sl_bt_scan_label = NULL;
+    if (!sl_bt_supported()) {
+        sl_bt_busy_label = sl_bt_switch = sl_bt_lower = NULL;
+        lv_obj_clean(sl_bt_body);
+        sl_wireless_gone(sl_bt_body, IC_BLUETOOTH, "Bluetooth isn't driven on this player yet");
+        return;
+    }
 
-    /* the switch, and what Bluetooth is doing, in Settings' own rows */
-    lv_obj_t *g = set_group(sl_bt_body, NULL);
-    lv_obj_t *power = set_switch_ex(g, LV_SYMBOL_BLUETOOTH, 0x2d7ff0, "Bluetooth",
+    const char *bt_sub =
         sl_btrx_on ? "Receiving from your phone" :
         !sl_bt_known && sl_bt_silent && !sl_bt_busy ? "Not answering · Tap to retry" :
         !sl_bt_known ? "Checking Bluetooth…" :
@@ -1824,33 +1825,54 @@ static void sl_bt_rebuild(void)
         sl_bt_state.connected ? "Connected and ready to listen" :
         sl_bt_rc.armed && sl_bt_state.enabled ? "Looking for your headphones" :
         sl_bt_state.suspended ? "Radio is sleeping" :
-        sl_bt_state.enabled ? "Ready to connect" : "Turn on to find headphones", sl_bt_state.enabled, NULL);
-    sl_bt_switch = power;
-    sl_bt_busy_label = lv_obj_get_child(lv_obj_get_parent(power), 1);
-    /* as many lines as the row was made for (two at the largest text: "Connected and ready to listen"
-     * had lost its end), held there as the words change */
-    lv_obj_update_layout(sl_bt_busy_label);
-    int bt_lh = lv_font_get_line_height(lv_obj_get_style_text_font(sl_bt_busy_label, LV_PART_MAIN));
-    /* on two lines, the last two words go together: at the largest text "listen" sat alone */
-    const char *bt_note = lv_label_get_text(sl_bt_busy_label), *bt_gap = strrchr(bt_note, ' ');
-    if (bt_gap && lv_obj_get_height(sl_bt_busy_label) > bt_lh * 3 / 2)
-    {
-        char bt_kept[160];
-        snprintf(bt_kept, sizeof bt_kept, "%.*s\xC2\xA0%s", (int)(bt_gap - bt_note), bt_note, bt_gap + 1);
-        lv_label_set_text(sl_bt_busy_label, bt_kept);
-        lv_obj_update_layout(sl_bt_busy_label);
-    }
-    label_lines(sl_bt_busy_label, LV_MAX(1, (lv_obj_get_height(sl_bt_busy_label) + bt_lh / 2) / bt_lh));
-    if (sl_bt_busy || (!sl_bt_known && !sl_bt_silent)) lv_obj_add_state(power, LV_STATE_DISABLED);
-    lv_obj_add_event_cb(power, sl_bt_power_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        sl_bt_state.enabled ? "Ready to connect" : "Turn on to find headphones";
+    bool bt_disabled = sl_bt_busy || (!sl_bt_known && !sl_bt_silent);
 
-    g = set_group(sl_bt_body, "AUDIO OUTPUT");
+    /* Keep the Bluetooth power switch alive across rebuilds so its knob-slide
+     * animation finishes smoothly and taps are never disrupted. */
+    if (!sl_bt_switch || !sl_bt_lower)
+    {
+        lv_obj_clean(sl_bt_body);
+        lv_obj_t *g = set_group(sl_bt_body, NULL);
+        lv_obj_t *power = set_switch_ex(g, LV_SYMBOL_BLUETOOTH, 0x2d7ff0, "Bluetooth", bt_sub, sl_bt_state.enabled, NULL);
+        sl_bt_switch = power;
+        sl_bt_busy_label = lv_obj_get_child(lv_obj_get_parent(power), 1);
+        lv_obj_update_layout(sl_bt_busy_label);
+        int bt_lh = lv_font_get_line_height(lv_obj_get_style_text_font(sl_bt_busy_label, LV_PART_MAIN));
+        const char *bt_note = lv_label_get_text(sl_bt_busy_label), *bt_gap = strrchr(bt_note, ' ');
+        if (bt_gap && lv_obj_get_height(sl_bt_busy_label) > bt_lh * 3 / 2)
+        {
+            char bt_kept[160];
+            snprintf(bt_kept, sizeof bt_kept, "%.*s\xC2\xA0%s", (int)(bt_gap - bt_note), bt_note, bt_gap + 1);
+            lv_label_set_text(sl_bt_busy_label, bt_kept);
+            lv_obj_update_layout(sl_bt_busy_label);
+        }
+        label_lines(sl_bt_busy_label, LV_MAX(1, (lv_obj_get_height(sl_bt_busy_label) + bt_lh / 2) / bt_lh));
+        if (bt_disabled) lv_obj_add_state(power, LV_STATE_DISABLED);
+        lv_obj_add_event_cb(power, sl_bt_power_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+        sl_bt_lower = box(sl_bt_body);
+        lv_obj_set_size(sl_bt_lower, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(sl_bt_lower, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(sl_bt_lower, 2, 0);
+    }
+    else
+    {
+        if (sl_bt_busy_label) label_if_changed(sl_bt_busy_label, sl_tr(bt_sub));
+        if (lv_obj_has_state(sl_bt_switch, LV_STATE_CHECKED) != sl_bt_state.enabled)
+            lv_obj_set_state(sl_bt_switch, LV_STATE_CHECKED, sl_bt_state.enabled);
+        if (bt_disabled) lv_obj_add_state(sl_bt_switch, LV_STATE_DISABLED);
+        else lv_obj_remove_state(sl_bt_switch, LV_STATE_DISABLED);
+        lv_obj_clean(sl_bt_lower);
+    }
+
+    lv_obj_t *g = set_group(sl_bt_lower, "AUDIO OUTPUT");
     set_info(g, sl_bt_state.routed ? LV_SYMBOL_AUDIO : LV_SYMBOL_VOLUME_MAX, sl_bt_state.routed ? 0x2d7ff0 : 0xf0602f,
              sl_bt_state.routed ? sl_bt_state.name : "This player", NULL, false);
 
     if (sl_bt_state.connected)
     {
-        g = set_group(sl_bt_body, "CONNECTED");
+        g = set_group(sl_bt_lower, "CONNECTED");
         char subtitle[120];
         snprintf(subtitle, sizeof subtitle, "%s · %s", sl_bt_state.mac,
                  sl_bt_state.codec[0] ? sl_bt_state.codec : "Bluetooth audio");
@@ -1859,12 +1881,12 @@ static void sl_bt_rebuild(void)
         set_action(g, LV_SYMBOL_CLOSE, 0x66738a, "Disconnect", NULL, sl_bt_disconnect_cb, NULL);
         if (sl_bt_aap_shown.up && !sl_bt_aap_shown.battery_only)
         {
-            g = set_group(sl_bt_body, "NOISE CONTROL");
+            g = set_group(sl_bt_lower, "NOISE CONTROL");
             opt_chips(g, sl_bt_noise_names, 4, sl_bt_aap_shown.noise >= 1 ? sl_bt_aap_shown.noise - 1 : -1, sl_bt_noise_set);
         }
     }
 
-    g = set_group(sl_bt_body, "DEVICES");
+    g = set_group(sl_bt_lower, "DEVICES");
     lv_obj_t *scan = set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, sl_bt_scanning ? "Looking nearby…" :
                                 "Scan for devices", NULL, sl_bt_scanning ? NULL : sl_bt_scan_cb, NULL);
     sl_bt_scan_label = lv_obj_get_child(scan, 0);
@@ -1894,12 +1916,12 @@ static void sl_bt_rebuild(void)
         if (sl_bt_found[i].paired) set_row_button(row, 3, LV_SYMBOL_SETTINGS, sl_bt_device_page_cb, (void *)(intptr_t)i);
     }
     if (!sl_bt_count)
-        opt_note(sl_bt_body, sl_bt_state.enabled ? "No devices yet. Start a scan to find your headphones." :
+        opt_note(sl_bt_lower, sl_bt_state.enabled ? "No devices yet. Start a scan to find your headphones." :
                                                    "Turn on Bluetooth to see your devices.");
 
     if (sl_bt_state.connected && sl_bt_codec_count > 0)
     {
-        g = set_group(sl_bt_body, "AUDIO CODEC");
+        g = set_group(sl_bt_lower, "AUDIO CODEC");
         for (int i = 0; i < sl_bt_codec_count; i++)
         {
             bool current = !strcasecmp(sl_bt_state.codec, sl_bt_codecs_found[i]);
@@ -1910,10 +1932,10 @@ static void sl_bt_rebuild(void)
         }
     }
 #if !defined(FIIO_M6_LINUX)
-    g = set_group(sl_bt_body, "THIS PLAYER");
+    g = set_group(sl_bt_lower, "THIS PLAYER");
     set_action(g, LV_SYMBOL_EDIT, 0xf0602f, "Name", sl_bt_shown_player_name(), sl_bt_player_name_cb, NULL);
     set_action(g, LV_SYMBOL_AUDIO, 0x2d7ff0, "SBC quality", sl_bt_sbc_names[sl_bt_sbc_quality() % 3], sl_bt_sbc_page, NULL);
-    g = set_group(sl_bt_body, "PHONE AUDIO");
+    g = set_group(sl_bt_lower, "PHONE AUDIO");
     set_link_sub(g, LV_SYMBOL_DOWNLOAD, 0x8b6fd6, "Receive from phone",
                  sl_btrx_on ? "Receiving · tap to open" : "Play your phone through this player", sl_btrx_on ? "On" : NULL,
                  sl_btrx_card_cb, NULL);

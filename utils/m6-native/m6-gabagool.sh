@@ -170,7 +170,7 @@ if [ -d "$GOV" ]; then
     echo 90 > "$GOV/go_hispeed_load" 2>/dev/null || :
     echo 30000 > "$GOV/timer_rate" 2>/dev/null || :
     echo 30000 > "$GOV/min_sample_time" 2>/dev/null || :
-    echo 120000 > "$GOV/boostpulse_duration" 2>/dev/null || :
+    echo 350000 > "$GOV/boostpulse_duration" 2>/dev/null || :
 fi
 # Ensure ALSA card0 (ES9018 codec) finished probing before the player runs
 # audiohw_postinit(); 0 ms when already probed.

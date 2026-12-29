@@ -138,21 +138,30 @@ static int retire(struct m6_display *d, struct surface *s) {
 }
 
 static int retire_locked(struct surface *s) {
-    char path[64], name[128];
-    snprintf(path,sizeof path,"/proc/self/fd/%d",s->fence);
-    ssize_t n=readlink(path,name,sizeof name-1);
-    if(n<0) {
-        /* Fence already reaped by the driver: nothing left to wait for. */
-        close(s->fence);s->fence=-1;
+    if (perf_stats()) {
+        char path[64], name[128];
+        snprintf(path, sizeof path, "/proc/self/fd/%d", s->fence);
+        ssize_t n = readlink(path, name, sizeof name - 1);
+        if (n < 0) {
+            /* Fence already reaped by the driver: nothing left to wait for. */
+            close(s->fence); s->fence = -1;
+            return 0;
+        }
+        name[n] = 0;
+        if (!strstr(name, "sync_fence") && !strstr(name, "sync-file")) {
+            fprintf(stderr, "M6 retire unexpected fd=%d name=%s\n", s->fence, name);
+            errno = EINVAL; return -1;
+        }
+    } else if (fcntl(s->fence, F_GETFD) < 0) {
+        s->fence = -1;
         return 0;
-    }
-    name[n]=0;
-    if(!strstr(name,"sync_fence") && !strstr(name,"sync-file")) {
-        fprintf(stderr,"M6 retire unexpected fd=%d name=%s\n",s->fence,name);
-        errno=EINVAL;return -1;
     }
     struct pollfd p={.fd=s->fence,.events=POLLIN};
     int r; do {r=poll(&p,1,2000);} while(r<0 && errno==EINTR);
+    if (r > 0 && (p.revents & POLLNVAL)) {
+        s->fence = -1;
+        return 0;
+    }
     if(r<=0 || !(p.revents&POLLIN) || (p.revents&(POLLERR|POLLNVAL))) {
         fprintf(stderr,"M6 retire failed fd=%d poll=%d revents=%x\n",s->fence,r,p.revents);
         return -1;
@@ -324,7 +333,15 @@ struct m6_cmd m6_pending;
 /* 1 = shot requested (cmd 4 or capture_path), 2 = waiting for present. */
 volatile int m6_shot;
 
+static int m6_cmd_pipe_enabled(void) {
+    static int on = -1;
+    if (on < 0)
+        on = (getenv("M6_CANDIDATE") != NULL || getenv("M6_CMD") != NULL) ? 1 : 0;
+    return on;
+}
+
 static int cmd_read(struct m6_cmd *out) {
+    if (!m6_cmd_pipe_enabled()) return 0;
     int fd = open(M6_CAPTURE, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 0;
     char want[128];

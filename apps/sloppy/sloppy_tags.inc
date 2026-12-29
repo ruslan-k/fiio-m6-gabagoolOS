@@ -64,16 +64,21 @@ static void tg_keep_load(void)
 }
 static bool tg_keep_save(void)
 {
-    mkdir(ROCKBOX_DIR "/gabagool");
-    int fd = open(TG_KEEP_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) return false;
-    bool ok = true;
-    for (int i = 0; i < tg_keep_n && ok; i++)
-        ok = write(fd, tg_keep_user[i], strlen(tg_keep_user[i])) == (ssize_t)strlen(tg_keep_user[i]) && write(fd, "\n", 1) == 1;
-    if (ok) ok = fsync(fd) == 0;   /* on the card before the rename */
-    if (close(fd) < 0) ok = false;
-    if (!ok || rename(TG_KEEP_FILE ".tmp", TG_KEEP_FILE) < 0) { remove(TG_KEEP_FILE ".tmp"); return false; }
-    return true;
+    size_t total = 0;
+    for (int i = 0; i < tg_keep_n; i++) total += strlen(tg_keep_user[i]) + 1;
+    char *buf = malloc(total + 1);
+    if (!buf) return false;
+    size_t off = 0;
+    for (int i = 0; i < tg_keep_n; i++)
+    {
+        size_t l = strlen(tg_keep_user[i]);
+        memcpy(buf + off, tg_keep_user[i], l);
+        off += l;
+        buf[off++] = '\n';
+    }
+    bool ok = sl_atomic_write(TG_KEEP_FILE, buf, off);
+    free(buf);
+    return ok;
 }
 static bool tg_kept(const char *s)
 {

@@ -87,9 +87,18 @@ is_running() {
     if [ -f "$PIDFILE" ]; then
         p="$(cat "$PIDFILE" 2>/dev/null || true)"
         case "$p" in
-            ''|*[!0-9]*) return 1 ;;
+            ''|*[!0-9]*) ;;
+            *)
+                if kill -0 "$p" 2>/dev/null; then
+                    return 0
+                fi ;;
         esac
-        kill -0 "$p" 2>/dev/null && return 0
+    fi
+    # Recover pidfile if an orphan tailscaled for this statedir/socket is alive.
+    op="$(find_orphan_daemons | head -n 1 || true)"
+    if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then
+        printf '%s\n' "$op" > "$PIDFILE" 2>/dev/null || true
+        return 0
     fi
     return 1
 }
@@ -116,11 +125,77 @@ pick_ca_file() {
         printf '%s' "/etc/ssl/certs/ca-certificates.crt"
         return 0
     fi
-    if [ -r /run/m6-sd/.gabagoolos-m6/certs/ca.pem ]; then
-        printf '%s' "/run/m6-sd/.gabagoolos-m6/certs/ca.pem"
-        return 0
-    fi
     printf ''
+}
+
+LOCK_DIR="${RUN_DIR}/.m6-tailscale.lock"
+HAVE_LOCK=0
+
+release_op_lock() {
+    if [ "$HAVE_LOCK" = "1" ]; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+        HAVE_LOCK=0
+    fi
+}
+
+take_op_lock() {
+    mkdir -p "$RUN_DIR"
+    chmod 0700 "$RUN_DIR" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 80 ]; do
+        if mkdir "$LOCK_DIR" 2>/dev/null; then
+            printf '%s\n' "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
+            HAVE_LOCK=1
+            trap 'release_op_lock' EXIT INT TERM
+            return 0
+        fi
+        old="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+        case "$old" in
+            ''|*[!0-9]*)
+                if [ "$i" -ge 10 ]; then rm -rf "$LOCK_DIR" 2>/dev/null || true; fi ;;
+            *)
+                if ! kill -0 "$old" 2>/dev/null; then
+                    rm -rf "$LOCK_DIR" 2>/dev/null || true
+                fi ;;
+        esac
+        usleep 100000 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+find_orphan_daemons() {
+    for p in /proc/[0-9]*; do
+        pid="${p#/proc/}"
+        [ "$pid" = "$$" ] && continue
+        [ -r "$p/cmdline" ] || continue
+        cmd="$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null || true)"
+        case "$cmd" in
+            *"--statedir=${STATE_DIR}"*"--socket=${SOCK}"*|*"--socket=${SOCK}"*"--statedir=${STATE_DIR}"*)
+                printf '%s\n' "$pid" ;;
+        esac
+    done
+}
+
+kill_orphan_daemons() {
+    orphans="$(find_orphan_daemons || true)"
+    [ -n "$orphans" ] || return 0
+    for op in $orphans; do
+        kill "$op" 2>/dev/null || true
+    done
+    i=0
+    while [ "$i" -lt 25 ]; do
+        alive=0
+        for op in $orphans; do
+            kill -0 "$op" 2>/dev/null && alive=1
+        done
+        [ "$alive" = "0" ] && break
+        usleep 100000 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    for op in $orphans; do
+        kill -9 "$op" 2>/dev/null || true
+    done
 }
 
 HAVE_TIMEOUT=0
@@ -171,16 +246,23 @@ stop_up_helper() {
 
 stop_daemon() {
     stop_up_helper
-    if is_running; then
+    if [ -f "$PIDFILE" ]; then
         p="$(cat "$PIDFILE" 2>/dev/null || true)"
-        kill "$p" 2>/dev/null || true
-        i=0
-        while [ "$i" -lt 30 ] && kill -0 "$p" 2>/dev/null; do
-            usleep 100000 2>/dev/null || sleep 1
-            i=$((i + 1))
-        done
-        kill -9 "$p" 2>/dev/null || true
+        case "$p" in
+            ''|*[!0-9]*) ;;
+            *)
+                if kill -0 "$p" 2>/dev/null; then
+                    kill "$p" 2>/dev/null || true
+                    i=0
+                    while [ "$i" -lt 30 ] && kill -0 "$p" 2>/dev/null; do
+                        usleep 100000 2>/dev/null || sleep 1
+                        i=$((i + 1))
+                    done
+                    kill -9 "$p" 2>/dev/null || true
+                fi ;;
+        esac
     fi
+    kill_orphan_daemons
     rm -f "$PIDFILE" "$SOCK" "$AUTHURL_FILE" 2>/dev/null || true
 }
 
@@ -358,7 +440,7 @@ EOF
 
     sdir="$(dirname "$STATUS_FILE")"
     mkdir -p "$sdir"
-    umask 022
+    umask 027
     st_tmp="${STATUS_FILE}.tmp.$$"
     {
         printf 'installed=%s\n' "$inst"
@@ -374,7 +456,8 @@ EOF
         cat "$peers_tmp"
     } > "$st_tmp"
     rm -f "$peers_tmp"
-    chmod 0644 "$st_tmp"
+    chmod 0640 "$st_tmp"
+    [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && chown 0:1023 "$st_tmp" 2>/dev/null || true
     mv -f "$st_tmp" "$STATUS_FILE"
     cat "$STATUS_FILE"
 }
@@ -506,12 +589,12 @@ cmd_wifi_down() {
 
 case "${1:-status}" in
     status)    write_status ;;
-    enable)    cmd_enable ;;
-    disable)   cmd_disable ;;
-    login)     cmd_login ;;
-    authkey)   shift; cmd_authkey "${1:-}" ;;
-    logout)    cmd_logout ;;
-    wifi-up)   cmd_wifi_up ;;
-    wifi-down) cmd_wifi_down ;;
+    enable)    take_op_lock && cmd_enable ;;
+    disable)   take_op_lock && cmd_disable ;;
+    login)     take_op_lock && cmd_login ;;
+    authkey)   shift; take_op_lock && cmd_authkey "${1:-}" ;;
+    logout)    take_op_lock && cmd_logout ;;
+    wifi-up)   take_op_lock && cmd_wifi_up ;;
+    wifi-down) take_op_lock && cmd_wifi_down ;;
     *)         echo "Usage: $0 {status|enable|disable|login|authkey <file>|logout|wifi-up|wifi-down}" >&2; exit 2 ;;
 esac

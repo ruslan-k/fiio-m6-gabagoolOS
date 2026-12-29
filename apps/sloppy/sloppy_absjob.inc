@@ -452,9 +452,20 @@ static bool aj_srv_save(void)
 static bool aj_rel_ok(const char *r)
 {
     if (r[0] == '/') r++;
-    if (!r[0] || !strncmp(r, ".rockbox", 8)) return false;
+    /* Never write/delete inside .rockbox, .gabagoolos-m6, or any hidden dot-dir. */
+    if (!r[0] || r[0] == '.' || !strncmp(r, ".rockbox", 8) || !strncmp(r, ".gabagoolos-m6", 14)) return false;
     for (const char *s = r; s; s = strchr(s, '/') ? strchr(s, '/') + 1 : NULL)
         if (s[0] == '.' && s[1] == '.' && (!s[2] || s[2] == '/')) return false;
+    return true;
+}
+/* A server-supplied relative media path (contentUrl): must start with a single
+ * '/' so concatenating onto srv.pub.url can never hijack the host (e.g. ".evil.com"
+ * or "//evil.com" or "@evil.com"). */
+static bool aj_url_rel_ok(const char *u)
+{
+    if (!u || u[0] != '/' || u[1] == '/') return false;
+    for (const char *p = u; *p; p++)
+        if ((unsigned char)*p <= 32 || *p == 127) return false;
     return true;
 }
 static void aj_books_load(void)
@@ -600,6 +611,7 @@ static int aj_http_ex(const struct aj_srv *s, const char *method, const char *pa
     memset(&r, 0, sizeof r);
     r.method = method; r.url = url; r.ua = SL_ABS_UA; r.headers = hdr; r.body = body;
     r.timeout_ms = timeout_ms; r.stop = stop; r.sink = aj_json_sink; r.ctx = m;
+    r.allow_tailscale = true; r.has_creds = true;
     int status = sl_net_http_req(&r);
     memset(hdr, 0, sizeof hdr);
     memset(url, 0, sizeof url);
@@ -1380,6 +1392,7 @@ static void aj_folder_cover_ex(struct aj_srv *s, const char *dir, const char *it
     memset(&r, 0, sizeof r);
     r.method = "GET"; r.url = url; r.ua = SL_ABS_UA; r.headers = hdr; r.timeout_ms = 15000; r.stop = stop;
     r.sink = pj_mem_sink; r.ctx = &m;
+    r.allow_tailscale = true; r.has_creds = true;
     int status = sl_net_http_req(&r);
     memset(hdr, 0, sizeof hdr);
     if (status == 200 && m.n > 100)
@@ -1603,7 +1616,9 @@ static void aj_dl_start_next(void)
     }
     char url[1600], tok[3 * AJ_TOK], part[700], rb[400];
     lj_enc(tok, sizeof tok, aj.srv.token);
-    int k = snprintf(url, sizeof url, "%s%s%stoken=%s", aj.srv.pub.url, q->url, strchr(q->url, '?') ? "&" : "?", tok);
+    int k = aj_url_rel_ok(q->url)
+        ? snprintf(url, sizeof url, "%s%s%stoken=%s", aj.srv.pub.url, q->url, strchr(q->url, '?') ? "&" : "?", tok)
+        : -1;
     memset(tok, 0, sizeof tok);
     if (k <= 0 || k >= (int)sizeof url || !aj_dest_real(q->rel, part, sizeof part, true))
     {
@@ -1736,21 +1751,24 @@ static void aj_remove(struct aj_job *j)
         if (!strcmp(aj.q[i].item, j->arg) && !strcmp(aj.q[i].ep, j->arg2)) memmove(&aj.q[i], &aj.q[i + 1], (size_t)(--aj.n_q - i) * sizeof *aj.q);
     aj_q_save();
     struct sl_abs_book *k = aj_book_find(j->arg, j->arg2);
+    char rm_real[600] = "", rm_up[600] = "", rm_ch[600] = "";
     if (k)
     {
-        char real[600], up[600];
         size_t fl = strlen(sl_abs_folder);
         /* only inside the audiobook folder, never the folder itself */
-        if (!strncmp(k->dir, sl_abs_folder, fl) && k->dir[fl] == '/' && aj_rel_ok(k->dir) && pj_real(real, sizeof real, k->dir))
+        if (!strncmp(k->dir, sl_abs_folder, fl) && k->dir[fl] == '/' && aj_rel_ok(k->dir) && pj_real(rm_real, sizeof rm_real, k->dir))
         {
-            aj_rm_tree(real, 0);
-            snprintf(up, sizeof up, "%s", real);
-            char *sl = strrchr(up, '/');
-            if (sl && strlen(k->dir) > fl + 1 && strchr(k->dir + fl + 1, '/')) { *sl = '\0'; rmdir(up); }   /* the author's, if empty */
+            if (strlen(k->dir) > fl + 1 && strchr(k->dir + fl + 1, '/'))
+            {
+                snprintf(rm_up, sizeof rm_up, "%s", rm_real);
+                char *sl = strrchr(rm_up, '/');
+                if (sl) *sl = '\0';
+                else rm_up[0] = '\0';
+            }
         }
         char name[96];
         snprintf(name, sizeof name, SL_ABS_STATE "/ch/%08x.txt", (unsigned)aj_key(k->item, k->episode));
-        if (pj_real(real, sizeof real, name)) unlink(real);
+        (void)pj_real(rm_ch, sizeof rm_ch, name);
         if (k->whole) aj.st.whole_seq++;
         int at = (int)(k - aj.books);
         memmove(&aj.books[at], &aj.books[at + 1], (size_t)(aj.n_books - at - 1) * sizeof *aj.books);
@@ -1760,6 +1778,10 @@ static void aj_remove(struct aj_job *j)
     aj.st.books_seq++;
     aj.st.seq++;
     pthread_mutex_unlock(&aj_lock);
+    /* Run recursive SD directory removal outside aj_lock so UI never stalls. */
+    if (rm_real[0]) aj_rm_tree(rm_real, 0);
+    if (rm_up[0]) rmdir(rm_up);
+    if (rm_ch[0]) unlink(rm_ch);
 }
 
 /* covers */
@@ -1782,6 +1804,7 @@ static void aj_art(const char *item)
     memset(&r, 0, sizeof r);
     r.method = "GET"; r.url = url; r.ua = SL_ABS_UA; r.headers = hdr; r.timeout_ms = 20000; r.stop = &aj.stop_job;
     r.sink = pj_mem_sink; r.ctx = &m;
+    r.allow_tailscale = true; r.has_creds = true;
     int status = sl_net_http_req(&r);
     memset(hdr, 0, sizeof hdr);
     int w = 0, h = 0;
@@ -1790,11 +1813,18 @@ static void aj_art(const char *item)
     char big[96], row[96];
     sl_abs_art_name(big, sizeof big, item, SL_ABS_ART_BIG);
     sl_abs_art_name(row, sizeof row, item, SL_ABS_ART_ROW);
+    bool hold_now;
     pthread_mutex_lock(&aj_lock);
-    if (rgb && !aj.hold && pj_art_square(big, SL_ABS_STATE "/art", rgb, w, h, SL_ABS_ART_BIG, NULL) &&
-        pj_art_square(row, SL_ABS_STATE "/art", rgb, w, h, SL_ABS_ART_ROW, NULL))
-    { aj.st.art_seq++; aj.st.seq++; }
+    hold_now = aj.hold;
     pthread_mutex_unlock(&aj_lock);
+    if (rgb && !hold_now &&
+        pj_art_square(big, SL_ABS_STATE "/art", rgb, w, h, SL_ABS_ART_BIG, NULL) &&
+        pj_art_square(row, SL_ABS_STATE "/art", rgb, w, h, SL_ABS_ART_ROW, NULL))
+    {
+        pthread_mutex_lock(&aj_lock);
+        if (!aj.hold) { aj.st.art_seq++; aj.st.seq++; }
+        pthread_mutex_unlock(&aj_lock);
+    }
     if (rgb) sl_art_rgb_free(rgb);
 }
 
@@ -1982,17 +2012,17 @@ void sl_abs_status(struct sl_abs_status *s)
 }
 bool sl_abs_busy(void)
 {
-    pthread_mutex_lock(&aj_lock);
-    bool up = aj.up;
-    pthread_mutex_unlock(&aj_lock);
-    return up || aj_sync_is_busy();
+    return __atomic_load_n(&aj.up, __ATOMIC_ACQUIRE) || aj_sync_is_busy();
 }
 void sl_abs_poll(void)
 {
-    pthread_mutex_lock(&aj_lock);
-    if (!aj.up && aj_pend_due()) aj_start();
-    if (!aj.up && aj.n_q && aj.online && !aj.hold && aj.have_srv && (!aj.dl_retry_at || (int32_t)(aj_ms() - aj.dl_retry_at) >= 0)) aj_start();
-    pthread_mutex_unlock(&aj_lock);
+    if (!__atomic_load_n(&aj.up, __ATOMIC_ACQUIRE))
+    {
+        pthread_mutex_lock(&aj_lock);
+        if (!aj.up && aj_pend_due()) aj_start();
+        if (!aj.up && aj.n_q && aj.online && !aj.hold && aj.have_srv && (!aj.dl_retry_at || (int32_t)(aj_ms() - aj.dl_retry_at) >= 0)) aj_start();
+        pthread_mutex_unlock(&aj_lock);
+    }
     aj_sync_tick();
 }
 bool sl_abs_server(struct sl_abs_server *out)
@@ -2804,6 +2834,7 @@ static void *aj_sync_worker(void *unused)
                     if (!file_ok)
                     {
                         const char *turl = sl_abs_s(&l, it->url);
+                        if (!aj_url_rel_ok(turl)) break;
                         bool relogged = false;
                         for (int attempt = 0; attempt < 4 && !aj_sync_stop_flag; attempt++)
                         {
@@ -2824,6 +2855,7 @@ static void *aj_sync_worker(void *unused)
                             dr.headers = hdr; dr.timeout_ms = 60000;
                             dr.stop = &aj_sync_stop_flag;
                             dr.sink = aj_sync_file_sink; dr.ctx = &dsc;
+                            dr.allow_tailscale = true; dr.has_creds = true;
                             int dcode = sl_net_http_req(&dr);
                             memset(hdr, 0, sizeof hdr);
                             memset(full_url, 0, sizeof full_url);
@@ -3114,10 +3146,7 @@ static void aj_sync_tick(void)
 
 static bool aj_sync_is_busy(void)
 {
-    pthread_mutex_lock(&aj_sync_lock);
-    bool r = aj_sync.running;
-    pthread_mutex_unlock(&aj_sync_lock);
-    return r;
+    return __atomic_load_n(&aj_sync.running, __ATOMIC_ACQUIRE);
 }
 
 void sl_abs_sync_cfg_get(struct sl_abs_sync_cfg *out)

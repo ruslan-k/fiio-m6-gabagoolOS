@@ -7,9 +7,11 @@
 #include "m6_bt_hci.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -19,14 +21,18 @@
 #define HCI_CMD_CREATE_CONN                0x0405u
 #define HCI_CMD_DISCONNECT                 0x0406u
 #define HCI_CMD_ACCEPT_CONN                0x0409u
+#define HCI_CMD_REJECT_CONN                0x040Au
 #define HCI_CMD_LINK_KEY_REPLY             0x040Bu
 #define HCI_CMD_LINK_KEY_NEG_REPLY         0x040Cu
 #define HCI_CMD_PIN_CODE_REPLY             0x040Du
+#define HCI_CMD_PIN_CODE_NEG_REPLY         0x040Eu
 #define HCI_CMD_AUTH_REQUESTED             0x0411u
 #define HCI_CMD_SET_CONN_ENCRYPTION        0x0413u
 #define HCI_CMD_REMOTE_NAME_REQ            0x0419u
 #define HCI_CMD_IO_CAP_REPLY               0x042Bu
 #define HCI_CMD_USER_CONFIRM_REPLY         0x042Cu
+#define HCI_CMD_USER_CONFIRM_NEG_REPLY     0x042Du
+#define HCI_CMD_IO_CAP_NEG_REPLY           0x0434u
 
 #define HCI_CMD_SET_EVENT_MASK             0x0C01u
 #define HCI_CMD_RESET                      0x0C03u
@@ -251,9 +257,16 @@ void m6_hci_keys_save(const struct m6_bt_hci *hci)
         return;
     char tmp[180];
     snprintf(tmp, sizeof tmp, "%s.tmp", hci->keys_path);
-    FILE *f = fopen(tmp, "w");
-    if (!f)
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
         return;
+    (void)fchmod(fd, 0600);
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        unlink(tmp);
+        return;
+    }
     for (int i = 0; i < hci->key_count; i++) {
         char mac[18];
         m6_bt_mac_str(hci->keys[i].bd, mac);
@@ -262,9 +275,9 @@ void m6_hci_keys_save(const struct m6_bt_hci *hci)
             fprintf(f, "%02X", hci->keys[i].key[b]);
         fprintf(f, " %u\n", (unsigned)hci->keys[i].key_type);
     }
-    fflush(f);
-    fclose(f);
-    rename(tmp, hci->keys_path);
+    bool ok = (fflush(f) == 0 && fsync(fileno(f)) == 0);
+    if (fclose(f) != 0 || !ok || rename(tmp, hci->keys_path) != 0)
+        unlink(tmp);
 }
 
 bool m6_hci_key_get(const struct m6_bt_hci *hci, const uint8_t bd[6],
@@ -567,7 +580,18 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
         if (link_type == 0x01u) { /* ACL */
             char mac[18];
             m6_bt_mac_str(bd, mac);
-            printf("HCI incoming ACL request from %s -> accepting\n", mac);
+            bool paired = m6_hci_key_get(hci, bd, NULL, NULL);
+            if (!paired || hci->acl_up || hci->acl_connecting) {
+                printf("HCI incoming ACL request from %s -> rejected (%s)\n",
+                       mac, !paired ? "unpaired" : "busy");
+                fflush(stdout);
+                uint8_t rp[7];
+                put_bd_le(rp, bd);
+                rp[6] = !paired ? 0x0Fu : 0x0Du; /* Unacceptable BD_ADDR / Limited Resources */
+                hci_send_cmd(hci, HCI_CMD_REJECT_CONN, rp, 7);
+                break;
+            }
+            printf("HCI incoming ACL request from %s -> accepting (paired)\n", mac);
             fflush(stdout);
             uint8_t rp[7];
             put_bd_le(rp, bd);
@@ -589,6 +613,14 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
         char mac[18];
         m6_bt_mac_str(bd, mac);
         if (status == 0) {
+            if (hci->acl_up && handle != hci->acl_handle) {
+                /* Never let a second ACL hijack an active headphone link */
+                printf("HCI rejecting concurrent ACL handle=0x%04x peer=%s\n",
+                       (unsigned)handle, mac);
+                fflush(stdout);
+                m6_hci_disconnect(hci, handle, 0x13u);
+                break;
+            }
             hci->acl_up = true;
             hci->acl_encrypted = (p[10] != 0);
             hci->acl_auth_retried = false;
@@ -606,6 +638,7 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
             }
             printf("HCI ACL connected handle=0x%04x peer=%s\n", (unsigned)handle, mac);
         } else {
+            hci->pairing_allowed = false;
             printf("HCI ACL connection failed status=0x%02x peer=%s\n", status, mac);
         }
         fflush(stdout);
@@ -624,6 +657,7 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
         if (status == 0 && hci->acl_up && handle == hci->acl_handle) {
             hci->acl_up = false;
             hci->acl_encrypted = false;
+            hci->pairing_allowed = false;
             hci->acl_handle = 0;
             hci->peer_name[0] = '\0';
             /* Flush any stale queued ACL packets for the dead link */
@@ -657,7 +691,9 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
             uint8_t rp[6];
             put_bd_le(rp, bd);
             hci->acl_used_stored_key = false;
-            printf("HCI Link Key Request %s -> negative reply (start SSP)\n", mac);
+            printf("HCI Link Key Request %s -> negative reply (%s)\n", mac,
+                   (hci->pairing_allowed && memcmp(hci->pairing_bd, bd, 6) == 0)
+                       ? "start SSP" : "unpaired");
             fflush(stdout);
             hci_send_cmd(hci, HCI_CMD_LINK_KEY_NEG_REPLY, rp, 6);
         }
@@ -671,16 +707,30 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
         uint8_t ktype = p[22];
         char mac[18];
         m6_bt_mac_str(bd, mac);
+        if (!hci->pairing_allowed || memcmp(hci->pairing_bd, bd, 6) != 0) {
+            printf("HCI Link Key Notify for %s -> ignored (not pairing target)\n", mac);
+            fflush(stdout);
+            break;
+        }
         printf("HCI Link Key stored for %s (type=%u)\n", mac, (unsigned)ktype);
         fflush(stdout);
         m6_hci_key_put(hci, bd, &p[6], ktype);
+        hci->pairing_allowed = false;
         break;
     }
 
     case HCI_EVT_IO_CAP_REQ: {
         if (plen < 6) break;
-        uint8_t bd[6], rp[9];
+        uint8_t bd[6];
         get_bd_le(p, bd);
+        if (!hci->pairing_allowed || memcmp(hci->pairing_bd, bd, 6) != 0) {
+            uint8_t rp[7];
+            put_bd_le(rp, bd);
+            rp[6] = 0x18u; /* Pairing Not Allowed */
+            hci_send_cmd(hci, HCI_CMD_IO_CAP_NEG_REPLY, rp, 7);
+            break;
+        }
+        uint8_t rp[9];
         put_bd_le(rp, bd);
         rp[6] = 0x03u; /* NoInputNoOutput (SSP Just Works) */
         rp[7] = 0x00u; /* OOB data not present */
@@ -694,14 +744,25 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
         uint8_t bd[6], rp[6];
         get_bd_le(p, bd);
         put_bd_le(rp, bd);
+        if (!hci->pairing_allowed || memcmp(hci->pairing_bd, bd, 6) != 0) {
+            hci_send_cmd(hci, HCI_CMD_USER_CONFIRM_NEG_REPLY, rp, 6);
+            break;
+        }
         hci_send_cmd(hci, HCI_CMD_USER_CONFIRM_REPLY, rp, 6);
         break;
     }
 
     case HCI_EVT_PIN_CODE_REQ: {
         if (plen < 6) break;
-        uint8_t bd[6], rp[23];
+        uint8_t bd[6];
         get_bd_le(p, bd);
+        if (!hci->pairing_allowed || memcmp(hci->pairing_bd, bd, 6) != 0) {
+            uint8_t rp[6];
+            put_bd_le(rp, bd);
+            hci_send_cmd(hci, HCI_CMD_PIN_CODE_NEG_REPLY, rp, 6);
+            break;
+        }
+        uint8_t rp[23];
         memset(rp, 0, sizeof rp);
         put_bd_le(rp, bd);
         rp[6] = 4;
@@ -720,18 +781,12 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
             put_le16(ep, handle);
             ep[2] = 0x01u; /* Encryption ON */
             hci_send_cmd(hci, HCI_CMD_SET_CONN_ENCRYPTION, ep, 3);
-        } else if ((status == 0x05u || status == 0x06u) &&
-                   hci->acl_used_stored_key && !hci->acl_auth_retried) {
-            /* Stored key rejected by peer: drop stale key and re-pair via SSP */
-            hci->acl_auth_retried = true;
-            hci->acl_used_stored_key = false;
-            printf("HCI auth failed (0x%02x) with stored key -> clearing key & retrying SSP\n",
-                   status);
-            fflush(stdout);
-            m6_hci_key_del(hci, hci->acl_peer);
-            m6_hci_authenticate(hci, handle);
         } else {
-            printf("HCI authentication failed status=0x%02x\n", status);
+            /* Fail closed: never auto-delete a stored link key and silently
+             * re-pair via Just Works on auth failure (prevents MITM downgrade).
+             * The user can explicitly Forget & re-pair if headphones were reset. */
+            hci->pairing_allowed = false;
+            printf("HCI authentication failed status=0x%02x (refusing silent key downgrade)\n", status);
             fflush(stdout);
             if (hci->cb.on_acl_encrypted)
                 hci->cb.on_acl_encrypted(hci, handle, status, hci->ud);
@@ -1043,6 +1098,10 @@ int m6_hci_connect(struct m6_bt_hci *hci, const uint8_t bd[6])
     p[12] = 0x01u; /* Allow role switch */
     hci->acl_connecting = true;
     memcpy(hci->acl_peer, bd, 6);
+    /* Allow SSP/legacy pairing ONLY for the explicitly targeted outgoing peer
+     * if it does not already have a stored link key. */
+    hci->pairing_allowed = !m6_hci_key_get(hci, bd, NULL, NULL);
+    memcpy(hci->pairing_bd, bd, 6);
     return hci_send_cmd(hci, HCI_CMD_CREATE_CONN, p, 13);
 }
 

@@ -90,6 +90,8 @@ struct m6_bt_hci {
     bool     acl_encrypted;
     bool     acl_auth_retried;
     bool     acl_used_stored_key;
+    bool     pairing_allowed;
+    uint8_t  pairing_bd[6];
     uint16_t acl_handle;
     uint8_t  acl_peer[6];
     char     peer_name[64];

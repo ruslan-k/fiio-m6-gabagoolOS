@@ -16,13 +16,27 @@
 
 #define SL_SAVEBACKUP_DIR ".gabagool-backups"   /* on the card's top: a .rockbox folder replaced by mistake on a computer leaves it */
 
-enum { SL_KEYS_LISTENBRAINZ = 1, SL_KEYS_LASTFM = 2, SL_KEYS_MUSIC = 4, SL_KEYS_ABS = 8, SL_KEYS_ALL = 15 };
+enum {
+    SL_KEYS_LISTENBRAINZ = 1,
+    SL_KEYS_LASTFM       = 2,
+    SL_KEYS_MUSIC        = 4,
+    SL_KEYS_ABS          = 8,
+    SL_KEYS_APIKEYS      = 16,
+    SL_KEYS_REMOTE       = 32,
+    SL_KEYS_SHARE        = 64,
+    SL_KEYS_PINS         = 128,
+    SL_KEYS_ALL          = 255
+};
 /* the file's folder under ours ("" or "x/"), its name, what it begins with, whose it is */
 static const struct sl_keyfile { const char *dir, *name, *head; int who; } sl_keyfiles[] = {
     { "", "listenbrainz.token", "", SL_KEYS_LISTENBRAINZ },
     { "", "lastfm.session", "", SL_KEYS_LASTFM },
     { "subsonic/", "servers.tsv", "SUB1\t", SL_KEYS_MUSIC },   /* the music servers */
     { "abs/", "server.tsv", "ABS1\n", SL_KEYS_ABS },           /* Audiobookshelf's */
+    { "", "keys.bin", "GBK1", SL_KEYS_APIKEYS },               /* personal API keys (binary) */
+    { "", "remote-phones", "", SL_KEYS_REMOTE },               /* paired remote cookies */
+    { "", "transfer-devices", "", SL_KEYS_SHARE },             /* paired web-transfer cookies */
+    { "", "tls-pins", "", SL_KEYS_PINS },                      /* pinned TLS cert hashes */
 };
 #define SL_KEYFILES (sizeof sl_keyfiles / sizeof sl_keyfiles[0])
 
@@ -45,9 +59,10 @@ static inline bool sl_keyfile_sound(const struct sl_keyfile *k, const char *path
     char b[4096];
     size_t n, all = 0, h = strlen(k->head);
     bool ok = f != NULL;
+    bool binary = !strcmp(k->head, "GBK1");
     while (ok && (n = fread(b, 1, sizeof b, f)) > 0)
     {
-        ok = !memchr(b, 0, n) && (all || (n >= h && !memcmp(b, k->head, h)));
+        ok = (binary || !memchr(b, 0, n)) && (all || (n >= h && !memcmp(b, k->head, h)));
         all += n;
     }
     if (f) { if (ferror(f)) ok = false; fclose(f); }

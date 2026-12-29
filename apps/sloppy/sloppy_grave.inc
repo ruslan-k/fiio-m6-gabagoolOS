@@ -32,12 +32,7 @@ static void graves_load(void)
 
 static void graves_save(void)
 {
-    mkdir(ROCKBOX_DIR "/gabagool");
-    int fd = open(GRAVE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) return;
-    bool ok = write(fd, &graves, sizeof graves) == (ssize_t)sizeof graves && fsync(fd) == 0;
-    if (close(fd) < 0) ok = false;
-    if (!ok || rename(GRAVE_FILE ".tmp", GRAVE_FILE) < 0) remove(GRAVE_FILE ".tmp");
+    (void)sl_atomic_write(GRAVE_FILE, &graves, sizeof graves);
 }
 
 /* from hist_poll */

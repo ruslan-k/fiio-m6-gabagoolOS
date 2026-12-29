@@ -323,7 +323,10 @@ static void sl_power_apply(void)
         bool was_locked = sl_power_applied_mode >= SL_POWER_LOCKED;
         if (sl_power_applied_mode >= 0 && was_locked != sl_power_is_locked())
             sfx_play(was_locked ? SFX_UI_UNLOCK : SFX_UI_LOCK);
-        sl_power_overlay_show(sl_power_is_locked());
+        /* Only render the lock-screen overlay when actually entering LOCKED;
+         * going straight to DARK skips 384k-px lock-wallpaper software render
+         * on a panel that is turning off right now. */
+        sl_power_overlay_show(sl_power.mode == SL_POWER_LOCKED);
         if (was_dark && sl_power.mode == SL_POWER_LOCKED) santa_wake(woken_by);
         if (sl_power.mode == SL_POWER_DARK)
         {
@@ -337,18 +340,20 @@ static void sl_power_apply(void)
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
             if (!sl_tap_wake_on())
                 touchscreen_enable(false);
-            m6_power_set_dark(true);
+            m6_power_set_dark_async(true);
             if ((audio_status() & (AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE)) != AUDIO_STATUS_PLAY)
             {
-                extern bool m6_pcm_sleep_close(void);
-                m6_pcm_sleep_close();
+                extern void m6_pcm_sleep_close_async(void);
+                m6_pcm_sleep_close_async();
             }
 #endif
         }
         else
         {
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
-            m6_power_set_dark(false);
+            extern void m6_cpu_boost(void);
+            m6_power_set_dark_async(false);
+            m6_cpu_boost();
             touchscreen_enable(true);
 #endif
             backlight_on_ignore(false, 0);

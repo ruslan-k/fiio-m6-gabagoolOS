@@ -77,7 +77,7 @@ static void *wf_worker(void *unused)
     switch (r.job)
     {
         case WF_JOB_POWER:
-            if (!wf_arg_on) { sl_net_airplay_stop(); sl_net_dlna_stop(); sl_share_web_stop(); sl_net_share_stop(); sl_share_ls_stop(); }
+            if (!wf_arg_on) { sl_net_remote_stop(); sl_net_airplay_stop(); sl_net_dlna_stop(); sl_share_web_stop(); sl_net_share_stop(); sl_share_ls_stop(); }
             r.ok = sl_net_wifi_power(wf_arg_on);
             break;
         case WF_JOB_SCAN: r.count = sl_net_wifi_scan(r.aps, SL_WIFI_MAX); r.ok = r.count >= 0; break;
@@ -332,8 +332,13 @@ static bool wf_begin(int job)
     wf_job = job;
 #if (defined(HIBY_LINUX) || defined(FIIO_M6_LINUX)) && !defined(SIMULATOR)
     pthread_t t;
-    if (pthread_create(&t, NULL, wf_worker, NULL)) { wf_busy = false; wf_job = WF_JOB_NONE; return false; }
-    pthread_detach(t);
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 128 * 1024);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&t, &a, wf_worker, NULL);
+    pthread_attr_destroy(&a);
+    if (rc) { wf_busy = false; wf_job = WF_JOB_NONE; return false; }
 #else
     wf_worker(NULL);                      /* simulator's pretend radio answers at once */
 #endif
@@ -533,8 +538,17 @@ static bool wf_rest_tick(void)
 #ifdef FIIO_M6_LINUX
         /* On M6 keep Wi-Fi up while an SSH session is connected or USB power
          * is attached; otherwise let the radio rest after 3 min dark (30 s in
-         * Low Battery Mode) and reconnect automatically when the screen wakes. */
-        if (idle && sl_net_ssh_active()) idle = false;
+         * Low Battery Mode) and reconnect automatically when the screen wakes.
+         * Throttle /proc/net/tcp scan to once every 15 s while dark. */
+        if (idle) {
+            static uint32_t ssh_chk_ms;
+            static bool ssh_cached;
+            if (!ssh_chk_ms || now - ssh_chk_ms >= 15000u) {
+                ssh_chk_ms = now | 1u;
+                ssh_cached = sl_net_ssh_active();
+            }
+            if (ssh_cached) idle = false;
+        }
 #if CONFIG_CHARGING
         if (idle && (charger_inserted() || usb_inserted())) idle = false;
 #endif
@@ -876,7 +890,7 @@ static void wf_rebuild(void)
         {
             char t[168], b[340];
             ap_title(t, sizeof t);
-            set_link(set_group(wf_body, "NOW PLAYING"), LV_SYMBOL_AUDIO, 0x8b6fd6, t, ap_byline(b, sizeof b), ap_page_cb, NULL);
+            set_link(set_group(wf_lower, "NOW PLAYING"), LV_SYMBOL_AUDIO, 0x8b6fd6, t, ap_byline(b, sizeof b), ap_page_cb, NULL);
         }
         /* the phone remote: a web page, so any phone works and nothing is installed */
         char note[96];
@@ -1335,16 +1349,23 @@ static void tz_row_deleted(lv_event_t *e) { (void)e; tz_row = NULL; }
 
 static void tz_page(void)
 {
+    static char tz_cached[ARRAYLEN(tz_zones)][64];
+    static time_t tz_cached_hour = -1;
+    time_t cur_hour = time(NULL) / 3600;
+    if (tz_cached_hour != cur_hour)
+    {
+        for (int i = 0; i < (int)ARRAYLEN(tz_zones); i++)
+            tz_label(tz_cached[i], sizeof tz_cached[i], tz_zones[i]);
+        tz_apply();                           /* labelling changed TZ; put it back */
+        tz_cached_hour = cur_hour;
+    }
     lv_obj_t *p, *body = page_new("Time zone", &p);
-    char b[64];
     lv_obj_t *g = set_group(body, "City");
     for (int i = 0; i < (int)ARRAYLEN(tz_zones); i++)
     {
-        tz_label(b, sizeof b, tz_zones[i]);
-        set_check(g, NULL, 0, b, !strcmp(tz_zones[i], (const char *)global_settings.sloppy_timezone),
+        set_check(g, NULL, 0, tz_cached[i], !strcmp(tz_zones[i], (const char *)global_settings.sloppy_timezone),
                   tz_pick_cb, (void *)(intptr_t)i);
     }
-    tz_apply();                               /* labelling changed TZ; put it back */
     page_push(p);
 }
 static void tz_open_cb(lv_event_t *e) { (void)e; tz_page(); }

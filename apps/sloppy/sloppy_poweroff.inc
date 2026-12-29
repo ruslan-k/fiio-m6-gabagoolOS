@@ -704,12 +704,14 @@ static void po_offer(void)
     struct sl_lens_src back = { qp_glass_px, W, W, H, 0, 0, 256 - scrim * 256 / 255, NULL, 0 };
     lv_obj_t *on = po.sh ? po_sheet_new() : po.root;
     int tw = PO_TRACK_W + 2 * PO_M, th = PO_TRACK_H + 2 * PO_M;
+#if !defined(FIIO_M6_LINUX) || defined(SIMULATOR)
     if (qp_glass_ok)
     {
         po.track_buf = malloc((size_t)tw * th * 2);
         po.track_show = malloc((size_t)tw * th * 3);
         if (!po.track_buf || !po.track_show) { free(po.track_buf); free(po.track_show); po.track_buf = po.track_show = NULL; }
     }
+#endif
     if (po.track_buf)
     {
         po.track = box(on);

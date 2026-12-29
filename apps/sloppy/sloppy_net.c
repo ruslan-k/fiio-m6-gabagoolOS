@@ -38,6 +38,7 @@
 #endif
 #include <unistd.h>
 #include "sloppy_net.h"
+#include "sloppy_keyfiles.h"
 #include "sloppy_ota.h"
 #include "sloppy_png.h"
 #include "sloppy_stream.h"
@@ -96,7 +97,7 @@ static void net_sleep_ms(int ms)
  * Sends a QU (unicast-response) A query to 224.0.0.251:5353 and also listens briefly on
  * multicast 5353 so both unicast- and multicast-replying responders work on any LAN or AP. */
 #define MDNS_CACHE_N 8
-#define MDNS_TTL_MS  60000u
+#define MDNS_TTL_MS  1800000u
 #define MDNS_MISS_TTL_MS 30000u
 static pthread_mutex_t mdns_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { char host[256], ip[20]; uint32_t at_ms; bool miss; } mdns_cache[MDNS_CACHE_N];
@@ -448,6 +449,7 @@ static bool sl_mdns_resolve(const char *host, char *ip_out, size_t ip_cap, const
     if (ok)
     {
         uint32_t ts = net_ms();
+        bool ip_changed = true;
         pthread_mutex_lock(&mdns_lock);
         int slot = 0;
         uint32_t oldest = 0;
@@ -457,12 +459,15 @@ static bool sl_mdns_resolve(const char *host, char *ip_out, size_t ip_cap, const
             uint32_t age = ts - mdns_cache[i].at_ms;
             if (age >= oldest) { oldest = age; slot = i; }
         }
+        if (!strcmp(mdns_cache[slot].host, norm) && !mdns_cache[slot].miss &&
+            !strcmp(mdns_cache[slot].ip, ip_out))
+            ip_changed = false;
         snprintf(mdns_cache[slot].host, sizeof mdns_cache[slot].host, "%s", norm);
         snprintf(mdns_cache[slot].ip, sizeof mdns_cache[slot].ip, "%s", ip_out);
         mdns_cache[slot].at_ms = ts;
         mdns_cache[slot].miss = false;
         pthread_mutex_unlock(&mdns_lock);
-        sl_log("mdns: %s -> %s", norm, ip_out);
+        if (ip_changed) sl_log("mdns: %s -> %s", norm, ip_out);
     }
     return ok;
 }
@@ -2799,11 +2804,46 @@ static void dl_tell(void)
     pthread_mutex_unlock(&dl_files);
 }
 
+/* Strict Host header check for local servers: numeric IPv4, bracketed IPv6 literal, or "localhost". */
+static bool net_host_is_local_literal(const char *host)
+{
+    if (!host || !host[0]) return false;
+    if (host[0] == '[')
+    {
+        const char *rb = strchr(host + 1, ']');
+        if (!rb || rb == host + 1) return false;
+        for (const char *p = host + 1; p < rb; p++)
+            if (!isxdigit((unsigned char)*p) && *p != ':' && *p != '.') return false;
+        if (rb[1] == '\0') return true;
+        if (rb[1] != ':' || !rb[2]) return false;
+        for (const char *p = rb + 2; *p; p++)
+            if (!isdigit((unsigned char)*p)) return false;
+        return true;
+    }
+    const char *colon = strchr(host, ':');
+    size_t hl = colon ? (size_t)(colon - host) : strlen(host);
+    if (!hl) return false;
+    if (colon)
+    {
+        if (!colon[1]) return false;
+        for (const char *p = colon + 1; *p; p++)
+            if (!isdigit((unsigned char)*p)) return false;
+    }
+    if (hl == 9 && !strncasecmp(host, "localhost", 9)) return true;
+    if (hl >= 64) return false;
+    char ip[64];
+    memcpy(ip, host, hl);
+    ip[hl] = '\0';
+    struct in_addr a;
+    return inet_pton(AF_INET, ip, &a) == 1;
+}
+
 /* Control points (phone apps, other players) name us by our address and
  * send no Origin. A web page does: through a name that is really ours
  * (DNS rebinding) or from another site, it must not drive the player. */
 static bool dl_trusted(const char *req, const char *body)
 {
+    bool has_host = false;
     for (const char *l = strstr(req, "\r\n"); l && l + 2 < body; l = strstr(l + 2, "\r\n"))
     {
         const char *v = l + 2;
@@ -2811,14 +2851,18 @@ static bool dl_trusted(const char *req, const char *body)
         if (!strncasecmp(v, "Host:", 5))
         {
             v += 5;
-            while (*v == ' ') v++;
-            size_t hl = strcspn(v, ":\r");
-            bool ip = hl > 0;
-            for (size_t i = 0; i < hl; i++) if (!isdigit((unsigned char)v[i]) && v[i] != '.') ip = false;
-            if (!ip && v[0] != '[' && !(hl == 9 && !strncasecmp(v, "localhost", 9))) return false;
+            while (*v == ' ' || *v == '\t') v++;
+            char host[200];
+            size_t hl = strcspn(v, "\r\n");
+            while (hl && (v[hl - 1] == ' ' || v[hl - 1] == '\t')) hl--;
+            if (hl >= sizeof host) return false;
+            memcpy(host, v, hl);
+            host[hl] = '\0';
+            if (!net_host_is_local_literal(host)) return false;
+            has_host = true;
         }
     }
-    return true;
+    return has_host;
 }
 static void http_client(int c, const struct sockaddr_in *from)
 {
@@ -2830,6 +2874,7 @@ static void http_client(int c, const struct sockaddr_in *from)
     setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     char *body = NULL;
     size_t want = 0;
+    bool bad_cl = false;
     /* the whole request within 5 s: one slow sender held this thread, and
      * with it discovery and turning DLNA off, for as long as it liked */
     uint32_t until = net_ms() + 5000;
@@ -2843,11 +2888,22 @@ static void http_client(int c, const struct sockaddr_in *from)
         {
             body += 4;
             char *cl = strcasestr(req, "\r\nContent-Length:");
-            want = (size_t)(body - req) + (cl && cl < body ? (size_t)atol(cl + 17) : 0);
+            if (cl && cl < body)
+            {
+                const char *p = cl + 17;
+                while (*p == ' ' || *p == '\t') p++;
+                char *endp = NULL;
+                long long clv = isdigit((unsigned char)*p) ? strtoll(p, &endp, 10) : -1;
+                if (clv < 0 || !endp || (*endp != '\r' && *endp != '\n' && *endp != ' ' && *endp != '\t') ||
+                    (size_t)clv > sizeof req - 1 - (size_t)(body - req))
+                { bad_cl = true; break; }
+                want = (size_t)(body - req) + (size_t)clv;
+            }
+            else want = (size_t)(body - req);
         }
         if (body && n >= want) break;
     }
-    if (!body) return;
+    if (!body || bad_cl) { if (bad_cl) http_send(c, "400 Bad Request", "text/plain", "", 0, NULL); return; }
     char method[16], path[256];
     if (sscanf(req, "%15s %255s", method, path) != 2) return;
     if (!dl_trusted(req, body)) { http_send(c, "403 Forbidden", "text/plain", "", 0, NULL); return; }
@@ -3169,9 +3225,12 @@ static struct {
     int (*i2d)(void *, unsigned char **);
     void (*x509_free)(void *);
     unsigned char *(*sha256)(const unsigned char *, size_t, unsigned char *);
-    const void *(*not_after)(const void *);   /* both optional: the last day of a certificate */
+    const void *(*not_before)(const void *);
+    const void *(*not_after)(const void *);   /* both optional: validity dates of a certificate */
     int (*cmp_now)(const void *);
-    bool checks, ca;                     /* the functions are there; the bundle is loaded */
+    void *(*ssl_get0_param)(void *);
+    int (*param_clear_flags)(void *, unsigned long);
+    bool checks, ca, ca_rootfs;          /* the functions are there; the bundle is loaded */
 } tls;
 static pthread_mutex_t tls_lock = PTHREAD_MUTEX_INITIALIZER;   /* the radio and the Audiobookshelf worker both load it */
 static bool tls_load_locked(void);
@@ -3214,23 +3273,37 @@ static bool tls_load_locked(void)
     *(void **)&tls.i2d = dlsym(c, "i2d_X509");
     *(void **)&tls.x509_free = dlsym(c, "X509_free");
     *(void **)&tls.sha256 = dlsym(c, "SHA256");
+    *(void **)&tls.not_before = dlsym(c, "X509_get0_notBefore");
     *(void **)&tls.not_after = dlsym(c, "X509_get0_notAfter");
     *(void **)&tls.cmp_now = dlsym(c, "X509_cmp_current_time");
+    *(void **)&tls.ssl_get0_param = dlsym(s, "SSL_get0_param");
+    *(void **)&tls.param_clear_flags = dlsym(c, "X509_VERIFY_PARAM_clear_flags");
     int (*load_ca)(void *, const char *, const char *) = (int (*)(void *, const char *, const char *))dlsym(s, "SSL_CTX_load_verify_locations");
     void *(*get0_param)(void *) = (void *(*)(void *))dlsym(s, "SSL_CTX_get0_param");
     int (*set_flags)(void *, unsigned long) = (int (*)(void *, unsigned long))dlsym(c, "X509_VERIFY_PARAM_set_flags");
     tls.checks = tls.ok && tls.set1_host && tls.verify_result && tls.peer_cert && tls.i2d && tls.x509_free && tls.sha256;
     if (tls.checks && load_ca)
     {
-        char ca[256];
-        snprintf(ca, sizeof ca, "%s" SL_RB_DIR "/certs/ca.pem", net_root());
-        tls.ca = load_ca(tls.ctx, ca, NULL) == 1;
-        /* the player's clock can be years off until it hears the time: dates
-         * are looked at apart, once it has (tls_over; X509_V_FLAG_NO_CHECK_TIME) */
+        /* Prefer the immutable internal rootfs CA bundle over the removable SD card. */
+        if (access("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0 &&
+            load_ca(tls.ctx, "/etc/ssl/certs/ca-certificates.crt", NULL) == 1)
+        {
+            tls.ca = true;
+            tls.ca_rootfs = true;
+        }
+        else
+        {
+            char ca[256];
+            snprintf(ca, sizeof ca, "%s" SL_RB_DIR "/certs/ca.pem", net_root());
+            tls.ca = load_ca(tls.ctx, ca, NULL) == 1;
+        }
+        /* Tolerate unset clocks at early boot; per-connection SSL clears
+         * X509_V_FLAG_NO_CHECK_TIME (0x200000) once the clock is valid (>= 2025). */
         if (tls.ca && get0_param && set_flags) set_flags(get0_param(tls.ctx), 0x200000);
     }
-    sl_log("tls: %s; servers %s", tls.ok ? "HTTPS through the system's OpenSSL" : "OpenSSL incomplete: HTTPS goes through wget",
-           !tls.checks ? "cannot be checked" : tls.ca ? "checked against the card's bundle" : "on the home network only (no " SL_RB_DIR "/certs/ca.pem)");
+    sl_log("tls: %s; servers %s", tls.ok ? "HTTPS through the system's OpenSSL" : "OpenSSL incomplete: HTTPS disabled",
+           !tls.checks ? "cannot be checked" : tls.ca_rootfs ? "checked against rootfs CA bundle" :
+           tls.ca ? "checked against the card's bundle" : "on the home network only (no CA bundle)");
     return tls.ok;
 }
 /* A name or address on the home network: there a server may well use a
@@ -3253,13 +3326,33 @@ static bool tls_home(const char *host)
     }
     return !strchr(host, '.');           /* a bare name: the router's own naming */
 }
-/* its certificate's last day has passed; only a clock set from the network can tell */
+/* True when the system clock is trustworthy for X.509 validity checks
+ * (either set by NTP or RTC is past 2025-01-01 UTC). */
+static bool tls_clock_sane(void)
+{
+    return net_clock_heard || (long long)time(NULL) >= 1735689600LL;
+}
+/* Enable full-chain notBefore/notAfter validation on ssl whenever clock is sane. */
+static void tls_apply_time_check(void *ssl)
+{
+    if (tls_clock_sane() && tls.ssl_get0_param && tls.param_clear_flags)
+    {
+        void *param = tls.ssl_get0_param(ssl);
+        if (param) tls.param_clear_flags(param, 0x200000);
+    }
+}
+/* Leaf certificate validity check fallback (expired or not yet valid). */
 static bool tls_over(void *ssl)
 {
-    void *x = net_clock_heard && tls.not_after && tls.cmp_now ? tls.peer_cert(ssl) : NULL;
-    bool over = x && tls.cmp_now(tls.not_after(x)) < 0;
-    if (x) tls.x509_free(x);
-    return over;
+    void *x = tls_clock_sane() && tls.cmp_now ? tls.peer_cert(ssl) : NULL;
+    bool bad = false;
+    if (x)
+    {
+        if (tls.not_after && tls.cmp_now(tls.not_after(x)) < 0) bad = true;
+        if (tls.not_before && tls.cmp_now(tls.not_before(x)) > 0) bad = true;
+        tls.x509_free(x);
+    }
+    return bad;
 }
 /* After the handshake: may a secret go to this server? (under no lock:
  * the pins file is read and appended whole each time, rarely) */
@@ -3294,8 +3387,14 @@ static bool tls_peer_ok(void *ssl, const char *host)
     {
         char dir[256];
         snprintf(dir, sizeof dir, "%s" SL_RB_DIR "/gabagool", net_root());
-        mkdir(dir, 0777);
-        if ((f = fopen(path, "a"))) { fprintf(f, "%s %s\n", host, hex); fclose(f); same = true; }
+        mkdir(dir, 0750);
+        int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0)
+        {
+            (void)fchmod(fd, 0600);
+            if ((f = fdopen(fd, "a"))) { fprintf(f, "%s %s\n", host, hex); fclose(f); same = true; }
+            else close(fd);
+        }
     }
     pthread_mutex_unlock(&tls_pin_lock);
     if (!same) sl_log("tls: %s showed a different certificate than before: refused", host);
@@ -3316,7 +3415,9 @@ void sl_net_tls_forget(const char *url)
     FILE *f = fopen(path, "r"), *o = NULL;
     bool found = false;
     while (f && !found && fgets(line, sizeof line, f)) found = sscanf(line, "%255s", h) == 1 && !strcasecmp(h, host);
-    if (found && (o = fopen(tmp, "w")))
+    int ofd = found ? open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
+    if (ofd >= 0) { (void)fchmod(ofd, 0600); o = fdopen(ofd, "w"); if (!o) { close(ofd); unlink(tmp); } }
+    if (o)
     {
         rewind(f);
         while (fgets(line, sizeof line, f)) if (sscanf(line, "%255s", h) != 1 || strcasecmp(h, host)) fputs(line, o);
@@ -3326,6 +3427,8 @@ void sl_net_tls_forget(const char *url)
     if (f) fclose(f);
     pthread_mutex_unlock(&tls_pin_lock);
 }
+static bool nr_public(const struct sockaddr *a);
+static bool nr_valid_host_port(const char *host, const char *port);
 static void *rd_ssl;                     /* the stream's TLS, when it has one */
 static volatile int rd_sock = -1;        /* the socket being opened, so a stop can cut it short */
 static void rd_close(int s) { rd_sock = -1; close(s); }
@@ -3336,18 +3439,22 @@ static ssize_t rd_recv(int fd, void *buf, size_t n)
     return recv(fd, buf, n, 0);
 }
 
-/* Plain HTTP read by us: busybox wget turns away the "ICY 200 OK" many stations
- * send. The socket comes back past the headers; -1 on failure, -2 with *https
- * set when it moves to HTTPS. Runs on the radio thread: it may wait. */
+/* Plain HTTP/HTTPS radio stream reader: hardened against CRLF injection, SSRF
+ * into loopback/LAN/Tailnet (enforces nr_public on every resolved IP), and
+ * unverified TLS (verifies hostname + CA bundle; never falls back to wget). */
 static int rd_http(const char *url, char *https, size_t https_cap, char *why, size_t why_cap, bool raw)
 {
+    (void)https; (void)https_cap;
     char at[512];
-    snprintf(at, sizeof at, "%s", url);
+    if (snprintf(at, sizeof at, "%s", url) >= (int)sizeof at) { snprintf(why, why_cap, "address too long"); return -1; }
     for (int hop = 0; hop < 5; hop++)
     {
+        /* Reject control characters, CR/LF, and whitespace to prevent HTTP request injection. */
+        for (const char *p = at; *p; p++)
+            if ((unsigned char)*p <= 32 || *p == 127) { snprintf(why, why_cap, "bad address"); return -1; }
         bool secure = !strncasecmp(at, "https://", 8);
         if (!secure && strncasecmp(at, "http://", 7)) { snprintf(why, why_cap, "not a web address"); return -1; }
-        if (secure && !tls_load()) { snprintf(https, https_cap, "%s", at); return -2; }
+        if (secure && !tls_load()) { snprintf(why, why_cap, "TLS unavailable"); return -1; }
         char host[200], port[8];
         snprintf(port, sizeof port, secure ? "443" : "80");
         const char *h = at + (secure ? 8 : 7), *slash = strchr(h, '/');
@@ -3357,6 +3464,8 @@ static int rd_http(const char *url, char *https, size_t https_cap, char *why, si
         host[hl] = '\0';
         char *colon = strrchr(host, ':');
         if (colon && !strchr(colon, ']')) { snprintf(port, sizeof port, "%s", colon + 1); *colon = '\0'; }
+        if (host[0] == '[') { memmove(host, host + 1, strlen(host)); char *e = strchr(host, ']'); if (e) *e = '\0'; }
+        if (!nr_valid_host_port(host, port)) { snprintf(why, why_cap, "bad host or port"); return -1; }
         const char *path = slash ? slash : "/";
         struct addrinfo hints = { 0 }, *ai = NULL;
         hints.ai_family = AF_UNSPEC;
@@ -3364,8 +3473,12 @@ static int rd_http(const char *url, char *https, size_t https_cap, char *why, si
         int gai = sl_net_resolve(host, port, &hints, &ai, NULL, NULL);
         if (gai || !ai) { snprintf(why, why_cap, "%s: no such host", host); return -1; }
         int s = -1;
+        bool blocked_priv = false;
         for (struct addrinfo *a = ai; a && s < 0 && rd_run; a = a->ai_next)
         {
+#if !defined(SIMULATOR) && !defined(SLOPPY_NET_TEST)
+            if (!nr_public(a->ai_addr)) { blocked_priv = true; continue; }
+#endif
             s = socket(a->ai_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
             if (s < 0) continue;
             fcntl(s, F_SETFL, O_NONBLOCK);
@@ -3380,7 +3493,7 @@ static int rd_http(const char *url, char *https, size_t https_cap, char *why, si
             rd_sock = s;
         }
         freeaddrinfo(ai);
-        if (s < 0) { snprintf(why, why_cap, "%s:%s did not connect", host, port); return -1; }
+        if (s < 0) { snprintf(why, why_cap, blocked_priv ? "private address refused" : "%s:%s did not connect", host, port); return -1; }
         struct timeval tv = { 15, 0 };   /* a station gone quiet ends, not hangs */
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
@@ -3390,15 +3503,17 @@ static int rd_http(const char *url, char *https, size_t https_cap, char *why, si
             void *ssl = tls.ssl_new(tls.ctx);
             if (ssl && tls.set_fd(ssl, s) == 1)
             {
-                tls.ctrl(ssl, 55, 0, host);   /* SSL_set_tlsext_host_name: the name the server goes by */
-                if (tls.connect(ssl) == 1) rd_ssl = ssl;
+                tls.ctrl(ssl, 55, 0, host);   /* SSL_set_tlsext_host_name */
+                if (tls.set1_host) tls.set1_host(ssl, host);
+                tls_apply_time_check(ssl);
+                if (tls.connect(ssl) == 1 && tls_peer_ok(ssl, host)) rd_ssl = ssl;
             }
             if (!rd_ssl)
             {
                 if (ssl) tls.ssl_free(ssl);
                 rd_close(s);
-                snprintf(https, https_cap, "%s", at);   /* our TLS could not: wget may */
-                return -2;
+                snprintf(why, why_cap, "%s: TLS verification failed", host);
+                return -1;
             }
         }
         char req[900];
@@ -4433,6 +4548,7 @@ size_t sl_net_radio_read(int16_t *dst, size_t frames)
  * connections are read at once: a browser's idle spare must not block a poll. */
 #include "sloppy_remote_page.h"
 static int rm_sock = -1;
+static int rm_wake[2] = { -1, -1 };
 static volatile bool rm_run;
 static pthread_t rm_thread;
 static bool rm_up;
@@ -4680,19 +4796,13 @@ static bool rm_header(const char *req, const char *name, char *out, size_t n)
     return false;
 }
 /* Only the page this player serves, at its own address: not another site a
- * phone has open, nor a DNS-rebinding name. Phones open us by our address. */
+ * phone has open, nor a DNS-rebinding name. Require a valid local Host header. */
 static bool rm_trusted(const char *req)
 {
     char v[200];
     if (rm_header(req, "Sec-Fetch-Site", v, sizeof v) && strcmp(v, "same-origin") && strcmp(v, "none")) return false;
     char host[200] = "";
-    if (rm_header(req, "Host", host, sizeof host))
-    {
-        size_t hl = strcspn(host, ":");
-        bool ip = hl > 0;
-        for (size_t i = 0; i < hl; i++) if (!isdigit((unsigned char)host[i]) && host[i] != '.') ip = false;
-        if (!ip && strncmp(host, "localhost", hl > 9 ? hl : 9) && host[0] != '[') return false;
-    }
+    if (!rm_header(req, "Host", host, sizeof host) || !net_host_is_local_literal(host)) return false;
     if (rm_header(req, "Origin", v, sizeof v) && (strncmp(v, "http://", 7) || strcmp(v + 7, host))) return false;
     return true;
 }
@@ -4704,21 +4814,53 @@ static bool rm_trusted(const char *req)
 #define RM_CODE_MS 120000
 #define RM_TRIES 5
 #define RM_LOCK_MS 60000
+#define RM_LOCKS 8
 #define RM_PAIR_FILE SL_RB_DIR "/gabagool/remote-phones"
 static pthread_mutex_t rm_pair_lock = PTHREAD_MUTEX_INITIALIZER;
 static char rm_tok[RM_PAIRS][RM_TOK + 1];    /* under rm_pair_lock; oldest first */
 static int rm_ntok;
 static bool rm_tok_read;                     /* the card's list is in */
 static char rm_pcode[8];                     /* the code on screen; "" none */
-static uint32_t rm_pcode_until, rm_plock_until;
+static uint32_t rm_pcode_until;
 static unsigned rm_pcode_serial;
 static int rm_pfails;
-/* Only the address a code was shown for may type it or spend its tries, so no
- * other machine can lock the owner out. A dismissed code blocks that address
- * until the remote restarts or Forget. */
+/* Multi-slot lockout table so a second IP cannot overwrite IP #1's cooldown. */
 #define RM_REFUSED 8
-static char rm_pcode_ip[64], rm_plock_ip[64], rm_refused[RM_REFUSED][64];
+static char rm_pcode_ip[64], rm_refused[RM_REFUSED][64];
+static struct { char ip[64]; uint32_t until; } rm_locks[RM_LOCKS];
 static int rm_nrefused;
+static bool rm_is_locked(const char *ip, uint32_t now)
+{
+    for (int i = 0; i < RM_LOCKS; i++)
+        if (rm_locks[i].ip[0] && (int32_t)(now - rm_locks[i].until) < 0 && !strcmp(rm_locks[i].ip, ip))
+            return true;
+    return false;
+}
+static void rm_lock_ip(const char *ip, uint32_t now)
+{
+    int slot = -1;
+    for (int i = 0; i < RM_LOCKS; i++)
+    {
+        if (rm_locks[i].ip[0] && !strcmp(rm_locks[i].ip, ip)) { slot = i; break; }
+        if (!rm_locks[i].ip[0] || (int32_t)(now - rm_locks[i].until) >= 0) slot = i;
+    }
+    if (slot < 0)
+    {
+        slot = 0;
+        for (int i = 1; i < RM_LOCKS; i++)
+            if ((int32_t)(rm_locks[i].until - rm_locks[slot].until) < 0) slot = i;
+    }
+    snprintf(rm_locks[slot].ip, sizeof rm_locks[slot].ip, "%s", ip);
+    rm_locks[slot].until = now + RM_LOCK_MS;
+}
+static bool rm_code_eq_ct(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    unsigned diff = (unsigned)(la ^ lb);
+    size_t n = la < lb ? la : lb;
+    for (size_t i = 0; i < n; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0 && la == 6;
+}
 static void rm_peer(int fd, char *ip, size_t n)
 {
     struct sockaddr_storage a;
@@ -4765,8 +4907,11 @@ static void rm_tok_save(void)                /* under rm_pair_lock */
     snprintf(path, sizeof path, "%s" RM_PAIR_FILE, net_root());
     if (!rm_ntok) { remove(path); return; }
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
-    if (!f) return;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    (void)fchmod(fd, 0600);
+    FILE *f = fdopen(fd, "w");
+    if (!f) { close(fd); unlink(tmp); return; }
     for (int i = 0; i < rm_ntok; i++) fprintf(f, "%s\n", rm_tok[i]);
     bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;   /* on the card before the rename */
     if (fclose(f) || !ok || rename(tmp, path)) remove(tmp);
@@ -4801,7 +4946,7 @@ static void rm_pair(int fd, const char *query)
     rm_peer(fd, ip, sizeof ip);
     pthread_mutex_lock(&rm_pair_lock);
     if (rm_pcode[0] && (int32_t)(now - rm_pcode_until) >= 0) rm_pcode[0] = '\0';
-    if ((!has && rm_is_refused(ip)) || ((int32_t)(now - rm_plock_until) < 0 && !strcmp(ip, rm_plock_ip))) st = 429;
+    if ((!has && rm_is_refused(ip)) || rm_is_locked(ip, now)) st = 429;
     else if (!has)
     {
         if (rm_pcode[0] && strcmp(ip, rm_pcode_ip)) st = 409;   /* another phone's code is on the screen */
@@ -4820,14 +4965,13 @@ static void rm_pair(int fd, const char *query)
     }
     else if (!rm_pcode[0]) st = 410;
     else if (strcmp(ip, rm_pcode_ip)) st = 403;  /* not the phone the code was shown for: counts for nothing */
-    else if (strcmp(code, rm_pcode))
+    else if (!rm_code_eq_ct(code, rm_pcode))
     {
         st = 403;
         if (++rm_pfails >= RM_TRIES)
         {
             rm_pcode[0] = '\0'; rm_pfails = 0;
-            rm_plock_until = now + RM_LOCK_MS;
-            snprintf(rm_plock_ip, sizeof rm_plock_ip, "%s", ip);
+            rm_lock_ip(ip, now);
             st = 429;
         }
     }
@@ -4900,9 +5044,15 @@ void sl_net_remote_forget(void)
     rm_ntok = 0;
     rm_tok_read = true;                      /* none, even if the card could not be told */
     rm_tok_save();
+    if (!net_card_held && net_root())
+    {
+        char rb[256];
+        snprintf(rb, sizeof rb, "%s" SL_RB_DIR, net_root());
+        sl_keyfiles_signed_out(rb, SL_KEYS_REMOTE);
+    }
     rm_pcode[0] = '\0';
     rm_pfails = 0;
-    rm_plock_until = net_ms();               /* a fresh start: whoever holds the player may pair at once */
+    memset(rm_locks, 0, sizeof rm_locks);    /* a fresh start: whoever holds the player may pair at once */
     rm_nrefused = 0;
     pthread_mutex_unlock(&rm_pair_lock);
 }
@@ -5083,13 +5233,19 @@ static void *rm_loop(void *unused)
         FD_ZERO(&rd);
         FD_SET(rm_sock, &rd);
         int top = rm_sock;
+        if (rm_wake[0] >= 0) { FD_SET(rm_wake[0], &rd); if (rm_wake[0] > top) top = rm_wake[0]; }
         bool any_conn = false;
         for (int i = 0; i < RM_CONNS; i++)
             if (rm_conn[i].fd >= 0) { any_conn = true; FD_SET(rm_conn[i].fd, &rd); if (rm_conn[i].fd > top) top = rm_conn[i].fd; }
-        /* No open HTTP client: wake only on incoming TCP accept() (or every
-         * 5 s as a shutdown backstop) instead of 2 Hz polling in the dark. */
+        /* No open HTTP client: wake only on incoming TCP accept() or wakeup pipe. */
         struct timeval tv = { any_conn ? 0 : 5, any_conn ? 500000 : 0 };
         int ready = select(top + 1, &rd, NULL, NULL, &tv);
+        if (ready > 0 && rm_wake[0] >= 0 && FD_ISSET(rm_wake[0], &rd))
+        {
+            char drain[16];
+            while (read(rm_wake[0], drain, sizeof drain) > 0) {}
+        }
+        if (!rm_run) break;
         uint32_t now = net_ms();
         if (ready > 0 && FD_ISSET(rm_sock, &rd))
         {
@@ -5097,7 +5253,12 @@ static void *rm_loop(void *unused)
             int slot = -1;
             for (int i = 0; c >= 0 && i < RM_CONNS && slot < 0; i++) if (rm_conn[i].fd < 0) slot = i;
             if (c >= 0 && slot < 0) close(c);   /* all six busy: the phone tries again */
-            else if (c >= 0) { rm_conn[slot].fd = c; rm_conn[slot].got = 0; rm_conn[slot].t0 = now; rm_conn[slot].up = false; }
+            else if (c >= 0)
+            {
+                struct timeval rtv = { 2, 0 };
+                setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof rtv);
+                rm_conn[slot].fd = c; rm_conn[slot].got = 0; rm_conn[slot].t0 = now; rm_conn[slot].up = false;
+            }
         }
         for (int i = 0; i < RM_CONNS; i++)
         {
@@ -5114,10 +5275,18 @@ static void *rm_loop(void *unused)
                 if (r <= 0) { rm_drop(i); continue; }
                 rm_conn[i].got += (size_t)r;
                 rm_conn[i].req[rm_conn[i].got] = '\0';
-                if (strstr(rm_conn[i].req, "\r\n\r\n") && rm_up_begin(i)) continue;
-                if (strstr(rm_conn[i].req, "\r\n\r\n") || rm_conn[i].got >= RM_REQ - 1)
+                char *hend = strstr(rm_conn[i].req, "\r\n\r\n");
+                if (hend && rm_up_begin(i)) continue;
+                if (hend)
                 {
                     rm_client(rm_conn[i].fd, rm_conn[i].req);
+                    rm_drop(i);
+                    continue;
+                }
+                if (rm_conn[i].got >= RM_REQ - 1)
+                {
+                    /* Never dispatch truncated headers into rm_trusted() (bypass risk). */
+                    rm_reply(rm_conn[i].fd, "431 Request Header Fields Too Large", "text/plain", "Headers too large", 17);
                     rm_drop(i);
                     continue;
                 }
@@ -5142,12 +5311,19 @@ bool sl_net_remote_start(void)
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     a.sin_port = htons(SL_REMOTE_PORT);
     if (bind(rm_sock, (struct sockaddr *)&a, sizeof a) || listen(rm_sock, 4)) goto fail;
+    if (pipe(rm_wake) == 0)
+    {
+        fcntl(rm_wake[0], F_SETFD, FD_CLOEXEC); fcntl(rm_wake[1], F_SETFD, FD_CLOEXEC);
+        fcntl(rm_wake[0], F_SETFL, O_NONBLOCK); fcntl(rm_wake[1], F_SETFL, O_NONBLOCK);
+    }
+    else rm_wake[0] = rm_wake[1] = -1;
     rm_run = true;
     if (pthread_create(&rm_thread, NULL, rm_loop, NULL)) goto fail;
     rm_up = true;
     return true;
 fail:
     rm_run = false;
+    if (rm_wake[0] >= 0) { close(rm_wake[0]); close(rm_wake[1]); rm_wake[0] = rm_wake[1] = -1; }
     close(rm_sock);
     rm_sock = -1;
     return false;
@@ -5156,11 +5332,13 @@ void sl_net_remote_stop(void)
 {
     if (!rm_up) return;
     rm_run = false;
+    if (rm_wake[1] >= 0) { char b = 1; ssize_t w = write(rm_wake[1], &b, 1); (void)w; }
     if (rm_sock >= 0) shutdown(rm_sock, SHUT_RD);
     pthread_mutex_lock(&rm_lock);
     pthread_cond_broadcast(&rm_cond);
     pthread_mutex_unlock(&rm_lock);
     pthread_join(rm_thread, NULL);
+    if (rm_wake[0] >= 0) { close(rm_wake[0]); close(rm_wake[1]); rm_wake[0] = rm_wake[1] = -1; }
     close(rm_sock);
     rm_sock = -1;
     rm_up = false;
@@ -5210,7 +5388,7 @@ void sl_net_remote_answer(const char *json)
 #define SCR_LFM_SESSION SL_CAST_DIR "/lastfm.session"
 #define LFM_TOKEN_MS    (10u * 60u * 1000u)   /* how long a phone sign-in is waited for */
 #include "sloppy_lastfm_state.h"
-#include "sloppy_keyfiles.h"
+/* sloppy_keyfiles.h included at top of file */
 /* The Last.fm key and secret are never in the source: a release carries them
  * scrambled in SCR_KEYS (make-keys.py); without it Last.fm says "Not in this build". */
 #define SCR_KEYS    SL_CAST_DIR "/keys.bin"
@@ -5523,20 +5701,22 @@ int sl_net_get(const char *url, char *out, size_t cap)
 {
     if (cap < 2) return -1;
     out[0] = '\0';
-    if ((!strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7)) && tls_load())
+    if (!strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7))
     {
         struct net_buf_sink bs = { out, cap, 0, -1, false };
         struct sl_net_req r;
         memset(&r, 0, sizeof r);
         r.method = "GET"; r.url = url; r.ua = "GabagoolOS"; r.timeout_ms = 30000;
-        r.any_host = true; r.sink = net_buf_sink_cb; r.ctx = &bs;
+        r.any_host = true;
+#if !defined(SIMULATOR) && !defined(SLOPPY_NET_TEST)
+        r.public_only = true;
+#endif
+        r.sink = net_buf_sink_cb; r.ctx = &bs;
         int st = sl_net_http_req(&r);
         if (st >= 200 && st < 300) return (int)bs.len;
-        if (!r.https_failed) return -1;
+        return -1; /* fail closed: never fall back to unverified wget */
     }
-    const char *argv[] = { "/usr/bin/wget", "-q", "-T", "30", "-U", "GabagoolOS", "-O", "-", url, NULL };
-    if (net_run(out, cap, 60000, argv) != 0) return -1;
-    return (int)strlen(out);
+    return -1;
 }
 #endif
 
@@ -5552,49 +5732,43 @@ int sl_net_http_get(const char *url, const char *ua, char *out, size_t cap, cons
     (void)ua; (void)timeout_ms;
     return sl_net_http_fake ? sl_net_http_fake(url, out, cap, path) : -1;
 #else
-    if ((!strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7)) && tls_load())
+    if (!strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7))
     {
-        int fd = path ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666) : -1;
+        int fd = path ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
         if (path && fd < 0) return -1;
         struct net_buf_sink bs = { path ? NULL : out, path ? 0 : cap, 0, fd, false };
         struct sl_net_req r;
         memset(&r, 0, sizeof r);
         r.method = "GET"; r.url = url; r.ua = ua; r.timeout_ms = timeout_ms > 0 ? timeout_ms : 20000;
-        r.any_host = true; r.sink = net_buf_sink_cb; r.ctx = &bs;
+        r.any_host = true;
+#if !defined(SIMULATOR) && !defined(SLOPPY_NET_TEST)
+        r.public_only = true;
+#endif
+        r.sink = net_buf_sink_cb; r.ctx = &bs;
         int st = sl_net_http_req(&r);
         if (fd >= 0) close(fd);
         if (bs.err) { if (path) remove(path); return -1; }
-        if (st > 0 || !r.https_failed) return st > 0 ? st : -1;
+        return st > 0 ? st : -1; /* fail closed: never fall back to unverified wget */
     }
-    static char report[2048];
-    char *buf = path ? report : out;
-    size_t bcap = path ? sizeof report : cap;
-    const char *argv[] = { "/bin/sh", "-c", path ?
-        "exec /usr/bin/wget -q -S -T 20 -U \"$1\" -O \"$3\" \"$2\" 2>&1" :
-        "exec /usr/bin/wget -q -S -T 20 -U \"$1\" -O - \"$2\" 2>&1",
-        "wget", ua, url, path ? path : "", NULL };
-    net_run(buf, bcap, timeout_ms, argv);
-    /* the last status line: a redirect's comes first */
-    int status = 0;
-    for (const char *h = strstr(buf, "HTTP/1."); h; h = strstr(h + 1, "HTTP/1.")) status = atoi(h + 9);
-    if (!status && strstr(buf, "server returned error")) status = 500;
-    return status ? status : -1;
+    return -1;
 #endif
 }
 
 /* A GET streamed to sink a slice at a time, never kept whole (a feed of
  * megabytes is parsed in 4 KB). sink false, *stop or timeout_ms idle ends it.
  * HTTP status, -1 with no answer. Blocking: a worker thread's. */
-/* The same with a secret in the address (Subsonic): https goes our own way or not at all */
+/* The same with a secret in the address (Subsonic): always our own socket (never wget),
+ * Tailscale allowed for user-configured home servers, never cross-host/downgrade redirects. */
 int sl_net_http_stream_checked(const char *url, const char *ua, int timeout_ms, bool (*sink)(void *ctx, const char *data, size_t n),
                                void *ctx, volatile bool *stop)
 {
 #ifndef NET_DEMO
-    if (!strncasecmp(url, "https://", 8))
+    if (!strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7))
     {
         struct sl_net_req r;
         memset(&r, 0, sizeof r);
         r.method = "GET"; r.url = url; r.ua = ua; r.timeout_ms = timeout_ms; r.stop = stop; r.sink = sink; r.ctx = ctx;
+        r.allow_tailscale = true; r.has_creds = true;
         int status = sl_net_http_req(&r);
         return status > 0 ? status : r.cert_bad ? SL_NET_UNPROVEN : -1;
     }
@@ -5658,6 +5832,9 @@ int sl_net_http_stream_follow(const char *url, const char *ua, int timeout_ms, b
     memset(&r, 0, sizeof r);
     r.method = "GET"; r.url = url; r.ua = ua; r.timeout_ms = timeout_ms; r.stop = stop; r.sink = sink; r.ctx = ctx;
     r.any_host = true;
+#if !defined(SIMULATOR) && !defined(SLOPPY_NET_TEST)
+    r.public_only = true;
+#endif
     int status = sl_net_http_req(&r);
     if (why && why_cap && status != 200) snprintf(why, why_cap, "%s", r.why[0] ? r.why : status > 0 ? "" : "no answer");
     if (why && why_cap && status > 0 && status != 200 && !r.why[0]) snprintf(why, why_cap, "HTTP %d", status);
@@ -5823,6 +6000,7 @@ struct dlc_job {
     long long have;                       /* bytes it has */
     long long synced;                     /* bytes fdatasync'd so far */
     bool started, write_err, full, cert_bad, any_host;
+    bool public_only, allow_tailscale, has_creds;
     /* a song that plays while it comes */
     int id;
     long long at, total, least, looked;          /* where in it the answer is; its length, -1 not known */
@@ -5988,7 +6166,11 @@ static int dlc_ask(struct dlc_job *j)
     j->asked = true;
     if (from) snprintf(j->headers + n, sizeof j->headers - (size_t)n, "Range: bytes=%lld-\r\n", from);
     j->r.headers = j->headers[0] ? j->headers : NULL;
-    j->r.any_host = j->any_host || (j->id && !j->extra[0]);   /* a Range is no sign-in */
+    /* Never strip credential redirect/downgrade protection for query-string-authenticated streams! */
+    j->r.any_host = j->any_host;
+    j->r.public_only = j->public_only;
+    j->r.allow_tailscale = j->allow_tailscale;
+    j->r.has_creds = j->has_creds;
     j->r.not_self = j->not_self;
     j->started = false;
     return sl_net_http_req(&j->r);
@@ -6067,20 +6249,26 @@ static void *dlc_run(void *arg)
     dlc_count(-1);
     return NULL;
 }
-static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path, bool any_host, const struct sl_net_song *w);
+static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path,
+                      bool any_host, bool public_only, bool allow_tailscale, bool has_creds, const struct sl_net_song *w);
 bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *ua, const char *path)
 {
-    bool own = !strncasecmp(url, "https://", 8);
+    bool own = !strncasecmp(url, "https://", 8) || !strncasecmp(url, "http://", 7);
 #ifdef NET_DEMO
-    own = own && sl_net_req_fake;         /* the tests' fake server; else the fake download */
+    own = !strncasecmp(url, "https://", 8) && sl_net_req_fake; /* the tests' fake server; else the fake download */
 #endif
     if (!own) return sl_net_dl_start(d, url, ua, path);
-    return dlc_start(d, url, ua, path, false, NULL);
+    return dlc_start(d, url, ua, path, false, false, true, true, NULL);
 }
 bool sl_net_dl_start_follow(struct sl_net_dl *d, const char *url, const char *ua, const char *path)
 {
     if (!net_follow_own(url)) return sl_net_dl_start(d, url, ua, path);
-    return dlc_start(d, url, ua, path, true, NULL);
+#if !defined(SIMULATOR) && !defined(SLOPPY_NET_TEST)
+    bool pub = true;
+#else
+    bool pub = false;
+#endif
+    return dlc_start(d, url, ua, path, true, pub, false, false, NULL);
 }
 bool sl_net_dl_start_song(struct sl_net_dl *d, const char *url, const char *ua, const char *path, const struct sl_net_song *w)
 {
@@ -6091,7 +6279,7 @@ bool sl_net_dl_start_song(struct sl_net_dl *d, const char *url, const char *ua, 
     bool own = true;
     (void)https;
 #endif
-    if (own) return dlc_start(d, url, ua, path, w->any_host, w);
+    if (own) return dlc_start(d, url, ua, path, w->any_host, false, w->allow_tailscale, w->has_creds, w);
     bool ok = sl_net_dl_start(d, url, ua, path);
     d->stream = w->id;                    /* told of its bytes at each poll */
     return ok;
@@ -6100,7 +6288,8 @@ void sl_net_dl_why(const struct sl_net_dl *d, char *out, size_t cap)
 {
     net_why(d->report, d->status, out, cap);
 }
-static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path, bool any_host, const struct sl_net_song *w)
+static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path,
+                      bool any_host, bool public_only, bool allow_tailscale, bool has_creds, const struct sl_net_song *w)
 {
     memset(d, 0, sizeof *d);
     d->fd = -1;
@@ -6111,6 +6300,9 @@ static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, cons
     if (!j) { dlc_count(-1); return false; }
     j->fd = -1;
     j->any_host = any_host;
+    j->public_only = public_only;
+    j->allow_tailscale = allow_tailscale;
+    j->has_creds = has_creds;
     j->total = -1;
     bool ok = snprintf(j->url, sizeof j->url, "%s", url) < (int)sizeof j->url;
     snprintf(j->ua, sizeof j->ua, "%s", ua ? ua : "GabagoolOS");
@@ -6372,6 +6564,23 @@ static bool nr_public4(const uint8_t *b)
            !(b[0] == 192 && b[1] == 0 && (b[2] == 0 || b[2] == 2)) && !(b[0] == 198 && (b[1] & 0xfe) == 18) &&
            !(b[0] == 198 && b[1] == 51 && b[2] == 100) && !(b[0] == 203 && b[1] == 0 && b[2] == 113);
 }
+static bool nr_valid_host_port(const char *host, const char *port)
+{
+    if (!host || !host[0] || !port || !port[0]) return false;
+    for (const char *p = host; *p; p++)
+    {
+        unsigned char c = (unsigned char)*p;
+        if (!(isalnum(c) || c == '.' || c == '-' || c == ':' || c == '_')) return false;
+    }
+    unsigned long pv = 0;
+    for (const char *p = port; *p; p++)
+    {
+        if (!isdigit((unsigned char)*p)) return false;
+        pv = pv * 10u + (unsigned long)(*p - '0');
+        if (pv > 65535u) return false;
+    }
+    return pv >= 1u && pv <= 65535u;
+}
 static bool nr_public(const struct sockaddr *a)
 {
     if (a->sa_family == AF_INET) return nr_public4((const uint8_t *)&((const struct sockaddr_in *)a)->sin_addr);
@@ -6546,7 +6755,9 @@ static bool ts_host_needs_proxy(const char *host)
     while (n > 0 && host[n - 1] == '.') n--;
     if (n > 7 && !strncasecmp(host + n - 7, ".ts.net", 7)) return true;
     unsigned a, b, c2, d;
-    if (sscanf(host, "%u.%u.%u.%u", &a, &b, &c2, &d) == 4 && a == 100 && b >= 64 && b < 128)
+    char more;
+    if (sscanf(host, "%u.%u.%u.%u%c", &a, &b, &c2, &d, &more) == 4 &&
+        a == 100 && b >= 64 && b < 128 && c2 <= 255 && d <= 255)
         return true;
     return false;
 }
@@ -6725,10 +6936,10 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
     for (int hop = 0; hop < 8; hop++)   /* a GitHub release takes three (old repo name, latest, the file's store): four left none to spare */
     {
         if (r->stop && *r->stop) { NR_WHY("stopped"); return -1; }
-        /* a line break in the address would add lines of its own to the request */
-        for (const char *p = at; *p; p++) if ((unsigned char)*p < 32 || *p == 127) { NR_WHY("not a web address"); return -1; }
+        /* Reject control bytes and spaces so neither HTTP request lines nor proxy CONNECT lines can be injected. */
+        for (const char *p = at; *p; p++) if ((unsigned char)*p <= 32 || *p == 127) { NR_WHY("not a web address"); return -1; }
         bool secure = !strncasecmp(at, "https://", 8);
-        if (!secure && (r->public_only || strncasecmp(at, "http://", 7))) { NR_WHY("not a%s web address", r->public_only ? " secure" : ""); return -1; }
+        if (!secure && (r->https_only || strncasecmp(at, "http://", 7))) { NR_WHY("not a%s web address", r->https_only ? " secure" : ""); return -1; }
         char host[200], port[8], hosthdr[210];
         snprintf(port, sizeof port, secure ? "443" : "80");
         const char *h = at + (secure ? 8 : 7), *slash = strchr(h, '/');
@@ -6740,11 +6951,12 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         char *colon = strrchr(host, ':');
         if (colon && !strchr(colon, ']')) { snprintf(port, sizeof port, "%s", colon + 1); *colon = '\0'; }
         if (host[0] == '[') { memmove(host, host + 1, strlen(host)); char *e = strchr(host, ']'); if (e) *e = '\0'; }
+        if (!nr_valid_host_port(host, port)) { NR_WHY("invalid host or port"); return -1; }
         /* the sign-in goes nowhere but where it was meant for */
         if (!first_host[0]) snprintf(first_host, sizeof first_host, "%s", host);
         /* a request that carries no sign-in may follow a redirect to another
          * host (a release's file is served from GitHub's storage) */
-        else if (strcasecmp(first_host, host) && ((r->headers && r->headers[0]) || r->body) && !r->any_host) { NR_WHY("a redirect to another host"); return 310; }
+        else if (strcasecmp(first_host, host) && ((r->headers && r->headers[0]) || r->body || r->has_creds) && !r->any_host) { NR_WHY("a redirect to another host"); return 310; }
         const char *path = slash ? slash : "/";
         struct nr_conn c = { -1, NULL };
 #ifdef NET_DEMO
@@ -6757,17 +6969,30 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         snprintf(eff_host, sizeof eff_host, "%s", host);
         snprintf(eff_hosthdr, sizeof eff_hosthdr, "%s", hosthdr);
         bool used_ts_fallback = false;
+        /* Only explicitly opted-in user-configured servers on their configured host
+         * may route through the local Tailscale HTTP CONNECT proxy (never public_only
+         * fetches or cross-host redirects from untrusted third-party servers). */
+        bool can_ts = r->allow_tailscale && !r->public_only && (hop == 0 || !strcasecmp(first_host, host));
         if (ts_host_needs_proxy(host))
         {
-            struct sl_ts_status tst;
-            if (sl_net_ts_status(&tst, false) && tst.running && !strcmp(tst.state, "Running") && tst.proxy[0])
-                c.s = nr_connect_http_proxy(tst.proxy, host, port, r);
+            if (r->public_only) { NR_WHY("private address refused"); return -1; }
+            if (can_ts)
+            {
+                struct sl_ts_status tst;
+                if (sl_net_ts_status(&tst, false) && tst.running && !strcmp(tst.state, "Running") && tst.proxy[0])
+                {
+                    if ((tst.ip[0] && !strcasecmp(host, tst.ip)) || (tst.dns[0] && !strcasecmp(host, tst.dns)))
+                    { r->self = true; NR_WHY("%.60s is this player", host); return -1; }
+                    c.s = nr_connect_http_proxy(tst.proxy, host, port, r);
+                }
+            }
             if (c.s < 0) c.s = nr_connect(host, port, r);
         }
-        else if (mdns_is_local(host) && sl_net_ts_peer_for_local(host, ts_dns, sizeof ts_dns))
+        else if (can_ts && mdns_is_local(host) && sl_net_ts_peer_for_local(host, ts_dns, sizeof ts_dns))
         {
             struct sl_ts_status tst;
             bool have_tst = sl_net_ts_status(&tst, false) && tst.running && !strcmp(tst.state, "Running") && tst.proxy[0];
+            if (have_tst && tst.dns[0] && !strcasecmp(ts_dns, tst.dns)) have_tst = false;
             if (have_tst && mdns_cache_is_miss(host))
             {
                 c.s = nr_connect_http_proxy(tst.proxy, ts_dns, port, r);
@@ -6813,6 +7038,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
             {
                 tls.ctrl(ssl, 55, 0, eff_host);   /* SSL_set_tlsext_host_name */
                 if (tls.set1_host) tls.set1_host(ssl, eff_host);   /* the certificate must be for this name */
+                tls_apply_time_check(ssl);
                 struct timeval tv = { 20, 0 };
                 setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
                 if (tls.connect(ssl) == 1)
@@ -7834,7 +8060,7 @@ static void *erase_run(void *arg)
     (void)arg;
     setpriority(PRIO_PROCESS, 0, 19);     /* this thread only, on Linux */
     char base[512], path[1024];
-    snprintf(base, sizeof base, "%s/.rockbox", net_root() ? net_root() : "");
+    snprintf(base, sizeof base, "%s" SL_RB_DIR, net_root() ? net_root() : "");
     for (int i = 0; i < 10; i++)
     {
         snprintf(path, sizeof path, "%s/gabagool-erased%d", base, i);

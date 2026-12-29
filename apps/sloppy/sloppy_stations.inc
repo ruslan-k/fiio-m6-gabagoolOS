@@ -132,27 +132,20 @@ static void st_parse(const char *text)
     }
 }
 
-/* A station's n-th address to try: the resolved one, then its own; an
- * HTTPS one first as plain HTTP, which the player reads itself (wget's TLS
- * does not speak to every server). False past the last. */
+/* A station's n-th address to try: the resolved one, then its own. Never
+ * silently downgrade an https:// URL to plaintext http://. False past the last. */
 static bool st_url(const struct st_station *s, int n, char *out)
 {
-    char all[4][256];
+    char all[2][256];
     int k = 0;
     const char *src[2] = { s->url, s->alt };
     for (int i = 0; i < 2; i++)
-        for (int pass = 0; pass < 2; pass++)
-        {
-            char u[256];
-            if (!src[i][0]) continue;
-            bool tls = !strncmp(src[i], "https://", 8);
-            if (pass == 0 && tls) snprintf(u, sizeof u, "http://%s", src[i] + 8);
-            else if (pass == 1) strlcpy(u, src[i], sizeof u);
-            else continue;
-            bool seen = false;
-            for (int j = 0; j < k; j++) seen |= !strcmp(all[j], u);
-            if (!seen && k < 4) strlcpy(all[k++], u, sizeof all[0]);
-        }
+    {
+        if (!src[i][0]) continue;
+        bool seen = false;
+        for (int j = 0; j < k; j++) seen |= !strcmp(all[j], src[i]);
+        if (!seen && k < 2) strlcpy(all[k++], src[i], sizeof all[0]);
+    }
     if (n < 0 || n >= k) return false;
     strlcpy(out, all[n], 256);
     return true;
@@ -255,12 +248,7 @@ static void st_saved_write(void)
                                 st_saved[i].name, st_saved[i].url, st_saved[i].alt, st_saved[i].about);
     }
     if (len >= (int)cap) len = (int)cap - 1;
-    int fd = open(ST_SAVED ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0) return;
-    bool ok = write(fd, b, len) == len;
-    if (ok) ok = fsync(fd) == 0;
-    if (close(fd) < 0) ok = false;
-    if (!ok || rename(ST_SAVED ".tmp", ST_SAVED) < 0) remove(ST_SAVED ".tmp");
+    if (len > 0) (void)sl_atomic_write(ST_SAVED, b, (size_t)len);
 }
 static int st_saved_find(const char *url)
 {
@@ -305,8 +293,10 @@ static void st_tick(lv_timer_t *t)
     {
         char why[200], url[256];
         sl_net_radio_why(why, sizeof why);
-        sl_log("radio: %s %s at %s (%s)", st_on_name, st_active ? "dropped out" : "did not answer",
-               st_url(&st_now, st_try, url) ? url : "?", why);
+        const char *u = st_url(&st_now, st_try, url) ? url : "?";
+        size_t ulen = strcspn(u, "?"); /* never log query-string tokens */
+        sl_log("radio: %s %s at %.*s (%s)", st_on_name, st_active ? "dropped out" : "did not answer",
+               (int)ulen, u, why);
         /* a station that played and dropped: dialled again, a few times */
         if (st_active && st_redial < 3 && st_url(&st_now, st_try, url))
         {

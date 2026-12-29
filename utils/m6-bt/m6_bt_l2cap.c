@@ -251,10 +251,10 @@ static size_t sdp_de_hdr(const uint8_t *p, size_t avail, uint8_t *type_out, size
     uint8_t sz = b & 0x07u;
     *type_out = type;
     if (type == 0) { *val_len = 0; return 1; }
-    if (sz <= 4) { *val_len = (size_t)1u << sz; return (1u + *val_len <= avail) ? 1 : 0; }
-    if (sz == 5) { if (avail < 2) return 0; *val_len = p[1]; return (2u + *val_len <= avail) ? 2 : 0; }
-    if (sz == 6) { if (avail < 3) return 0; *val_len = get_be16(&p[1]); return (3u + *val_len <= avail) ? 3 : 0; }
-    if (sz == 7) { if (avail < 5) return 0; *val_len = get_be32(&p[1]); return (5u + *val_len <= avail) ? 5 : 0; }
+    if (sz <= 4) { *val_len = (size_t)1u << sz; return (*val_len <= avail - 1u) ? 1 : 0; }
+    if (sz == 5) { if (avail < 2) return 0; *val_len = p[1]; return (*val_len <= avail - 2u) ? 2 : 0; }
+    if (sz == 6) { if (avail < 3) return 0; *val_len = get_be16(&p[1]); return (*val_len <= avail - 3u) ? 3 : 0; }
+    if (sz == 7) { if (avail < 5) return 0; *val_len = get_be32(&p[1]); return (*val_len <= avail - 5u) ? 5 : 0; }
     return 0;
 }
 
@@ -564,10 +564,28 @@ static void l2cap_on_signaling(struct m6_bt_l2cap *l2, const uint8_t *d, size_t 
             uint16_t psm = get_le16(&p[0]);
             uint16_t scid = get_le16(&p[2]);
             uint8_t rsp[8];
+            if (scid < 0x0040u) {
+                put_le16(&rsp[0], 0x0000u);
+                put_le16(&rsp[2], scid);
+                put_le16(&rsp[4], 0x0006u); /* Invalid Source CID */
+                put_le16(&rsp[6], 0x0000u);
+                l2cap_send_sig(l2, L2CAP_SIG_CONN_RSP, ident, rsp, 8);
+                break;
+            }
             bool supported = (psm == L2CAP_PSM_SDP ||
                               psm == L2CAP_PSM_RFCOMM ||
                               psm == L2CAP_PSM_AVDTP ||
                               psm == L2CAP_PSM_AVCTP);
+            /* Require link-layer encryption before accepting any profile
+             * channel (AVDTP/AVCTP/RFCOMM); only SDP may run before enc. */
+            if (supported && psm != L2CAP_PSM_SDP && (!l2->hci || !l2->hci->acl_encrypted)) {
+                put_le16(&rsp[0], 0x0000u);
+                put_le16(&rsp[2], scid);
+                put_le16(&rsp[4], 0x0003u); /* Connection refused - security block */
+                put_le16(&rsp[6], 0x0000u);
+                l2cap_send_sig(l2, L2CAP_SIG_CONN_RSP, ident, rsp, 8);
+                break;
+            }
             struct m6_l2cap_ch *ch = supported ? ch_alloc(l2) : NULL;
             if (!ch) {
                 put_le16(&rsp[0], 0x0000u);
@@ -676,7 +694,12 @@ static void l2cap_on_signaling(struct m6_bt_l2cap *l2, const uint8_t *d, size_t 
                     l2cap_check_open(l2, ch);
                 }
             } else if (res == 0x0001u) {
-                /* Peer suggested different MTU -> adopt and re-request */
+                /* Peer suggested different MTU -> adopt and re-request (bounded) */
+                if (ch->cfg_retries >= 4u) {
+                    m6_l2cap_disconnect(l2, ch);
+                    break;
+                }
+                ch->cfg_retries++;
                 size_t o = 6;
                 while (o + 2u <= clen) {
                     uint8_t otype = p[o] & 0x7Fu;
