@@ -8193,6 +8193,7 @@ static void doom_open(void);
 
 static void sl_library_page(void);
 static void scr_page(void);
+static void lfm_page(void);
 static void recall_page(void);
 static void classic_confirm_page(void);
 static void dual_boot_confirm_page(void);
@@ -10390,6 +10391,25 @@ static void m6_cmd_run(char *w)
     }
     else if (!strncmp(w, "wifi ", 5))
         sl_wifi_cmd(w + 5);
+    else if (!strcmp(w, "scrobble"))
+        scr_page();
+    else if (!strcmp(w, "scrobble status"))
+    {
+        struct sl_scrobble_status st;
+        sl_net_scrobble_status(&st);
+        sl_log("cmd: scrobble status wifi=%d lfm_on=%d lfm=%d keyless=%d queued=%d sent=%d auth=%d has_url=%d busy=%d err='%s'",
+               (int)wf_st.connected, (int)global_settings.sloppy_lastfm, st.lfm, (int)st.lfm_keyless,
+               st.lfm_queued, st.lfm_sent, st.lfm_auth, (int)(st.lfm_url[0] != '\0'),
+               (int)sl_net_scrobble_busy(), st.lfm_error);
+    }
+    else if (!strcmp(w, "lastfm auth"))
+    {
+        scr_apply();
+        sl_net_lastfm_reload_keys();
+        lfm_page();
+    }
+    else if (!strcmp(w, "lastfm cancel"))
+        sl_net_lastfm_signin_cancel();
 #endif
     else if (!strcmp(w, "dump"))
     {
@@ -14489,7 +14509,7 @@ static void sl_sleep_tick(void)
 #endif
     if (!wallpaper_screen_dark) { told = NULL; return; }
     if (sl_sleep_dark_ms != (sl_power_dark_ms | 1)) { sl_sleep_dark_ms = sl_power_dark_ms | 1; sl_sleep_slept_s = 0; }
-    bool busy = log_held || bat_empty_ms || sl_ota_busy() || sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY;
+    bool busy = log_held || bat_empty_ms || sl_ota_busy() || sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || sl_net_scrobble_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY;
     /* the 13 MB in /tmp ran a long start out of memory (GB-8KDUC); a cable in, it never slept to move */
     if (flash_move_ready() && now - sl_power_dark_ms >= SL_FLASH_MOVE_DARK_MS && !playing && !busy) { flash_move(); return; }
     if (refused || (int32_t)(now - sl_sleep_next_ms) < 0) return;
@@ -14636,7 +14656,7 @@ static void sl_poweroff_late(void)
     int charger = 0;
 #endif
     bool held = charger || usb_inserted() || sl_btrx_active || ap_active || st_active || nw_active ||
-                sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || sl_ota_busy();   /* a cable, music from elsewhere, or active background sync */
+                sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || sl_ota_busy() || sl_net_scrobble_busy();   /* a cable, music from elsewhere, or active background sync */
     if (held) return;
     if (told_for != (sl_power_dark_ms | 1))
     {
@@ -14784,7 +14804,7 @@ static void periodic(lv_timer_t *t)
     sl_splash_tick();
     sl_kernel_misuse_note();       /* dark too: a screen-off freeze is where it was seen */
     sl_torture_poll();                   /* a run asked for on the card (sloppy_torture.inc) */
-    if (sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || sl_ota_busy())
+    if (sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || sl_ota_busy() || sl_net_scrobble_busy())
         reset_poweroff_timer();          /* active background sync/download: Auto power off waits */
     sl_sleep_tick();                     /* sleep when dark */
     sl_poweroff_late();

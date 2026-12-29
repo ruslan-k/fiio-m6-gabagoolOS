@@ -145,6 +145,7 @@ void sl_net_lastfm_signin_phone(void);
 void sl_net_lastfm_signin_password(const char *user, const char *pass);
 void sl_net_lastfm_signin_cancel(void);
 void sl_net_lastfm_signout(void);
+void sl_net_lastfm_reload_keys(void);              /* re-check card key files without rebooting */
 extern const char *sl_lastfm_key, *sl_lastfm_secret;   /* "" until the card's keys file is read, and without one */
 extern unsigned sl_lastfm_poll_ms;
 void sl_net_scrobble_token(const char *token);     /* "" forgets it */
@@ -154,6 +155,7 @@ bool sl_net_scrobble_add(const struct sl_listen *l);
 void sl_net_scrobble_now(const struct sl_listen *l);
 void sl_net_scrobble_test(void);
 void sl_net_scrobble_status(struct sl_scrobble_status *s);
+bool sl_net_scrobble_busy(void);                   /* online scrobble flush in progress: pause Wi-Fi rest/sleep */
 bool sl_net_scrobble_message(char *out, size_t n); /* a line for the log */
 void sl_net_scrobble_poll(void);                   /* the simulator's worker runs here */
 bool sl_net_scrobble_flush(int ms);                /* listens handed over are on the card */

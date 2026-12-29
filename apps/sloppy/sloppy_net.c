@@ -5227,7 +5227,8 @@ static struct {
     struct sl_listen now;
     bool now_pending;
     uint32_t now_ms;
-    bool lb_on, log_on, online, hold, test, reload, kick, retry;
+    bool lb_on, log_on, online, hold, test, reload, key_reload, kick, retry;
+    bool net_active, lfm_backing_off, lb_backing_off;
     char token[64];
     bool token_new;
     bool lfm_on;
@@ -5246,7 +5247,7 @@ static struct {
     int queued, failures, split;
     uint32_t next_ms;
     /* Last.fm */
-    bool lfm_loaded, lfm_lost, lfm_fail_said, lfm_key_refused;
+    bool lfm_loaded, lfm_lost, lfm_waiting_said, lfm_fail_said, lfm_key_refused;
     char lfm_sk[40], lfm_name[64];       /* the session: never logged */
     int lfm_queued, lfm_failures;
     uint32_t lfm_next_ms;
@@ -7100,14 +7101,51 @@ static void lfm_error(const char *e, bool tell)
     if (tell) scr.st.lfm_fail_seq++;
     pthread_mutex_unlock(&scr_lock);
 }
-/* The keys file: "GBK1", then "lastfm\t<key>\t<secret>\n" scrambled by
- * the xorshift stream below (make-keys.py does the same). Read at each
- * load of the files until a key is in; with scr_files held. */
+/* Load Last.fm API key & secret from a user-provided plain-text file on the
+ * card (preferred) or a scrambled GBK1 keys.bin (make-keys.py). Read at each
+ * load of the files until a key is in; with scr_files held. Never log values. */
 static void lfm_keys_load(void)
 {
     static char key[64], secret[64];
-    if (sl_lastfm_key[0]) return;
+    if (sl_lastfm_key[0] && sl_lastfm_secret[0] && !sw.lfm_key_refused) return;
+    static const char *const plain_paths[] = {
+        SL_CAST_DIR "/lastfm.key",
+        SL_CAST_DIR "/last.fm.key",
+        SL_CAST_DIR "/lastfm.ini",
+        "/lastfm.key",
+        "/last.fm.key",
+    };
     char p[256];
+    for (size_t i = 0; i < sizeof plain_paths / sizeof plain_paths[0]; i++)
+    {
+        int fd = scr_path(p, sizeof p, plain_paths[i]) ? open(p, O_RDONLY) : -1;
+        if (fd < 0) continue;
+        char tb[2048];
+        ssize_t r = read(fd, tb, sizeof tb - 1);
+        close(fd);
+        if (r > 0)
+        {
+            tb[r] = '\0';
+            char tk[64], ts[64];
+            bool ok = sl_lfm_parse_keyfile(tb, tk, sizeof tk, ts, sizeof ts);
+            memset(tb, 0, sizeof tb);
+            if (ok)
+            {
+                snprintf(key, sizeof key, "%s", tk);
+                snprintf(secret, sizeof secret, "%s", ts);
+                memset(tk, 0, sizeof tk);
+                memset(ts, 0, sizeof ts);
+                sl_lastfm_key = key; sl_lastfm_secret = secret;
+                sw.lfm_key_refused = false;
+                scr_say("Last.fm personal key loaded");
+                return;
+            }
+            memset(tk, 0, sizeof tk);
+            memset(ts, 0, sizeof ts);
+            scr_say("Last.fm key file could not be read, ignored");
+        }
+        else memset(tb, 0, sizeof tb);
+    }
     unsigned char b[200];
     int fd = scr_path(p, sizeof p, SCR_KEYS) ? open(p, O_RDONLY) : -1;
     if (fd < 0) return;
@@ -7130,6 +7168,7 @@ static void lfm_keys_load(void)
         snprintf(key, sizeof key, "%s", k);
         snprintf(secret, sizeof secret, "%s", sec);
         sl_lastfm_key = key; sl_lastfm_secret = secret;
+        sw.lfm_key_refused = false;
     }
     else scr_say("keys file has no Last.fm key, ignored");
     memset(b, 0, sizeof b);
@@ -7327,6 +7366,7 @@ static void lfm_submit(void)
     {
         drop = n;
         sw.lfm_failures = 0;
+        sw.lfm_next_ms = net_ms();
         if (split) split--;
         scr_say("Last.fm: %d scrobbled, %d ignored (HTTP %d, %u ms)", accepted, ignored, status, ms);
         pthread_mutex_lock(&scr_lock);
@@ -7382,6 +7422,7 @@ static void scr_pass(void)
     scr.n_inbox = 0;
     scr.writing = n;
     bool lb = scr.lb_on, log = scr.log_on, online = scr.online, test = scr.test, reload = scr.reload;
+    bool key_reload = scr.key_reload;
     bool token_new = scr.token_new, now_pending = scr.now_pending && net_ms() - scr.now_ms < 5 * 60 * 1000u;
     now = scr.now;
     memcpy(token, scr.token, sizeof token);
@@ -7394,10 +7435,10 @@ static void scr_pass(void)
     memcpy(lfm_pass, scr.lfm_pass, sizeof lfm_pass);
     memset(scr.lfm_pass, 0, sizeof scr.lfm_pass);
     scr.lfm_req = LFM_REQ_NONE;
-    scr.test = scr.token_new = scr.now_pending = scr.kick = scr.retry = false;
+    scr.test = scr.token_new = scr.now_pending = scr.kick = scr.retry = scr.key_reload = false;
     pthread_mutex_unlock(&scr_lock);
 
-    if (retry) { sw.next_ms = sw.lfm_next_ms = net_ms(); sw.waiting_said = false; }
+    if (retry) { sw.next_ms = sw.lfm_next_ms = net_ms(); sw.waiting_said = sw.lfm_waiting_said = false; }
     pthread_mutex_lock(&scr_files);
     if (!scr.hold)
     {
@@ -7417,6 +7458,8 @@ static void scr_pass(void)
             scr.reload = false;
             pthread_mutex_unlock(&scr_lock);
         }
+        else if (key_reload)
+            lfm_keys_load();
         if (token_new)
         {
             memcpy(sw.token, token, sizeof sw.token);
@@ -7440,7 +7483,10 @@ static void scr_pass(void)
             }
             /* Last.fm keeps its own, signed in or not: a sign-in later sends them */
             if (lfm && sl_scrob_queue_line(line, sizeof line, &in[i]) && scr_append(SCR_LFM_QUEUE, NULL, line))
+            {
+                if (!sw.lfm_failures) sw.lfm_next_ms = net_ms();
                 scr_say("Last.fm listen queued (%d waiting)", ++sw.lfm_queued);
+            }
         }
         if (sw.lfm_queued > SCR_CAP)
         {
@@ -7476,6 +7522,7 @@ static void scr_pass(void)
     memset(token, 0, sizeof token);
     pthread_mutex_lock(&scr_lock);
     scr.writing = 0;
+    scr.net_active = online;
     pthread_mutex_unlock(&scr_lock);
 
     bool ready = lb && sw.loaded && sw.token[0];
@@ -7507,7 +7554,19 @@ static void scr_pass(void)
     memset(lfm_pass, 0, sizeof lfm_pass);
     if (sw.lfm_token[0] && online && (int32_t)(net_ms() - sw.lfm_poll_ms) >= 0) lfm_poll_session();
     if (lfm && lfm_ready() && online && now_pending && now.artist[0]) lfm_playing_now(&now);
-    if (lfm && lfm_ready() && online && sw.lfm_queued && (int32_t)(net_ms() - sw.lfm_next_ms) >= 0) lfm_submit();
+    if (lfm && lfm_ready() && sw.lfm_queued)
+    {
+        if (!online)
+        {
+            if (!sw.lfm_waiting_said) scr_say("Wi-Fi down, %d Last.fm listen%s waiting", sw.lfm_queued, sw.lfm_queued == 1 ? "" : "s");
+            sw.lfm_waiting_said = true;
+        }
+        else if ((int32_t)(net_ms() - sw.lfm_next_ms) >= 0)
+        {
+            sw.lfm_waiting_said = false;
+            lfm_submit();
+        }
+    }
     if (ready && !sw.token_bad && sw.queued)
     {
         if (!online)
@@ -7523,6 +7582,9 @@ static void scr_pass(void)
     }
     if (!scr.hold) rc_pass(online);
     pthread_mutex_lock(&scr_lock);
+    scr.net_active = false;
+    scr.lfm_backing_off = sw.lfm_failures > 0;
+    scr.lb_backing_off = sw.failures > 0;
     scr.st.queued = sw.queued;
     scr.st.has_token = sw.token[0] != '\0';
     scr.st.token_bad = sw.token_bad;
@@ -7538,7 +7600,7 @@ static bool scr_due(uint32_t *wait_ms)
 {
     *wait_ms = 60000;
     if (scr.hold) return false;           /* USB mode: sl_net_scrobble_hold(false) wakes it */
-    if (scr.n_inbox || scr.now_pending || scr.test || scr.token_new || scr.reload || scr.kick || scr.retry || scr.lfm_req || rc.req) return true;
+    if (scr.n_inbox || scr.now_pending || scr.test || scr.token_new || scr.reload || scr.key_reload || scr.kick || scr.retry || scr.lfm_req || rc.req) return true;
     uint32_t at[4];
     int n = 0;
     if (scr.lb_on && scr.online && sw.token[0] && !sw.token_bad && sw.queued) at[n++] = sw.next_ms;
@@ -7700,6 +7762,14 @@ void sl_net_lastfm_signin_password(const char *user, const char *pass) { lfm_ask
 void sl_net_lastfm_signin_cancel(void) { lfm_ask(LFM_REQ_CANCEL, NULL, NULL); }
 void sl_net_lastfm_signout(void) { lfm_ask(LFM_REQ_SIGNOUT, NULL, NULL); }
 
+void sl_net_lastfm_reload_keys(void)
+{
+    pthread_mutex_lock(&scr_lock);
+    scr.key_reload = true;
+    scr_kick_locked();
+    pthread_mutex_unlock(&scr_lock);
+}
+
 void sl_net_scrobble_test(void)
 {
     pthread_mutex_lock(&scr_lock);
@@ -7714,6 +7784,19 @@ void sl_net_scrobble_status(struct sl_scrobble_status *s)
     pthread_mutex_lock(&scr_lock);
     *s = scr.st;
     pthread_mutex_unlock(&scr_lock);
+}
+
+bool sl_net_scrobble_busy(void)
+{
+    pthread_mutex_lock(&scr_lock);
+    bool active = scr.started && scr.online && !scr.hold &&
+                  (scr.net_active || scr.retry ||
+                   (scr.lfm_on && scr.st.lfm == SL_LFM_IN && !scr.st.lfm_keyless &&
+                    scr.st.lfm_queued > 0 && !scr.lfm_backing_off) ||
+                   (scr.lb_on && scr.st.has_token && !scr.st.token_bad &&
+                    scr.st.queued > 0 && !scr.lb_backing_off));
+    pthread_mutex_unlock(&scr_lock);
+    return active;
 }
 
 bool sl_net_scrobble_message(char *out, size_t n)

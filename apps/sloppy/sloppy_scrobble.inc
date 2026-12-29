@@ -7,7 +7,7 @@ static struct { uint32_t hash; struct sl_listen l; } scr_song;   /* the song tha
 static struct sl_scrobble_status scr_st;
 static bool scr_on;                        /* the worker has started */
 static lv_obj_t *scr_page_obj, *scr_token_row, *scr_test_row, *scr_forget_row, *scr_lines[3];
-static lv_obj_t *scr_lfm_row, *scr_lfm_line, *scr_lfm_problem, *scr_lfm_out_row;
+static lv_obj_t *scr_lfm_row, *scr_lfm_line, *scr_lfm_problem, *scr_lfm_out_row, *scr_lfm_key_note;
 static lv_obj_t *scr_tok_ta;
 
 static bool scr_any(void) { return global_settings.sloppy_listenbrainz || global_settings.sloppy_scrobble_log || global_settings.sloppy_lastfm; }
@@ -20,6 +20,7 @@ static int scr_applied = -1;               /* the settings the worker has, as bi
 static void scr_apply(void)
 {
     if (scr_any() || scr_page_obj) { sl_net_scrobble_start(); scr_on = true; }
+    sl_net_scrobble_online(wf_st.connected);
     sl_net_scrobble_config(global_settings.sloppy_listenbrainz, global_settings.sloppy_scrobble_log, global_settings.sloppy_lastfm);
     scr_applied = scr_bits();
 }
@@ -112,6 +113,7 @@ static void scr_refresh(void)
     hidden_if_changed(lv_obj_get_parent(scr_lfm_problem), !lp[0]);
     hidden_if_changed(scr_lfm_out_row, s->lfm == SL_LFM_OUT);
     hidden_if_changed(lv_obj_get_parent(scr_lfm_out_row), s->lfm == SL_LFM_OUT);   /* its card too */
+    if (scr_lfm_key_note) hidden_if_changed(scr_lfm_key_note, !s->lfm_keyless);
 }
 
 /* With the UI tick: the worker's log lines, its toasts, the page. */
@@ -348,7 +350,12 @@ static void scr_lfm_set(int on) { global_settings.sloppy_lastfm = on; scr_apply(
 static void scr_lfm_cb(lv_event_t *e)
 {
     (void)e;
-    if (scr_st.lfm_keyless) { toast("This build has no Last.fm key"); return; }
+    if (scr_st.lfm_keyless)
+    {
+        sl_net_lastfm_reload_keys();
+        toast("This build has no Last.fm key");
+        return;
+    }
     lfm_page();
 }
 static void scr_lfm_out_cb(lv_event_t *e)
@@ -378,7 +385,7 @@ static void scr_forget_cb(lv_event_t *e)
 }
 static void scr_page_deleted(lv_event_t *e)
 {
-    if (lv_event_get_current_target(e) == scr_page_obj) scr_page_obj = NULL;
+    if (lv_event_get_current_target(e) == scr_page_obj) scr_page_obj = scr_lfm_key_note = NULL;
 }
 
 static void scr_page(void)
@@ -388,6 +395,7 @@ static void scr_page(void)
     scr_page_obj = p;
     lv_obj_add_event_cb(p, scr_page_deleted, LV_EVENT_DELETE, NULL);
     scr_apply();                           /* the worker knows the token and the queue */
+    if (scr_st.lfm_keyless) sl_net_lastfm_reload_keys();
     lv_obj_t *c = set_group(body, "ListenBrainz");
     set_switch_ex(c, LV_SYMBOL_UPLOAD, 0xeb743b, "Send to ListenBrainz",
                   "What you play goes to your ListenBrainz profile over Wi-Fi. Without Wi-Fi it waits on the player.",
@@ -407,6 +415,14 @@ static void scr_page(void)
     scr_lfm_problem = set_text(c, "", NOTE_WARN_COLOR);
     set_switch(c, "Keep .scrobbler.log", "Each song you play is also written to .scrobbler.log at the top of the card, "
                "as Rockbox players do. Upload it to Last.fm from a computer.", global_settings.sloppy_scrobble_log, scr_log_set);
+    opt_note(body,
+#ifdef FIIO_M6_LINUX
+        "To use your own Last.fm API key, save it on the card as .gabagoolos-m6/gabagool/lastfm.key or /lastfm.key."
+#else
+        "To use your own Last.fm API key, save it on the card as .rockbox/gabagool/lastfm.key or /lastfm.key."
+#endif
+    );
+    scr_lfm_key_note = lv_obj_get_child(body, -1);
     c = set_group(body, "Listening history");
     set_link_sub(c, LV_SYMBOL_REFRESH, 0x3aa856, "Bring back lost plays",
                  SL_RECALL_LASTFM_ON ? "From your card, Last.fm or ListenBrainz" : "From your card or ListenBrainz", NULL, recall_open_cb, NULL);

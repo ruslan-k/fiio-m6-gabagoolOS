@@ -1981,6 +1981,8 @@
 { "Your Last.fm name", "Ваше имя в Last.fm" },
 { "Sign in", "Войти" },
 { "This build has no Last.fm key", "В этой сборке нет ключа Last.fm" },
+{ "To use your own Last.fm API key, save it on the card as .gabagoolos-m6/gabagool/lastfm.key or /lastfm.key.", "Чтобы использовать свой ключ Last.fm API, сохраните его на карте в .gabagoolos-m6/gabagool/lastfm.key или /lastfm.key." },
+{ "To use your own Last.fm API key, save it on the card as .rockbox/gabagool/lastfm.key or /lastfm.key.", "Чтобы использовать свой ключ Last.fm API, сохраните его на карте в .rockbox/gabagool/lastfm.key или /lastfm.key." },
 { "Signed out of Last.fm", "Выход из Last.fm выполнен" },
 { "Sign out of Last.fm", "Выйти из Last.fm" },
 { "Last.fm password", "Пароль Last.fm" },

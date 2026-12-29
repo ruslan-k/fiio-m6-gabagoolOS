@@ -15,6 +15,19 @@ static int fake(const char *url, const char *auth, const char *body, char *out, 
     snprintf(last_url, sizeof last_url, "%s", url);
     snprintf(last_auth, sizeof last_auth, "%s", auth);
     snprintf(last_body, sizeof last_body, "%s", body ? body : "");
+    if (strstr(url, "ws.audioscrobbler.com"))
+    {
+        if (answer != 200) return answer;
+        if (body && strstr(body, "method=track.scrobble"))
+        {
+            int cnt = 0;
+            for (const char *p = body; (p = strstr(p, "timestamp%5B")); p += 12) cnt++;
+            snprintf(out, cap, "{\"scrobbles\":{\"scrobble\":[],\"@attr\":{\"ignored\":0,\"accepted\":%d}}}", cnt ? cnt : 1);
+            return 200;
+        }
+        snprintf(out, cap, "{\"status\":\"ok\"}");
+        return 200;
+    }
     if (strstr(url, "validate-token"))
     {
         snprintf(out, cap, strstr(auth, "good") ? "{\"code\":200,\"message\":\"Token valid.\",\"valid\":true,\"user_name\":\"zoe\"}"
@@ -111,14 +124,11 @@ int main(void)
     char user[16];
     assert(sl_scrob_json_true("{\"valid\": true}", "valid") && !sl_scrob_json_true("{\"valid\":false}", "valid"));
     assert(sl_scrob_json_text("{\"user_name\": \"t\\\"ai\"}", "user_name", user, sizeof user) && !strcmp(user, "t\"ai"));
-    /* what busybox wget prints */
-    assert(scr_status("note: TLS certificate validation not implemented\n  HTTP/1.1 401 UNAUTHORIZED\n"
-                      "wget: server returned error: HTTP/1.1 401 UNAUTHORIZED\n") == 401);
-    assert(scr_status("wget: bad address 'api.listenbrainz.org'\n") == 0);
+    /* error reason extraction and backoff */
     scr_reason("note: TLS certificate validation not implemented\nwget: bad address 'x'\n", user, sizeof user);
     assert(!strncmp(user, "wget: bad addr", 14));
     assert(sl_scrob_backoff(1) == 30 && sl_scrob_backoff(2) == 60 && sl_scrob_backoff(9) == 1800);
-    printf("PASS: rules, fields, Audioscrobbler line, queue line, JSON, wget status\n");
+    printf("PASS: rules, fields, Audioscrobbler line, queue line, JSON, reason, backoff\n");
 
     /* ---- the worker, on a disk */
     snprintf(root, sizeof root, "/tmp/sloppy-scrobble-test-%d", (int)getpid());
@@ -129,7 +139,7 @@ int main(void)
     sl_net_scrobble_fake = fake;
     const char *secret = "good-0f3a9e2c-token";
     sl_net_scrobble_start();
-    sl_net_scrobble_config(true, true);
+    sl_net_scrobble_config(true, true, false);
     sl_net_scrobble_token(secret);
     run();
     assert(!strcmp(slurp(SCR_TOKEN), "good-0f3a9e2c-token\n"));
@@ -303,8 +313,135 @@ int main(void)
     snprintf(p, sizeof p, "%s%s", root, SCR_TOKEN);
     assert(access(p, F_OK) != 0);
     drain(secret);
+    printf("PASS: forgetting the token\n");
+
+    /* ---- Last.fm personal keyfile parser (copy-paste, INI, 2-line, placeholders) */
+    {
+        char pk[64], ps[64];
+        const char *lfm_copy =
+            "Application name\tgabagoolos\n"
+            "API key\t0123456789abcdef0123456789abcdef\n"
+            "Shared secret\tfedcba9876543210fedcba9876543210\n"
+            "Registered to\tsomeuser\n";
+        assert(sl_lfm_parse_keyfile(lfm_copy, pk, sizeof pk, ps, sizeof ps));
+        assert(!strcmp(pk, "0123456789abcdef0123456789abcdef") && !strcmp(ps, "fedcba9876543210fedcba9876543210"));
+
+        const char *lfm_spaces =
+            "API key    aaaaaaaaaaaaaaaa1111111111111111\r\n"
+            "Shared secret   bbbbbbbbbbbbbbbb2222222222222222\r\n";
+        assert(sl_lfm_parse_keyfile(lfm_spaces, pk, sizeof pk, ps, sizeof ps));
+        assert(!strcmp(pk, "aaaaaaaaaaaaaaaa1111111111111111") && !strcmp(ps, "bbbbbbbbbbbbbbbb2222222222222222"));
+
+        const char *lfm_ini =
+            "\xEF\xBB\xBF# personal Last.fm key\r\n"
+            "[lastfm]\r\n"
+            "api_key = \"11112222333344445555666677778888\" # key\r\n"
+            "api_secret = '88887777666655554444333322221111'\r\n";
+        assert(sl_lfm_parse_keyfile(lfm_ini, pk, sizeof pk, ps, sizeof ps));
+        assert(!strcmp(pk, "11112222333344445555666677778888") && !strcmp(ps, "88887777666655554444333322221111"));
+
+        const char *lfm_two =
+            "# comment\n"
+            "abcdef0123456789abcdef0123456789\n"
+            "9876543210fedcba9876543210fedcba\n";
+        assert(sl_lfm_parse_keyfile(lfm_two, pk, sizeof pk, ps, sizeof ps));
+        assert(!strcmp(pk, "abcdef0123456789abcdef0123456789") && !strcmp(ps, "9876543210fedcba9876543210fedcba"));
+
+        assert(!sl_lfm_parse_keyfile("API key\tYOUR_API_KEY_HERE_1234\nShared secret\tYOUR_SECRET_HERE_5678\n", pk, sizeof pk, ps, sizeof ps));
+        assert(!sl_lfm_parse_keyfile("API key\t<0123456789abcdef>\nShared secret\t<fedcba9876543210>\n", pk, sizeof pk, ps, sizeof ps));
+        assert(!sl_lfm_parse_keyfile("API key\tshort\nShared secret\tshort\n", pk, sizeof pk, ps, sizeof ps));
+        assert(!sl_lfm_parse_keyfile("GBK1binarygarbage", pk, sizeof pk, ps, sizeof ps));
+    }
+    printf("PASS: Last.fm personal keyfile parser\n");
+
+    /* ---- Last.fm hot-reload keyfile + offline queue + reconnect multi-batch flush + busy guard */
+    {
+        const char *lfm_k = "0123456789abcdef0123456789abcdef";
+        const char *lfm_s = "fedcba9876543210fedcba9876543210";
+        sl_net_scrobble_online(false);
+        sl_net_scrobble_config(false, false, true);
+        run();
+        sl_net_scrobble_status(&st);
+        assert(st.lfm_keyless && !sl_net_scrobble_busy());
+
+        /* Drop personal key file at card root /lastfm.key and hot-reload without reboot */
+        snprintf(p, sizeof p, "%s/lastfm.key", root);
+        FILE *kf = fopen(p, "w");
+        assert(kf);
+        fprintf(kf, "Application name\tgabagoolos\nAPI key\t%s\nShared secret\t%s\nRegistered to\tuser\n", lfm_k, lfm_s);
+        fclose(kf);
+        sl_net_lastfm_reload_keys();
+        run();
+        sl_net_scrobble_status(&st);
+        assert(!st.lfm_keyless && !strcmp(sl_lastfm_key, lfm_k) && !strcmp(sl_lastfm_secret, lfm_s));
+        drain(lfm_k);
+        drain(lfm_s);
+
+        /* Write a saved session so Last.fm is signed in, reload files */
+        snprintf(p, sizeof p, "%s%s", root, SCR_LFM_SESSION);
+        FILE *sf = fopen(p, "w");
+        assert(sf);
+        fputs("ruslan\tsk0123456789abcdefSESSION\n", sf);
+        fclose(sf);
+        sl_net_scrobble_hold(true);
+        sl_net_scrobble_hold(false);
+        run();
+        sl_net_scrobble_status(&st);
+        assert(st.lfm == SL_LFM_IN && !strcmp(st.lfm_user, "ruslan"));
+
+        /* Play 25 tracks completely offline: persisted on card, nothing sent, busy=false */
+        before = requests;
+        for (int i = 0; i < 25; i++)
+        {
+            struct sl_listen s = song(700 + i, "Offline Track");
+            assert(sl_net_scrobble_add(&s));
+            if ((i % 10) == 9) run();
+        }
+        run();
+        sl_net_scrobble_status(&st);
+        assert(requests == before && st.lfm_queued == 25 && lines(slurp(SCR_LFM_QUEUE)) == 25);
+        assert(!sl_net_scrobble_busy());   /* offline: must NOT hold Wi-Fi or block sleep */
+
+        /* Simulate reboot: queue reloads cleanly from lastfm.tsv */
+        sl_net_scrobble_hold(true);
+        sl_net_scrobble_hold(false);
+        run();
+        sl_net_scrobble_status(&st);
+        assert(st.lfm_queued == 25 && !sl_net_scrobble_busy());
+
+        /* Reconnect Wi-Fi: busy=true immediately, flushes 20 then 5, then busy=false */
+        sl_net_scrobble_online(true);
+        assert(sl_net_scrobble_busy());
+        run();
+        sl_net_scrobble_status(&st);
+        assert(requests == before + 1 && st.lfm_queued == 5 && st.lfm_sent == 20 && sl_net_scrobble_busy());
+        run();
+        sl_net_scrobble_status(&st);
+        assert(requests == before + 2 && st.lfm_queued == 0 && st.lfm_sent == 25 && !sl_net_scrobble_busy());
+        assert(!slurp(SCR_LFM_QUEUE)[0]);
+        drain(lfm_k);
+        drain(lfm_s);
+
+        /* Outage backoff: failed online attempt does NOT stay busy forever; reconnect retries immediately */
+        answer = -1;
+        struct sl_listen s_out = song(800, "Outage Track");
+        assert(sl_net_scrobble_add(&s_out));
+        run();
+        sl_net_scrobble_status(&st);
+        assert(st.lfm_queued == 1 && sw.lfm_failures == 1 && !sl_net_scrobble_busy());
+        answer = 200;
+        sl_net_scrobble_online(false);
+        sl_net_scrobble_online(true);
+        assert(sl_net_scrobble_busy());
+        run();
+        sl_net_scrobble_status(&st);
+        assert(st.lfm_queued == 0 && st.lfm_sent == 26 && !sl_net_scrobble_busy());
+        drain(lfm_k);
+        drain(lfm_s);
+    }
+    printf("PASS: Last.fm hot-reload keyfile, offline queue, reconnect flush, busy guard\n");
+
     snprintf(cmd, sizeof cmd, "rm -rf %s", root);
     assert(!system(cmd));
-    printf("PASS: forgetting the token\n");
     return 0;
 }

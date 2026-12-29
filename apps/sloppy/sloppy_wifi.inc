@@ -528,8 +528,8 @@ static bool wf_rest_tick(void)
         bool idle = wf_st.on && !wf_busy && !wf_airplay_on && !wf_dlna_on && !wf_share_on && !rx_ls_up &&
                     !ap_active && !dl_is_current() &&
                     /* internet radio stopped three minutes into a dark screen, and a
-                     * podcast, server or book download was cut the same way */
-                    !sleep_streams_on() && !sl_pod_busy() && !sl_sub_busy() && !sl_abs_busy() && !sl_ota_busy();
+                     * podcast, server, book download or scrobble upload was cut the same way */
+                    !sleep_streams_on() && !sl_pod_busy() && !sl_sub_busy() && !sl_abs_busy() && !sl_ota_busy() && !sl_net_scrobble_busy();
 #ifdef FIIO_M6_LINUX
         /* On M6 keep Wi-Fi up while an SSH session is connected or USB power
          * is attached; otherwise let the radio rest after 3 min dark (30 s in

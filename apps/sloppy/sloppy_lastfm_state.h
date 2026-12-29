@@ -157,4 +157,166 @@ static inline void sl_lfm_auth_url(char *out, size_t cap, const char *key, const
 {
     snprintf(out, cap, SL_LFM_AUTH "?api_key=%s&token=%s", key, token);
 }
+
+static inline bool sl_lfm_is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+static inline bool sl_lfm_tok_ok(const char *s, size_t n, size_t cap)
+{
+    if (n < 16 || n >= cap) return false;
+    char low[64];
+    if (n >= sizeof low) return false;
+    for (size_t i = 0; i < n; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-';
+        if (!ok) return false;
+        low[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
+    }
+    low[n] = '\0';
+    if (strstr(low, "your_") || strstr(low, "paste_") || strstr(low, "replace_") ||
+        strstr(low, "placeholder") || strstr(low, "changeme"))
+        return false;
+    return true;
+}
+
+static inline void sl_lfm_trim_val(const char **sp, size_t *np)
+{
+    const char *s = *sp;
+    size_t n = *np;
+    while (n && sl_lfm_is_space(*s)) { s++; n--; }
+    while (n && sl_lfm_is_space(s[n - 1])) n--;
+    if (n >= 2 && ((s[0] == '"' && s[n - 1] == '"') || (s[0] == '\'' && s[n - 1] == '\''))) { s++; n -= 2; }
+    while (n && sl_lfm_is_space(*s)) { s++; n--; }
+    while (n && sl_lfm_is_space(s[n - 1])) n--;
+    *sp = s; *np = n;
+}
+
+static inline void sl_lfm_norm_label(const char *s, size_t n, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n && o + 1 < cap; i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') out[o++] = (char)(c - 'A' + 'a');
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out[o++] = (char)c;
+    }
+    out[o] = '\0';
+}
+
+static inline int sl_lfm_label_kind(const char *norm)
+{
+    if (!strcmp(norm, "apikey") || !strcmp(norm, "key") || !strcmp(norm, "lastfmapikey") || !strcmp(norm, "lastfmkey"))
+        return 1;
+    if (!strcmp(norm, "sharedsecret") || !strcmp(norm, "apisecret") || !strcmp(norm, "secret") ||
+        !strcmp(norm, "lastfmsharedsecret") || !strcmp(norm, "lastfmapisecret") || !strcmp(norm, "lastfmsecret"))
+        return 2;
+    if (!strcmp(norm, "applicationname") || !strcmp(norm, "appname") || !strcmp(norm, "registeredto") ||
+        !strcmp(norm, "account") || !strcmp(norm, "user") || !strcmp(norm, "username") ||
+        !strcmp(norm, "callbackurl") || !strcmp(norm, "homepage"))
+        return 3;
+    return 0;
+}
+
+/* Parse a plain-text personal Last.fm API key file: direct copy-paste from
+ * https://www.last.fm/api/accounts ("API key\t...", "Shared secret\t..."),
+ * INI / key=value ("api_key=...", "shared_secret=..."), or two bare lines. */
+static inline bool sl_lfm_parse_keyfile(const char *text, char *key, size_t kcap, char *secret, size_t scap)
+{
+    if (!text || !key || !secret || kcap < 17 || scap < 17) return false;
+    key[0] = secret[0] = '\0';
+    if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF)
+        text += 3;
+    char kbuf[64] = "", sbuf[64] = "", bare[2][64] = { "", "" };
+    int n_bare = 0;
+    bool saw_label = false, bare_overflow = false;
+    for (const char *p = text; *p; )
+    {
+        const char *eol = p;
+        while (*eol && *eol != '\n' && *eol != '\r') eol++;
+        const char *s = p;
+        size_t n = (size_t)(eol - p);
+        p = eol;
+        while (*p == '\r' || *p == '\n') p++;
+        while (n && sl_lfm_is_space(*s)) { s++; n--; }
+        while (n && sl_lfm_is_space(s[n - 1])) n--;
+        if (!n || s[0] == '#' || s[0] == ';' || s[0] == '[') continue;
+        const char *sep = NULL;
+        for (size_t i = 0; i < n; i++)
+            if (s[i] == '=' || s[i] == ':' || s[i] == '\t') { sep = s + i; break; }
+        int kind = 0;
+        const char *val = NULL;
+        size_t vlen = 0;
+        if (sep)
+        {
+            char norm[32];
+            sl_lfm_norm_label(s, (size_t)(sep - s), norm, sizeof norm);
+            kind = sl_lfm_label_kind(norm);
+            if (kind)
+            {
+                saw_label = true;
+                val = sep + 1;
+                vlen = (size_t)((s + n) - val);
+            }
+        }
+        else
+        {
+            const char *last_ws = NULL;
+            for (size_t i = 0; i < n; i++)
+                if (s[i] == ' ' || s[i] == '\t') last_ws = s + i;
+            if (last_ws)
+            {
+                char norm[32];
+                sl_lfm_norm_label(s, (size_t)(last_ws - s), norm, sizeof norm);
+                kind = sl_lfm_label_kind(norm);
+                if (kind)
+                {
+                    saw_label = true;
+                    val = last_ws + 1;
+                    vlen = (size_t)((s + n) - val);
+                }
+            }
+        }
+        if (kind == 1 || kind == 2)
+        {
+            sl_lfm_trim_val(&val, &vlen);
+            for (size_t i = 0; i < vlen; i++)
+                if (val[i] == '#' || val[i] == ';') { vlen = i; sl_lfm_trim_val(&val, &vlen); break; }
+            char *dst = kind == 1 ? kbuf : sbuf;
+            size_t cap = kind == 1 ? (kcap < sizeof kbuf ? kcap : sizeof kbuf)
+                                   : (scap < sizeof sbuf ? scap : sizeof sbuf);
+            if (sl_lfm_tok_ok(val, vlen, cap)) { memcpy(dst, val, vlen); dst[vlen] = '\0'; }
+        }
+        else if (kind == 0 && !saw_label)
+        {
+            const char *bv = s;
+            size_t bn = n;
+            sl_lfm_trim_val(&bv, &bn);
+            if (n_bare < 2 && sl_lfm_tok_ok(bv, bn, sizeof bare[0]))
+            {
+                memcpy(bare[n_bare], bv, bn);
+                bare[n_bare][bn] = '\0';
+                n_bare++;
+            }
+            else bare_overflow = true;
+        }
+    }
+    bool ok = false;
+    if (kbuf[0] && sbuf[0])
+    {
+        snprintf(key, kcap, "%s", kbuf);
+        snprintf(secret, scap, "%s", sbuf);
+        ok = true;
+    }
+    else if (!saw_label && !bare_overflow && n_bare == 2 &&
+             strlen(bare[0]) < kcap && strlen(bare[1]) < scap)
+    {
+        snprintf(key, kcap, "%s", bare[0]);
+        snprintf(secret, scap, "%s", bare[1]);
+        ok = true;
+    }
+    memset(kbuf, 0, sizeof kbuf);
+    memset(sbuf, 0, sizeof sbuf);
+    memset(bare, 0, sizeof bare);
+    return ok;
+}
 #endif
