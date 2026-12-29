@@ -15,10 +15,12 @@
 
 #define L2CAP_CID_SIGNALING 0x0001u
 #define L2CAP_PSM_SDP       0x0001u
+#define L2CAP_PSM_RFCOMM    0x0003u
 #define L2CAP_PSM_AVCTP     0x0017u
 #define L2CAP_PSM_AVDTP     0x0019u
+#define L2CAP_PSM_AAP       0x1001u
 
-#define M6_L2CAP_MAX_CH     8
+#define M6_L2CAP_MAX_CH     12
 
 enum m6_l2cap_state {
     L2CAP_CH_FREE = 0,
@@ -49,6 +51,7 @@ struct m6_bt_l2cap_cb {
     void (*on_data)(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch,
                     const uint8_t *data, size_t len, void *ud);
     void (*on_avrcp_op)(struct m6_bt_l2cap *l2, uint8_t op_id, bool pressed, void *ud);
+    void (*on_avrcp_battery)(struct m6_bt_l2cap *l2, uint8_t battery_status, void *ud);
 };
 
 struct m6_bt_l2cap {

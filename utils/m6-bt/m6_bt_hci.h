@@ -54,6 +54,8 @@ struct m6_bt_hci_cb {
                         const uint8_t *data, uint16_t len, void *ud);
     void (*on_acl_credits)(struct m6_bt_hci *hci, void *ud);
     void (*on_scan_update)(struct m6_bt_hci *hci, bool finished, void *ud);
+    void (*on_peer_name)(struct m6_bt_hci *hci, const uint8_t bd[6],
+                         const char *name, void *ud);
 };
 
 struct m6_hci_cmd_slot {
@@ -90,6 +92,7 @@ struct m6_bt_hci {
     bool     acl_used_stored_key;
     uint16_t acl_handle;
     uint8_t  acl_peer[6];
+    char     peer_name[64];
 
     /* Classic inquiry scan */
     bool     scanning;
@@ -157,6 +160,7 @@ void m6_hci_feed_rx(struct m6_bt_hci *hci, const uint8_t *buf, size_t len);
 int  m6_hci_connect(struct m6_bt_hci *hci, const uint8_t bd[6]);
 int  m6_hci_authenticate(struct m6_bt_hci *hci, uint16_t handle);
 int  m6_hci_disconnect(struct m6_bt_hci *hci, uint16_t handle, uint8_t reason);
+int  m6_hci_query_peer_name(struct m6_bt_hci *hci, const uint8_t bd[6]);
 
 /* ACL TX (handles fragmentation <= acl_mtu and controller credits) */
 bool m6_hci_acl_can_send(const struct m6_bt_hci *hci, size_t frags_needed);

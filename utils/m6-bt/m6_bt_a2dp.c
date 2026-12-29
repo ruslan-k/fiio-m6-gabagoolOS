@@ -323,7 +323,7 @@ static void avdtp_on_response(struct m6_bt_a2dp *a2dp, uint8_t msg_type, uint8_t
     case AVDTP_SI_DISCOVER: {
         a2dp->sink_count = 0;
         a2dp->sink_idx = 0;
-        for (size_t i = 0; i + 2u <= plen && a2dp->sink_count < 8; i += 2u) {
+        for (size_t i = 0; i + 2u <= plen && a2dp->sink_count < M6_A2DP_MAX_SEIDS; i += 2u) {
             uint8_t seid = (uint8_t)(p[i] >> 2);
             uint8_t in_use = (uint8_t)((p[i] >> 1) & 1u);
             uint8_t media_type = (uint8_t)(p[i + 1] >> 4);

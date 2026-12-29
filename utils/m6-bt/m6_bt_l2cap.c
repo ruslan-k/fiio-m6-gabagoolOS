@@ -127,6 +127,12 @@ static void l2cap_send_cfg_req(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch)
     l2cap_send_sig(l2, L2CAP_SIG_CFG_REQ, ch->pending_ident, p, 8);
 }
 
+static bool l2cap_is_internal_ch(const struct m6_l2cap_ch *ch)
+{
+    return (ch->psm == L2CAP_PSM_SDP && !ch->outgoing) ||
+           ch->psm == L2CAP_PSM_AVCTP;
+}
+
 static void l2cap_check_open(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch)
 {
     if (ch->state == L2CAP_CH_CONFIG && ch->cfg_in_done && ch->cfg_out_done) {
@@ -135,7 +141,7 @@ static void l2cap_check_open(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch)
                (unsigned)ch->psm, (unsigned)ch->lcid, (unsigned)ch->rcid,
                (unsigned)ch->remote_mtu);
         fflush(stdout);
-        if (l2->cb.on_open && ch->psm != L2CAP_PSM_SDP && ch->psm != L2CAP_PSM_AVCTP)
+        if (l2->cb.on_open && !l2cap_is_internal_ch(ch))
             l2->cb.on_open(l2, ch, l2->ud);
     }
 }
@@ -202,6 +208,26 @@ static const uint8_t sdp_rec_avrcp_ct[] = {
     0x09, 0x03, 0x11, 0x09, 0x00, 0x02,
 };
 
+static const uint8_t sdp_rec_hfp_ag[] = {
+    0x35, 0x44,
+    /* 0x0000 ServiceRecordHandle: 0x00010004 */
+    0x09, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x00, 0x04,
+    /* 0x0001 ServiceClassIDList: [UUID16 0x111F HFP AG, 0x1203 Generic Audio] */
+    0x09, 0x00, 0x01, 0x35, 0x06, 0x19, 0x11, 0x1F, 0x19, 0x12, 0x03,
+    /* 0x0004 ProtocolDescriptorList: [[L2CAP 0x0100], [RFCOMM 0x0003, ch 1]] */
+    0x09, 0x00, 0x04, 0x35, 0x0C,
+        0x35, 0x03, 0x19, 0x01, 0x00,
+        0x35, 0x05, 0x19, 0x00, 0x03, 0x08, 0x01,
+    /* 0x0005 BrowseGroupList: [PublicBrowseRoot 0x1002] */
+    0x09, 0x00, 0x05, 0x35, 0x03, 0x19, 0x10, 0x02,
+    /* 0x0009 BluetoothProfileDescriptorList: [[HFP 0x111E, 0x0107]] */
+    0x09, 0x00, 0x09, 0x35, 0x08, 0x35, 0x06, 0x19, 0x11, 0x1E, 0x09, 0x01, 0x07,
+    /* 0x0301 Network: 0x00 */
+    0x09, 0x03, 0x01, 0x08, 0x00,
+    /* 0x0311 SupportedFeatures: 0x0100 (HF Indicators) */
+    0x09, 0x03, 0x11, 0x09, 0x01, 0x00,
+};
+
 struct sdp_record_def {
     uint32_t handle;
     uint16_t uuids[6];
@@ -213,6 +239,7 @@ static const struct sdp_record_def sdp_records[] = {
     { 0x00010001u, { 0x110Au, 0x110Du, 0x0100u, 0x0019u, 0x1002u, 0 }, sdp_rec_a2dp_src, sizeof sdp_rec_a2dp_src },
     { 0x00010002u, { 0x110Cu, 0x110Eu, 0x0100u, 0x0017u, 0x1002u, 0 }, sdp_rec_avrcp_tg, sizeof sdp_rec_avrcp_tg },
     { 0x00010003u, { 0x110Eu, 0x110Fu, 0x0100u, 0x0017u, 0x1002u, 0 }, sdp_rec_avrcp_ct, sizeof sdp_rec_avrcp_ct },
+    { 0x00010004u, { 0x111Fu, 0x1203u, 0x111Eu, 0x0100u, 0x0003u, 0x1002u }, sdp_rec_hfp_ag, sizeof sdp_rec_hfp_ag },
 };
 
 /* Parse a Data Element header at p[0..end]. Returns header size, sets *val_len. */
@@ -317,10 +344,10 @@ static void sdp_on_data(struct m6_bt_l2cap *l2, const struct m6_l2cap_ch *ch,
         size_t h = sdp_de_hdr(p, plen, &t, &slen);
         if (!h || h + slen + 3u > plen) return;
         uint16_t max_rec = get_be16(p + h + slen);
-        uint32_t handles[4];
+        uint32_t handles[8];
         int nh = 0;
         for (size_t i = 0; i < sizeof(sdp_records) / sizeof(sdp_records[0]); i++) {
-            if (sdp_pattern_matches(&sdp_records[i], p, h + slen) && nh < (int)max_rec)
+            if (sdp_pattern_matches(&sdp_records[i], p, h + slen) && nh < 8 && nh < (int)max_rec)
                 handles[nh++] = sdp_records[i].handle;
         }
         uint8_t out[64];
@@ -478,6 +505,14 @@ static void avctp_on_data(struct m6_bt_l2cap *l2, const struct m6_l2cap_ch *ch,
                 l2cap_send_raw(l2, ch->rcid, out, 16);
                 return;
             }
+        } else if (pdu_id == 0x18u && plen >= 1 && avc_len >= 11) { /* InformBatteryStatusOfCT */
+            uint8_t bstat = avc[10];
+            if (l2->cb.on_avrcp_battery)
+                l2->cb.on_avrcp_battery(l2, bstat, l2->ud);
+            out[3] = 0x09u; /* ACCEPTED */
+            put_be16(&out[11], 0);
+            l2cap_send_raw(l2, ch->rcid, out, 13);
+            return;
         } else if (pdu_id == 0x30u) { /* GetPlayStatus */
             out[3] = 0x0Cu; /* STABLE */
             put_be16(&out[11], 9);
@@ -530,6 +565,7 @@ static void l2cap_on_signaling(struct m6_bt_l2cap *l2, const uint8_t *d, size_t 
             uint16_t scid = get_le16(&p[2]);
             uint8_t rsp[8];
             bool supported = (psm == L2CAP_PSM_SDP ||
+                              psm == L2CAP_PSM_RFCOMM ||
                               psm == L2CAP_PSM_AVDTP ||
                               psm == L2CAP_PSM_AVCTP);
             struct m6_l2cap_ch *ch = supported ? ch_alloc(l2) : NULL;
@@ -614,13 +650,11 @@ static void l2cap_on_signaling(struct m6_bt_l2cap *l2, const uint8_t *d, size_t 
                 rsp[8] = 0x00u;             /* Basic Mode */
                 l2cap_send_sig(l2, L2CAP_SIG_CFG_RSP, ident, rsp, 17);
             } else {
-                uint8_t rsp[10];
+                uint8_t rsp[6];
                 put_le16(&rsp[0], ch->rcid);
                 put_le16(&rsp[2], flags & 0x0001u);
-                put_le16(&rsp[4], 0x0000u); /* Success */
-                rsp[6] = 0x01u; rsp[7] = 0x02u;
-                put_le16(&rsp[8], ch->remote_mtu);
-                l2cap_send_sig(l2, L2CAP_SIG_CFG_RSP, ident, rsp, 10);
+                put_le16(&rsp[4], 0x0000u); /* Success (no unsolicited options) */
+                l2cap_send_sig(l2, L2CAP_SIG_CFG_RSP, ident, rsp, 6);
                 if ((flags & 0x0001u) == 0) {
                     ch->cfg_in_done = true;
                     l2cap_check_open(l2, ch);
@@ -671,7 +705,7 @@ static void l2cap_on_signaling(struct m6_bt_l2cap *l2, const uint8_t *d, size_t 
             if (ch) {
                 struct m6_l2cap_ch copy = *ch;
                 ch->state = L2CAP_CH_FREE;
-                if (l2->cb.on_closed && copy.psm != L2CAP_PSM_SDP && copy.psm != L2CAP_PSM_AVCTP)
+                if (l2->cb.on_closed && !l2cap_is_internal_ch(&copy))
                     l2->cb.on_closed(l2, &copy, 0, l2->ud);
             }
             break;
@@ -684,7 +718,7 @@ static void l2cap_on_signaling(struct m6_bt_l2cap *l2, const uint8_t *d, size_t 
             if (ch) {
                 struct m6_l2cap_ch copy = *ch;
                 ch->state = L2CAP_CH_FREE;
-                if (l2->cb.on_closed && copy.psm != L2CAP_PSM_SDP && copy.psm != L2CAP_PSM_AVCTP)
+                if (l2->cb.on_closed && !l2cap_is_internal_ch(&copy))
                     l2->cb.on_closed(l2, &copy, 0, l2->ud);
             }
             break;
@@ -742,7 +776,7 @@ static void l2cap_dispatch_pdu(struct m6_bt_l2cap *l2, uint16_t cid,
     struct m6_l2cap_ch *ch = ch_by_lcid(l2, cid);
     if (!ch || ch->state != L2CAP_CH_OPEN)
         return;
-    if (ch->psm == L2CAP_PSM_SDP) {
+    if (ch->psm == L2CAP_PSM_SDP && !ch->outgoing) {
         sdp_on_data(l2, ch, data, len);
     } else if (ch->psm == L2CAP_PSM_AVCTP) {
         avctp_on_data(l2, ch, data, len);

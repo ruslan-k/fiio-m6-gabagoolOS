@@ -127,10 +127,14 @@ bool hiby_bt_set_sbc_quality(int quality);           /* blocking: worker */
 /* ---- AirPods: battery and noise control over AAP (L2CAP PSM 0x1001) ---- */
 struct hiby_bt_aap
 {
-    bool up;                            /* the AirPods answered */
+    bool up;                            /* the AirPods / battery reporter answered */
     int left, right, box;               /* percent, -1 unknown or not there */
     bool left_charging, right_charging, box_charging, in_ear;
     int noise;                          /* 0 unknown, 1 off, 2 noise cancellation, 3 transparency, 4 adaptive */
+    bool battery_only;                  /* true for FastPair/HFP/AVRCP (hide AirPods NOISE CONTROL chips) */
+    bool has_headset;                   /* true for single-battery headphones (over-ear / HFP) */
+    int headset;                        /* percent 0..100, -1 unknown */
+    bool headset_charging;
 };
 void hiby_bt_aap_status(struct hiby_bt_aap *out);   /* never blocks */
 bool hiby_bt_aap_noise(int mode);                   /* 1..4 */

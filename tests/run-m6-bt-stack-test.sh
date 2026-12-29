@@ -6,15 +6,15 @@ DIR="$ROOT/utils/m6-bt"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# 1. Protocol & unit test suite (HCI H4, SSP, link-key DB, EIR scan, L2CAP, SDP, AVRCP, AVDTP/A2DP)
+# 1. Protocol & unit test suite (HCI H4, SSP, link-key DB, EIR scan, L2CAP, SDP, AVRCP, AVDTP/A2DP, AAP/FastPair/HFP)
 gcc -O2 -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
-    "$DIR/test_m6_bt.c" "$DIR/m6_sbc.c" "$DIR/m6_bt_hci.c" "$DIR/m6_bt_l2cap.c" "$DIR/m6_bt_a2dp.c" \
+    "$DIR/test_m6_bt.c" "$DIR/m6_sbc.c" "$DIR/m6_bt_hci.c" "$DIR/m6_bt_l2cap.c" "$DIR/m6_bt_a2dp.c" "$DIR/m6_bt_batt.c" \
     -lm -o "$TMP/test_m6_bt"
 "$TMP/test_m6_bt" >/dev/null
 
 # 2. Verify full daemon compiles cleanly on host
 gcc -O2 -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
-    "$DIR/m6_sbc.c" "$DIR/m6_bt_hci.c" "$DIR/m6_bt_l2cap.c" "$DIR/m6_bt_a2dp.c" "$DIR/m6_bt_main.c" \
+    "$DIR/m6_sbc.c" "$DIR/m6_bt_hci.c" "$DIR/m6_bt_l2cap.c" "$DIR/m6_bt_a2dp.c" "$DIR/m6_bt_batt.c" "$DIR/m6_bt_main.c" \
     -lm -o "$TMP/m6-bt-a2dp"
 
 # 3. If ffmpeg is available, verify SBC bitstream decodes cleanly with >40 dB SNR

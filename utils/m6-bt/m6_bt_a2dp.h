@@ -28,6 +28,8 @@ enum m6_a2dp_state {
     A2DP_CLOSING,
 };
 
+#define M6_A2DP_MAX_SEIDS 32
+
 struct m6_bt_a2dp {
     struct m6_bt_l2cap *l2;
     enum m6_a2dp_state state;
@@ -40,7 +42,7 @@ struct m6_bt_a2dp {
     uint8_t remote_seid;
 
     /* Candidate sink SEIDs discovered from peer */
-    uint8_t sink_seids[8];
+    uint8_t sink_seids[M6_A2DP_MAX_SEIDS];
     int     sink_count;
     int     sink_idx;
     bool    used_get_all_caps;

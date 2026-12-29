@@ -145,11 +145,42 @@ int main(void)
     assert(ndevs == 1);
     assert(strcmp(devs[0].mac, "11:22:33:44:55:66") == 0);
 
+    /* 5b. Peer name, battery/case state, info_seq, noise request, and clear on disconnect/stop */
+    assert(m6_bt_connect("11:22:33:44:55:66") == true);
+    wait_state(M6_BT_STREAMING);
+    unsigned seq0 = m6_bt_info_seq();
+    FILE *inf = fopen(BT_INFO_PATH, "w");
+    assert(inf != NULL);
+    fputs("mac=11:22:33:44:55:66\nname=AirPods Pro\nproto=AAP\n"
+          "has_battery=1\naap=1\nhas_headset=0\n"
+          "left=88\nright=84\nbox=62\nheadset=-1\n"
+          "left_chg=0\nright_chg=0\nbox_chg=1\nheadset_chg=0\n"
+          "in_ear=1\nnoise=2\n", inf);
+    fclose(inf);
+    assert(m6_bt_poll() == true);
+    assert(m6_bt_info_seq() > seq0);
+    char pname[64];
+    assert(m6_bt_peer_name(pname, sizeof pname) == true);
+    assert(strcmp(pname, "AirPods Pro") == 0);
+    struct m6_bt_battery mb;
+    assert(m6_bt_battery_get(&mb) == true);
+    assert(mb.valid && mb.aap && mb.left == 88 && mb.right == 84 && mb.box == 62);
+    assert(!mb.left_charging && !mb.right_charging && mb.box_charging && mb.noise == 2);
+    assert(m6_bt_set_noise(3) == true);
+    FILE *nf = fopen(BT_NOISE_REQ_PATH, "r");
+    assert(nf != NULL);
+    int nmode = 0;
+    assert(fscanf(nf, "%d", &nmode) == 1 && nmode == 3);
+    fclose(nf);
+    assert(m6_bt_disconnect() == true);
+    assert(m6_bt_battery_get(&mb) == false);
+
     /* 6. Stop kills + reaps child, unlinks FIFO, poll returns false */
     m6_bt_stop();
     assert(m6_bt_get() == M6_BT_OFF);
     assert(stat(BT_PCM_FIFO, &st) != 0);
     assert(m6_bt_poll() == false);
+    assert(m6_bt_peer_name(pname, sizeof pname) == false);
 
     printf("m6-bt-test: ok\n");
     return 0;
@@ -166,6 +197,8 @@ gcc -O2 -Wall -Wextra -Werror -pthread \
     -DBT_REQ_DIR="\"$TMP/req\"" \
     -DBT_SCAN_REQ_PATH="\"$TMP/m6-bt-scan.req\"" \
     -DBT_SCAN_RES_PATH="\"$TMP/m6-bt-scan.results\"" \
+    -DBT_INFO_PATH="\"$TMP/m6-bt.info\"" \
+    -DBT_NOISE_REQ_PATH="\"$TMP/m6-bt-noise.req\"" \
     -DBT_HCI_NODE="\"$TMP/fake-hci\"" \
     firmware/target/hosted/fiio/fiio_m6/m6_bt.c \
     "$TMP/test_m6_bt.c" \

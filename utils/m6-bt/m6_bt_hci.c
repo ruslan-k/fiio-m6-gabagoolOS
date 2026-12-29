@@ -595,6 +595,15 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
             hci->acl_used_stored_key = false;
             hci->acl_handle = handle;
             memcpy(hci->acl_peer, bd, 6);
+            hci->peer_name[0] = '\0';
+            for (int i = 0; i < hci->scan_count; i++) {
+                if (memcmp(hci->scan_devs[i].bd, bd, 6) == 0 &&
+                    hci->scan_devs[i].has_name && hci->scan_devs[i].name[0]) {
+                    snprintf(hci->peer_name, sizeof hci->peer_name, "%s",
+                             hci->scan_devs[i].name);
+                    break;
+                }
+            }
             printf("HCI ACL connected handle=0x%04x peer=%s\n", (unsigned)handle, mac);
         } else {
             printf("HCI ACL connection failed status=0x%02x peer=%s\n", status, mac);
@@ -602,6 +611,8 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
         fflush(stdout);
         if (hci->cb.on_acl_connected)
             hci->cb.on_acl_connected(hci, handle, bd, status, hci->ud);
+        if (status == 0 && hci->peer_name[0] && hci->cb.on_peer_name)
+            hci->cb.on_peer_name(hci, bd, hci->peer_name, hci->ud);
         break;
     }
 
@@ -614,6 +625,7 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
             hci->acl_up = false;
             hci->acl_encrypted = false;
             hci->acl_handle = 0;
+            hci->peer_name[0] = '\0';
             /* Flush any stale queued ACL packets for the dead link */
             hci->acl_q_head = 0;
             hci->acl_q_count = 0;
@@ -808,24 +820,35 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
     }
 
     case HCI_EVT_REMOTE_NAME_COMPLETE: {
-        if (!hci->name_querying || plen < 7) break;
+        if (plen < 7) break;
         uint8_t status = p[0];
         uint8_t bd[6];
         get_bd_le(&p[1], bd);
         if (status == 0 && plen > 7) {
-            for (int i = 0; i < hci->scan_count; i++) {
-                if (memcmp(hci->scan_devs[i].bd, bd, 6) == 0) {
-                    sanitize_name(hci->scan_devs[i].name, sizeof hci->scan_devs[i].name,
-                                  &p[7], (size_t)(plen - 7));
-                    if (hci->scan_devs[i].name[0])
+            char name[64];
+            sanitize_name(name, sizeof name, &p[7], (size_t)(plen - 7));
+            if (name[0]) {
+                bool found_scan = false;
+                for (int i = 0; i < hci->scan_count; i++) {
+                    if (memcmp(hci->scan_devs[i].bd, bd, 6) == 0) {
+                        snprintf(hci->scan_devs[i].name, sizeof hci->scan_devs[i].name,
+                                 "%s", name);
                         hci->scan_devs[i].has_name = true;
-                    break;
+                        found_scan = true;
+                        break;
+                    }
+                }
+                if (hci->scanning && found_scan && hci->cb.on_scan_update)
+                    hci->cb.on_scan_update(hci, false, hci->ud);
+                if (hci->acl_up && memcmp(hci->acl_peer, bd, 6) == 0) {
+                    snprintf(hci->peer_name, sizeof hci->peer_name, "%s", name);
+                    if (hci->cb.on_peer_name)
+                        hci->cb.on_peer_name(hci, bd, hci->peer_name, hci->ud);
                 }
             }
-            if (hci->cb.on_scan_update)
-                hci->cb.on_scan_update(hci, false, hci->ud);
         }
-        scan_next_name_query(hci);
+        if (hci->name_querying)
+            scan_next_name_query(hci);
         break;
     }
 
@@ -1036,6 +1059,18 @@ int m6_hci_disconnect(struct m6_bt_hci *hci, uint16_t handle, uint8_t reason)
     put_le16(p, handle);
     p[2] = reason;
     return hci_send_cmd(hci, HCI_CMD_DISCONNECT, p, 3);
+}
+
+int m6_hci_query_peer_name(struct m6_bt_hci *hci, const uint8_t bd[6])
+{
+    if (!hci->ready || !bd)
+        return -1;
+    uint8_t p[10];
+    put_bd_le(p, bd);
+    p[6] = 0x02u; /* PSRM R2 */
+    p[7] = 0x00u; /* Reserved */
+    put_le16(&p[8], 0x0000u);
+    return hci_send_cmd(hci, HCI_CMD_REMOTE_NAME_REQ, p, 10);
 }
 
 bool m6_hci_acl_can_send(const struct m6_bt_hci *hci, size_t frags_needed)

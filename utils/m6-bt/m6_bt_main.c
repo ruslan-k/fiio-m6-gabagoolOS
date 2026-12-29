@@ -10,6 +10,7 @@
 #endif
 
 #include "m6_bt_a2dp.h"
+#include "m6_bt_batt.h"
 #include "m6_bt_hci.h"
 #include "m6_bt_l2cap.h"
 
@@ -32,6 +33,8 @@
 #define M6_KEYS_FILE_DEFAULT "/usr/data/m6-bt-keys.db"
 #define M6_SCAN_REQ_DEFAULT  "/usr/data/m6-bt-scan.req"
 #define M6_SCAN_RES_DEFAULT  "/usr/data/m6-bt-scan.results"
+#define M6_INFO_FILE_DEFAULT "/usr/data/m6-bt.info"
+#define M6_NOISE_REQ_DEFAULT "/usr/data/m6-bt-noise.req"
 
 /* 96 KiB PCM ring buffer (~557 ms at 44.1 kHz stereo S16_LE). */
 #define PCM_RING_BYTES (96u * 1024u)
@@ -66,12 +69,18 @@ struct m6_bt_app {
     struct m6_bt_hci   hci;
     struct m6_bt_l2cap l2;
     struct m6_bt_a2dp  a2dp;
+    struct m6_bt_batt  batt;
 
     bool    idle_only;
     bool    has_peer;
     uint8_t peer_bd[6];
+    char    peer_name[64];
     bool    auto_connected;
     bool    want_a2dp;
+
+    const char *info_path;
+    const char *noise_req_path;
+    uint64_t    last_noise_poll_ms;
 
     /* PCM FIFO + ring buffer */
     int      pcm_fd;
@@ -197,6 +206,65 @@ static void write_scan_results(const struct m6_bt_hci *hci)
     fflush(f);
     fclose(f);
     rename(tmp, M6_SCAN_RES_DEFAULT);
+}
+
+static void write_bt_info(const struct m6_bt_app *app)
+{
+    if (!app->info_path || !app->info_path[0])
+        return;
+    if (!app->hci.acl_up) {
+        unlink(app->info_path);
+        return;
+    }
+    char mac[18];
+    m6_bt_mac_str(app->hci.acl_peer, mac);
+    char tmp[180];
+    snprintf(tmp, sizeof tmp, "%s.tmp", app->info_path);
+    FILE *f = fopen(tmp, "w");
+    if (!f)
+        return;
+    const struct m6_bt_batt_info *bi = &app->batt.info;
+    fprintf(f, "mac=%s\n", mac);
+    fprintf(f, "name=%s\n", app->peer_name);
+    fprintf(f, "proto=%s\n", bi->proto);
+    fprintf(f, "has_battery=%d\n", bi->has_battery ? 1 : 0);
+    fprintf(f, "aap=%d\n", bi->has_aap ? 1 : 0);
+    fprintf(f, "has_headset=%d\n", bi->has_headset ? 1 : 0);
+    fprintf(f, "left=%d\n", bi->left);
+    fprintf(f, "right=%d\n", bi->right);
+    fprintf(f, "box=%d\n", bi->box);
+    fprintf(f, "headset=%d\n", bi->headset);
+    fprintf(f, "left_chg=%d\n", bi->left_charging ? 1 : 0);
+    fprintf(f, "right_chg=%d\n", bi->right_charging ? 1 : 0);
+    fprintf(f, "box_chg=%d\n", bi->box_charging ? 1 : 0);
+    fprintf(f, "headset_chg=%d\n", bi->headset_charging ? 1 : 0);
+    fprintf(f, "in_ear=%d\n", bi->in_ear ? 1 : 0);
+    fprintf(f, "noise=%d\n", bi->noise);
+    fflush(f);
+    fclose(f);
+    rename(tmp, app->info_path);
+}
+
+static void check_noise_request(struct m6_bt_app *app, uint64_t now_ms)
+{
+    if (!app->noise_req_path || !app->hci.acl_up)
+        return;
+    if (now_ms - app->last_noise_poll_ms < 250ULL)
+        return;
+    app->last_noise_poll_ms = now_ms;
+    FILE *f = fopen(app->noise_req_path, "r");
+    if (!f)
+        return;
+    int mode = 0;
+    if (fscanf(f, "%d", &mode) != 1)
+        mode = 0;
+    fclose(f);
+    unlink(app->noise_req_path);
+    if (mode >= 1 && mode <= 4) {
+        printf("AAP: noise control request mode=%d rc=%d\n",
+               mode, m6_batt_set_noise(&app->batt, mode));
+        fflush(stdout);
+    }
 }
 
 static void check_scan_request(struct m6_bt_app *app)
@@ -325,11 +393,27 @@ static void cb_acl_connected(struct m6_bt_hci *hci, uint16_t handle,
     }
     m6_l2cap_reset(&app->l2, handle);
     m6_a2dp_reset(&app->a2dp);
+    m6_batt_reset(&app->batt);
+    app->peer_name[0] = '\0';
+    write_bt_info(app);
     if (app->want_a2dp) {
         if (hci->acl_encrypted)
             m6_a2dp_start_connect(&app->a2dp);
         else
             m6_hci_authenticate(hci, handle);
+    }
+}
+
+static void cb_peer_name(struct m6_bt_hci *hci, const uint8_t bd[6],
+                         const char *name, void *ud)
+{
+    struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    (void)hci; (void)bd;
+    if (name && name[0]) {
+        snprintf(app->peer_name, sizeof app->peer_name, "%s", name);
+        printf("M6_PEER_NAME %s\n", app->peer_name);
+        fflush(stdout);
+        write_bt_info(app);
     }
 }
 
@@ -356,8 +440,12 @@ static void cb_acl_disconnected(struct m6_bt_hci *hci, uint16_t handle,
     app->want_a2dp = false;
     app->streaming = false;
     app->pkt_pending = false;
+    app->peer_name[0] = '\0';
     m6_a2dp_reset(&app->a2dp);
+    m6_batt_reset(&app->batt);
     m6_l2cap_reset(&app->l2, 0);
+    if (app->info_path)
+        unlink(app->info_path);
     pcm_ring_clear(app);
 }
 
@@ -387,7 +475,10 @@ static void cb_l2cap_open(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch, void *
 {
     struct m6_bt_app *app = (struct m6_bt_app *)ud;
     (void)l2;
-    m6_a2dp_on_l2cap_open(&app->a2dp, ch);
+    if (ch->psm == L2CAP_PSM_AVDTP)
+        m6_a2dp_on_l2cap_open(&app->a2dp, ch);
+    else
+        m6_batt_on_l2cap_open(&app->batt, ch);
 }
 
 static void cb_l2cap_closed(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch,
@@ -395,7 +486,10 @@ static void cb_l2cap_closed(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch,
 {
     struct m6_bt_app *app = (struct m6_bt_app *)ud;
     (void)l2;
-    m6_a2dp_on_l2cap_closed(&app->a2dp, ch, reason);
+    if (ch->psm == L2CAP_PSM_AVDTP)
+        m6_a2dp_on_l2cap_closed(&app->a2dp, ch, reason);
+    else
+        m6_batt_on_l2cap_closed(&app->batt, ch, reason);
 }
 
 static void cb_l2cap_data(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch,
@@ -403,7 +497,24 @@ static void cb_l2cap_data(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch,
 {
     struct m6_bt_app *app = (struct m6_bt_app *)ud;
     (void)l2;
-    m6_a2dp_on_l2cap_data(&app->a2dp, ch, data, len);
+    if (ch->psm == L2CAP_PSM_AVDTP)
+        m6_a2dp_on_l2cap_data(&app->a2dp, ch, data, len);
+    else
+        m6_batt_on_l2cap_data(&app->batt, ch, data, len);
+}
+
+static void cb_avrcp_battery(struct m6_bt_l2cap *l2, uint8_t battery_status, void *ud)
+{
+    struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    (void)l2;
+    m6_batt_on_avrcp_battery(&app->batt, battery_status);
+}
+
+static void cb_batt_changed(struct m6_bt_batt *b, void *ud)
+{
+    struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    (void)b;
+    write_bt_info(app);
 }
 
 static void cb_a2dp_streaming(struct m6_bt_a2dp *a2dp, bool on, void *ud)
@@ -419,6 +530,8 @@ static void cb_a2dp_streaming(struct m6_bt_a2dp *a2dp, bool on, void *ud)
         app->stat_over = 0;
         app->stat_stalled = 0;
         app->stat_last_ns = now_ns();
+        m6_hci_query_peer_name(&app->hci, app->hci.acl_peer);
+        m6_batt_start(&app->batt);
     } else {
         pcm_ring_clear(app);
     }
@@ -493,6 +606,9 @@ int main(int argc, char **argv)
     static struct m6_bt_app app;
     memset(&app, 0, sizeof app);
     app.pcm_fd = -1;
+    app.info_path = M6_INFO_FILE_DEFAULT;
+    app.noise_req_path = M6_NOISE_REQ_DEFAULT;
+    unlink(app.info_path);
 
     resolve_peer(&app, argc, argv, &hci_path, &keys_path, &pcm_path);
 
@@ -525,16 +641,19 @@ int main(int argc, char **argv)
         .on_acl_data         = cb_acl_data,
         .on_acl_credits      = cb_acl_credits,
         .on_scan_update      = cb_scan_update,
+        .on_peer_name        = cb_peer_name,
     };
     struct m6_bt_l2cap_cb l2_cb = {
-        .on_open   = cb_l2cap_open,
-        .on_closed = cb_l2cap_closed,
-        .on_data   = cb_l2cap_data,
+        .on_open          = cb_l2cap_open,
+        .on_closed        = cb_l2cap_closed,
+        .on_data          = cb_l2cap_data,
+        .on_avrcp_battery = cb_avrcp_battery,
     };
 
     m6_hci_init(&app.hci, hci_fd, keys_path, &hci_cb, &app);
     m6_l2cap_init(&app.l2, &app.hci, &l2_cb, &app);
     m6_a2dp_init(&app.a2dp, &app.l2, cb_a2dp_streaming, cb_a2dp_failed, &app);
+    m6_batt_init(&app.batt, &app.l2, cb_batt_changed, &app);
 
     pcm_fifo_open(&app, pcm_path);
     m6_hci_start(&app.hci);
@@ -545,6 +664,8 @@ int main(int argc, char **argv)
             printf("M6_HANGUP\n");
             fflush(stdout);
             app.want_a2dp = false;
+            m6_batt_reset(&app.batt);
+            unlink(app.info_path);
             m6_a2dp_hangup(&app.a2dp);
             if (app.hci.acl_up)
                 m6_hci_disconnect(&app.hci, app.hci.acl_handle, 0x13u);
@@ -554,6 +675,7 @@ int main(int argc, char **argv)
 
         uint64_t t_ns = now_ns();
         m6_hci_tick(&app.hci, t_ns / 1000000ULL);
+        check_noise_request(&app, t_ns / 1000000ULL);
         if (app.streaming)
             media_tick(&app, t_ns);
 
@@ -636,6 +758,7 @@ int main(int argc, char **argv)
         m6_hci_disconnect(&app.hci, app.hci.acl_handle, 0x13u);
         m6_hci_on_writable(&app.hci);
     }
+    if (app.info_path) unlink(app.info_path);
     if (app.pcm_fd >= 0) close(app.pcm_fd);
     if (sig_pipe[0] >= 0) close(sig_pipe[0]);
     if (sig_pipe[1] >= 0) close(sig_pipe[1]);

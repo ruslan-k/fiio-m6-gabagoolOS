@@ -61,6 +61,12 @@
 #ifndef BT_SCAN_RES_PATH
 #define BT_SCAN_RES_PATH "/usr/data/m6-bt-scan.results"
 #endif
+#ifndef BT_INFO_PATH
+#define BT_INFO_PATH     "/usr/data/m6-bt.info"
+#endif
+#ifndef BT_NOISE_REQ_PATH
+#define BT_NOISE_REQ_PATH "/usr/data/m6-bt-noise.req"
+#endif
 #ifndef BT_HCI_NODE
 #define BT_HCI_NODE    "/dev/scsc_h4_0"
 #endif
@@ -78,7 +84,128 @@ static int bt_last_written_state = -1;
 static int bt_log_fd = -1;
 static off_t bt_log_off = 0;
 static char bt_peer_cached[18];
+static char bt_peer_name_cached[64];
+static struct m6_bt_battery bt_batt_cached = { .left = -1, .right = -1, .box = -1, .headset = -1 };
+static unsigned bt_info_seq_val;
 static bool bt_atexit_registered;
+
+static enum m6_bt_state bt_load_state(void);
+static bool bt_valid_mac(const char *s);
+
+static void bt_copy_str(char *dst, size_t cap, const char *src)
+{
+    if (!cap) return;
+    size_t n = strlen(src);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void bt_info_clear_locked(bool clear_name)
+{
+    struct m6_bt_battery empty;
+    memset(&empty, 0, sizeof empty);
+    empty.left = empty.right = empty.box = empty.headset = -1;
+    bool changed = memcmp(&bt_batt_cached, &empty, sizeof empty) != 0;
+    bt_batt_cached = empty;
+    if (clear_name && bt_peer_name_cached[0]) {
+        bt_peer_name_cached[0] = '\0';
+        changed = true;
+    }
+    if (changed)
+        bt_info_seq_val++;
+}
+
+static void bt_read_info_locked(void)
+{
+    enum m6_bt_state st = bt_load_state();
+    if (st != M6_BT_STREAMING && st != M6_BT_CONNECTING) {
+        bt_info_clear_locked(st == M6_BT_OFF || st == M6_BT_FAILED);
+        return;
+    }
+    FILE *f = fopen(BT_INFO_PATH, "r");
+    if (!f) {
+        bt_info_clear_locked(false);
+        return;
+    }
+    char name[64];
+    name[0] = '\0';
+    struct m6_bt_battery b;
+    memset(&b, 0, sizeof b);
+    b.left = b.right = b.box = b.headset = -1;
+    char line[160];
+    while (fgets(line, sizeof line, f)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        if (strncmp(line, "name=", 5) == 0) {
+            bt_copy_str(name, sizeof name, line + 5);
+        } else if (strncmp(line, "proto=", 6) == 0) {
+            bt_copy_str(b.proto, sizeof b.proto, line + 6);
+        } else if (strncmp(line, "has_battery=", 12) == 0) {
+            b.valid = atoi(line + 12) != 0;
+        } else if (strncmp(line, "aap=", 4) == 0) {
+            b.aap = atoi(line + 4) != 0;
+        } else if (strncmp(line, "has_headset=", 12) == 0) {
+            b.has_headset = atoi(line + 12) != 0;
+        } else if (strncmp(line, "left=", 5) == 0) {
+            b.left = atoi(line + 5);
+        } else if (strncmp(line, "right=", 6) == 0) {
+            b.right = atoi(line + 6);
+        } else if (strncmp(line, "box=", 4) == 0) {
+            b.box = atoi(line + 4);
+        } else if (strncmp(line, "headset=", 8) == 0) {
+            b.headset = atoi(line + 8);
+        } else if (strncmp(line, "left_chg=", 9) == 0) {
+            b.left_charging = atoi(line + 9) != 0;
+        } else if (strncmp(line, "right_chg=", 10) == 0) {
+            b.right_charging = atoi(line + 10) != 0;
+        } else if (strncmp(line, "box_chg=", 8) == 0) {
+            b.box_charging = atoi(line + 8) != 0;
+        } else if (strncmp(line, "headset_chg=", 12) == 0) {
+            b.headset_charging = atoi(line + 12) != 0;
+        } else if (strncmp(line, "in_ear=", 7) == 0) {
+            b.in_ear = atoi(line + 7) != 0;
+        } else if (strncmp(line, "noise=", 6) == 0) {
+            b.noise = atoi(line + 6);
+        }
+    }
+    fclose(f);
+
+    if (!name[0] && bt_peer_cached[0]) {
+        /* Fall back to last scan result name if peer name lookup hasn't returned yet. */
+        FILE *sf = fopen(BT_SCAN_RES_PATH, "r");
+        if (sf) {
+            char sl[256];
+            while (fgets(sl, sizeof sl, sf)) {
+                if (bt_valid_mac(sl) && strncasecmp(sl, bt_peer_cached, 17) == 0) {
+                    size_t slen = strlen(sl);
+                    while (slen > 0 && (sl[slen - 1] == '\n' || sl[slen - 1] == '\r'))
+                        sl[--slen] = '\0';
+                    const char *nm = sl + 17;
+                    while (*nm == '\t' || *nm == ' ') nm++;
+                    if (*nm) {
+                        bt_copy_str(name, sizeof name, nm);
+                        break;
+                    }
+                }
+            }
+            fclose(sf);
+        }
+    }
+
+    bool changed = false;
+    if (name[0] && strcmp(name, bt_peer_name_cached) != 0) {
+        bt_copy_str(bt_peer_name_cached, sizeof bt_peer_name_cached, name);
+        changed = true;
+    }
+    if (memcmp(&bt_batt_cached, &b, sizeof b) != 0) {
+        bt_batt_cached = b;
+        changed = true;
+    }
+    if (changed)
+        bt_info_seq_val++;
+}
 
 static enum m6_bt_state bt_load_state(void)
 {
@@ -283,6 +410,8 @@ static bool bt_check_child_locked(void)
         }
         bt_log_off = 0;
         unlink(BT_PCM_FIFO);
+        unlink(BT_INFO_PATH);
+        bt_info_clear_locked(true);
         if (bt_load_state() != M6_BT_OFF)
             bt_store_state(M6_BT_FAILED);
         bt_note_state_locked();
@@ -348,6 +477,9 @@ static bool bt_stop_locked(void)
     }
     bt_log_off = 0;
     unlink(BT_PCM_FIFO);
+    unlink(BT_INFO_PATH);
+    unlink(BT_NOISE_REQ_PATH);
+    bt_info_clear_locked(true);
     bt_store_state(M6_BT_OFF);
     bt_note_state_locked();
     return true;
@@ -460,6 +592,8 @@ static bool bt_disconnect_locked(void)
     enum m6_bt_state st = bt_load_state();
     if (st == M6_BT_STREAMING || st == M6_BT_CONNECTING) {
         bt_store_state(M6_BT_IDLE);
+        unlink(BT_INFO_PATH);
+        bt_info_clear_locked(false);
         bt_note_state_locked();
     }
     return true;
@@ -582,6 +716,7 @@ bool m6_bt_forget(const char *mac)
     if (match) {
         unlink(BT_PEER_FILE);
         bt_peer_cached[0] = '\0';
+        bt_info_clear_locked(true);
         if (bt_pid > 0)
             bt_disconnect_locked();
     }
@@ -662,6 +797,63 @@ bool m6_bt_peer(char out[18])
     return ok;
 }
 
+bool m6_bt_peer_name(char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return false;
+    pthread_mutex_lock(&bt_mtx);
+    bool ok = bt_peer_name_cached[0] != '\0';
+    if (ok)
+        bt_copy_str(out, cap, bt_peer_name_cached);
+    else
+        out[0] = '\0';
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
+bool m6_bt_battery_get(struct m6_bt_battery *out)
+{
+    if (!out)
+        return false;
+    pthread_mutex_lock(&bt_mtx);
+    *out = bt_batt_cached;
+    bool ok = bt_batt_cached.valid || bt_batt_cached.aap;
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
+unsigned m6_bt_info_seq(void)
+{
+    pthread_mutex_lock(&bt_mtx);
+    unsigned s = bt_info_seq_val;
+    pthread_mutex_unlock(&bt_mtx);
+    return s;
+}
+
+bool m6_bt_set_noise(int mode)
+{
+    if (mode < 1 || mode > 4)
+        return false;
+    pthread_mutex_lock(&bt_mtx);
+    bool ok = bt_check_child_locked() && bt_batt_cached.aap;
+    if (ok) {
+        char tmp[160];
+        snprintf(tmp, sizeof tmp, "%s.tmp", BT_NOISE_REQ_PATH);
+        FILE *f = fopen(tmp, "w");
+        if (f) {
+            fprintf(f, "%d\n", mode);
+            fflush(f);
+            fclose(f);
+            ok = (rename(tmp, BT_NOISE_REQ_PATH) == 0);
+            if (!ok) unlink(tmp);
+        } else {
+            ok = false;
+        }
+    }
+    pthread_mutex_unlock(&bt_mtx);
+    return ok;
+}
+
 enum m6_bt_state m6_bt_get(void)
 {
     return bt_load_state();
@@ -698,6 +890,7 @@ bool m6_bt_poll(void)
     }
 
     bt_drain_log_locked();
+    bt_read_info_locked();
     bt_note_state_locked();
     pthread_mutex_unlock(&bt_mtx);
     return true;

@@ -39,6 +39,7 @@
 #define M6_BT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 enum m6_bt_state
 {
@@ -56,6 +57,18 @@ struct m6_bt_scan_entry
     char name[64];
 };
 
+struct m6_bt_battery
+{
+    bool valid;
+    bool aap;
+    bool has_headset;
+    int  left, right, box, headset;
+    bool left_charging, right_charging, box_charging, headset_charging;
+    bool in_ear;
+    int  noise;
+    char proto[16];
+};
+
 #ifdef SIMULATOR
 /* The simulator does not compile target/hosted/fiio/fiio_m6/m6_bt.c. */
 static inline bool m6_bt_start(void) { return false; }
@@ -65,6 +78,10 @@ static inline bool m6_bt_disconnect(void) { return false; }
 static inline bool m6_bt_reconnect(void) { return false; }
 static inline bool m6_bt_forget(const char *mac) { (void)mac; return false; }
 static inline bool m6_bt_peer(char out[18]) { if (out) out[0] = '\0'; return false; }
+static inline bool m6_bt_peer_name(char *out, size_t cap) { if (out && cap) out[0] = '\0'; return false; }
+static inline bool m6_bt_battery_get(struct m6_bt_battery *out) { if (out) { out->valid = false; out->aap = false; out->has_headset = false; out->left = out->right = out->box = out->headset = -1; } return false; }
+static inline unsigned m6_bt_info_seq(void) { return 0; }
+static inline bool m6_bt_set_noise(int mode) { (void)mode; return false; }
 static inline bool m6_bt_scan_start(void) { return false; }
 static inline int m6_bt_scan_read(struct m6_bt_scan_entry *out, int max) { (void)out; (void)max; return -1; }
 static inline enum m6_bt_state m6_bt_get(void) { return M6_BT_OFF; }
@@ -93,6 +110,12 @@ bool m6_bt_forget(const char *mac);
 
 /* Read persisted peer MAC into out[18]. Returns true if valid. */
 bool m6_bt_peer(char out[18]);
+
+/* Connected headphone name, battery/case state, change counter, and ANC request. */
+bool m6_bt_peer_name(char *out, size_t cap);
+bool m6_bt_battery_get(struct m6_bt_battery *out);
+unsigned m6_bt_info_seq(void);
+bool m6_bt_set_noise(int mode);
 
 /* Start a Classic Bluetooth inquiry scan via the running stack (starting the
  * stack in idle mode first if OFF). Writes results to /usr/data/m6-bt-scan.results. */

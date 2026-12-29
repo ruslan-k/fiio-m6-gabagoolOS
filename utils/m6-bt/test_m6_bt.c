@@ -12,6 +12,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "m6_bt_a2dp.h"
+#include "m6_bt_batt.h"
 #include "m6_bt_hci.h"
 #include "m6_bt_l2cap.h"
 #include "m6_sbc.h"
@@ -116,12 +117,16 @@ struct test_ctx {
     struct m6_bt_hci   hci;
     struct m6_bt_l2cap l2;
     struct m6_bt_a2dp  a2dp;
+    struct m6_bt_batt  batt;
     bool ready;
     bool acl_up;
     bool encrypted;
     bool streaming;
     bool scan_done;
     uint8_t last_avrcp_op;
+    uint8_t last_avrcp_batt;
+    char peer_name[64];
+    int batt_changes;
 };
 
 static void t_ready(struct m6_bt_hci *h, void *ud) { (void)h; ((struct test_ctx *)ud)->ready = true; }
@@ -146,18 +151,41 @@ static void t_scan(struct m6_bt_hci *h, bool done, void *ud) {
     (void)h;
     if (done) ((struct test_ctx *)ud)->scan_done = true;
 }
+static void t_peer_name(struct m6_bt_hci *h, const uint8_t bd[6], const char *name, void *ud) {
+    (void)h; (void)bd;
+    snprintf(((struct test_ctx *)ud)->peer_name, sizeof(((struct test_ctx *)ud)->peer_name), "%s", name);
+}
 static void t_l2_open(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch, void *ud) {
-    (void)l2; m6_a2dp_on_l2cap_open(&((struct test_ctx *)ud)->a2dp, ch);
+    struct test_ctx *c = (struct test_ctx *)ud;
+    (void)l2;
+    if (ch->psm == L2CAP_PSM_AVDTP) m6_a2dp_on_l2cap_open(&c->a2dp, ch);
+    else m6_batt_on_l2cap_open(&c->batt, ch);
 }
 static void t_l2_closed(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch, uint16_t r, void *ud) {
-    (void)l2; m6_a2dp_on_l2cap_closed(&((struct test_ctx *)ud)->a2dp, ch, r);
+    struct test_ctx *c = (struct test_ctx *)ud;
+    (void)l2;
+    if (ch->psm == L2CAP_PSM_AVDTP) m6_a2dp_on_l2cap_closed(&c->a2dp, ch, r);
+    else m6_batt_on_l2cap_closed(&c->batt, ch, r);
 }
 static void t_l2_data(struct m6_bt_l2cap *l2, struct m6_l2cap_ch *ch, const uint8_t *d, size_t l, void *ud) {
-    (void)l2; m6_a2dp_on_l2cap_data(&((struct test_ctx *)ud)->a2dp, ch, d, l);
+    struct test_ctx *c = (struct test_ctx *)ud;
+    (void)l2;
+    if (ch->psm == L2CAP_PSM_AVDTP) m6_a2dp_on_l2cap_data(&c->a2dp, ch, d, l);
+    else m6_batt_on_l2cap_data(&c->batt, ch, d, l);
 }
 static void t_avrcp(struct m6_bt_l2cap *l2, uint8_t op, bool pressed, void *ud) {
     (void)l2;
     if (pressed) ((struct test_ctx *)ud)->last_avrcp_op = op;
+}
+static void t_avrcp_batt(struct m6_bt_l2cap *l2, uint8_t st, void *ud) {
+    struct test_ctx *c = (struct test_ctx *)ud;
+    (void)l2;
+    c->last_avrcp_batt = st;
+    m6_batt_on_avrcp_battery(&c->batt, st);
+}
+static void t_batt_changed(struct m6_bt_batt *b, void *ud) {
+    (void)b;
+    ((struct test_ctx *)ud)->batt_changes++;
 }
 static void t_stream(struct m6_bt_a2dp *a, bool on, void *ud) {
     (void)a; ((struct test_ctx *)ud)->streaming = on;
@@ -229,14 +257,17 @@ static void test_full_stack_flow(void)
     struct m6_bt_hci_cb hcb = {
         .on_ready = t_ready, .on_acl_connected = t_conn, .on_acl_encrypted = t_enc,
         .on_acl_disconnected = t_disc, .on_acl_data = t_acl, .on_scan_update = t_scan,
+        .on_peer_name = t_peer_name,
     };
     struct m6_bt_l2cap_cb lcb = {
         .on_open = t_l2_open, .on_closed = t_l2_closed,
         .on_data = t_l2_data, .on_avrcp_op = t_avrcp,
+        .on_avrcp_battery = t_avrcp_batt,
     };
     m6_hci_init(&ctx.hci, -1, keypath, &hcb, &ctx);
     m6_l2cap_init(&ctx.l2, &ctx.hci, &lcb, &ctx);
     m6_a2dp_init(&ctx.a2dp, &ctx.l2, t_stream, NULL, &ctx);
+    m6_batt_init(&ctx.batt, &ctx.l2, t_batt_changed, &ctx);
 
     /* 1. Walk through full HCI init sequence */
     m6_hci_start(&ctx.hci);
@@ -436,6 +467,228 @@ static void test_full_stack_flow(void)
     assert(pkt[21] == 0x9Cu);                    /* SBC syncword */
     printf("  [OK] Full AVDTP 1.3/1.2 fallback + A2DP SBC RTP streaming (608 B/pkt)\n");
 
+    /* 8. Connected peer remote name update (without active inquiry scan) */
+    uint8_t rname_ev[24] = {
+        HCI_H4_EVT, 0x07u, 18, 0,
+        0x66,0x55,0x44,0x33,0x22,0x11,
+        'A','i','r','P','o','d','s',' ','P','r','o', 0
+    };
+    m6_hci_feed_rx(&ctx.hci, rname_ev, 21);
+    assert(strcmp(ctx.peer_name, "AirPods Pro") == 0);
+    printf("  [OK] Connected peer remote name resolution\n");
+
+    /* 9. AVRCP InformBatteryStatusOfCT (PDU 0x18) */
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    uint8_t avrcp_batt[14] = {
+        0x20, 0x11,0x0E, 0x00, 0x48, 0x00, 0x00,0x19,0x58, 0x18, 0x00, 0x00,0x01, 0x04 /* FULL_CHARGE */
+    };
+    feed_l2cap_from_peer(&ctx.hci, 1, 0x41, avrcp_batt, sizeof avrcp_batt);
+    assert(ctx.last_avrcp_batt == 4 && ctx.batt.info.headset == 100 && ctx.batt.info.headset_charging);
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    printf("  [OK] AVRCP InformBatteryStatusOfCT (PDU 0x18)\n");
+
+    unlink(keypath);
+}
+
+static void feed_rfcomm_frame(struct m6_bt_hci *hci, uint16_t handle, uint16_t lcid,
+                              uint8_t dlci, bool cr, uint8_t ctrl,
+                              const uint8_t *info, size_t ilen)
+{
+    uint8_t buf[300];
+    size_t pos = 0;
+    buf[pos++] = (uint8_t)(((dlci & 0x3Fu) << 2) | (cr ? 0x02u : 0x00u) | 0x01u);
+    buf[pos++] = ctrl;
+    if (ilen <= 127u) {
+        buf[pos++] = (uint8_t)((ilen << 1) | 0x01u);
+    } else {
+        buf[pos++] = (uint8_t)((ilen & 0x7Fu) << 1);
+        buf[pos++] = (uint8_t)(ilen >> 7);
+    }
+    if (ilen && info) {
+        memcpy(&buf[pos], info, ilen);
+        pos += ilen;
+    }
+    size_t fcs_len = ((ctrl & ~0x10u) == 0xEFu) ? 2u : 3u;
+    buf[pos++] = m6_rfcomm_crc8(buf, fcs_len);
+    feed_l2cap_from_peer(hci, handle, lcid, buf, pos);
+}
+
+static void init_batt_ctx(struct test_ctx *ctx, const char *keypath)
+{
+    memset(ctx, 0, sizeof *ctx);
+    tx_cap_len = 0;
+    static struct m6_bt_hci_cb hcb = {
+        .on_ready = t_ready, .on_acl_connected = t_conn, .on_acl_encrypted = t_enc,
+        .on_acl_disconnected = t_disc, .on_acl_data = t_acl, .on_scan_update = t_scan,
+        .on_peer_name = t_peer_name,
+    };
+    static struct m6_bt_l2cap_cb lcb = {
+        .on_open = t_l2_open, .on_closed = t_l2_closed,
+        .on_data = t_l2_data, .on_avrcp_op = t_avrcp,
+        .on_avrcp_battery = t_avrcp_batt,
+    };
+    m6_hci_init(&ctx->hci, -1, keypath, &hcb, ctx);
+    m6_l2cap_init(&ctx->l2, &ctx->hci, &lcb, ctx);
+    m6_a2dp_init(&ctx->a2dp, &ctx->l2, t_stream, NULL, ctx);
+    m6_batt_init(&ctx->batt, &ctx->l2, t_batt_changed, ctx);
+    ctx->hci.ready = true;
+    ctx->hci.acl_up = true;
+    ctx->hci.acl_handle = 1;
+    ctx->hci.acl_max_pkts = 8;
+    ctx->hci.acl_avail_pkts = 8;
+    m6_l2cap_reset(&ctx->l2, 1);
+}
+
+static void open_outgoing_l2(struct m6_bt_hci *hci, struct m6_l2cap_ch *ch, uint16_t rcid)
+{
+    uint8_t ncp[8] = { HCI_H4_EVT, 0x13u, 5, 1, 1,0, 4,0 };
+    uint8_t succ[12] = { 0x03, 1, 8,0, (uint8_t)(rcid & 0xFF), (uint8_t)(rcid >> 8),
+                         (uint8_t)(ch->lcid & 0xFF), (uint8_t)(ch->lcid >> 8), 0,0, 0,0 };
+    feed_l2cap_from_peer(hci, 1, 1, succ, sizeof succ);
+    uint8_t cfg[12] = { 0x04, 1, 8,0, (uint8_t)(ch->lcid & 0xFF), (uint8_t)(ch->lcid >> 8),
+                        0,0, 0x01,0x02, 0xA0,0x02 };
+    feed_l2cap_from_peer(hci, 1, 1, cfg, sizeof cfg);
+    uint8_t crsp[10] = { 0x05, 1, 6,0, (uint8_t)(ch->lcid & 0xFF), (uint8_t)(ch->lcid >> 8),
+                         0,0, 0,0 };
+    feed_l2cap_from_peer(hci, 1, 1, crsp, sizeof crsp);
+    m6_hci_feed_rx(hci, ncp, sizeof ncp);
+}
+
+static void test_battery_protocols(void)
+{
+    /* Verify GSM TS 07.10 CRC-8 vector for DLCI 0 SABM [0x03, 0x3F, 0x01] -> 0x1C */
+    uint8_t sabm0[3] = { 0x03u, 0x3Fu, 0x01u };
+    assert(m6_rfcomm_crc8(sabm0, 3) == 0x1Cu);
+
+    char keypath[] = "/tmp/m6-bt-batt-keys-XXXXXX";
+    int kfd = mkstemp(keypath); assert(kfd >= 0); close(kfd);
+    static struct test_ctx ctx;
+    uint8_t ncp[8] = { HCI_H4_EVT, 0x13u, 5, 1, 1,0, 8,0 };
+    uint8_t ptype, pkt[1040];
+    size_t plen, cur;
+
+    /* A. Apple AAP (PSM 0x1001): L/R/Case + charging + single headset + ANC TX */
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_start(&ctx.batt);
+    assert(ctx.batt.aap_ch && ctx.batt.sdp_ch);
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    open_outgoing_l2(&ctx.hci, ctx.batt.aap_ch, 0x70);
+    drain_tx(&ctx.hci);
+    /* Expect hello, features, notify (3 ACL packets) */
+    for (int i = 0; i < 3; i++)
+        assert(pop_tx_pkt(&cur, &ptype, pkt, &plen) && ptype == HCI_H4_ACL);
+    /* Send battery report: Left 88%, Right 84%, Case 62% charging */
+    uint8_t aap_batt[22] = {
+        0x04,0x00,0x04,0x00, 0x04,0x00, 3,
+        0x04,0x01, 88, 0x00, 0x01,
+        0x02,0x01, 84, 0x00, 0x01,
+        0x08,0x01, 62, 0x01, 0x01,
+    };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.aap_ch->lcid, aap_batt, sizeof aap_batt);
+    assert(ctx.batt.info.has_aap && ctx.batt.info.has_battery);
+    assert(ctx.batt.info.left == 88 && !ctx.batt.info.left_charging);
+    assert(ctx.batt.info.right == 84 && !ctx.batt.info.right_charging);
+    assert(ctx.batt.info.box == 62 && ctx.batt.info.box_charging);
+    assert(strcmp(ctx.batt.info.proto, "AAP") == 0);
+    uint8_t aap_anc[8] = { 0x04,0x00,0x04,0x00, 0x09,0x00,0x0D, 0x02 };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.aap_ch->lcid, aap_anc, sizeof aap_anc);
+    assert(ctx.batt.info.noise == 2);
+    assert(m6_batt_set_noise(&ctx.batt, 3) == 0 && ctx.batt.info.noise == 3);
+    /* Single headset (AirPods Max id=0x01) */
+    uint8_t aap_max[12] = { 0x04,0x00,0x04,0x00, 0x04,0x00, 1, 0x01,0x01, 73, 0x01, 0x01 };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.aap_ch->lcid, aap_max, sizeof aap_max);
+    assert(ctx.batt.info.has_headset && ctx.batt.info.headset == 73 && ctx.batt.info.headset_charging);
+    printf("  [OK] Apple AAP (L/R/Case + charging + ANC + single headset)\n");
+
+    /* B. SDP client -> RFCOMM -> Google Fast Pair (L/R/Case + charging) + HFP priority guard */
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_start(&ctx.batt);
+    /* Reject AAP (non-Apple sink) */
+    uint8_t aap_rej[12] = { 0x03, 1, 8,0, 0,0, (uint8_t)(ctx.batt.aap_ch->lcid & 0xFF), 0, 0x02,0x00, 0,0 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, aap_rej, sizeof aap_rej);
+    assert(ctx.batt.aap_failed && !ctx.batt.aap_ch);
+    open_outgoing_l2(&ctx.hci, ctx.batt.sdp_ch, 0x71);
+    /* SDP response for Fast Pair: RFCOMM ch 5 */
+    uint8_t sdp_fp[] = {
+        0x07, 0x00,0x01, 0x00,24, 0x00,21,
+        0x35,19, 0x35,17, 0x09,0x00,0x04, 0x35,12,
+            0x35,3, 0x19,0x01,0x00,
+            0x35,5, 0x19,0x00,0x03, 0x08,5,
+        0x00
+    };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.sdp_ch->lcid, sdp_fp, sizeof sdp_fp);
+    assert(ctx.batt.fp_rfcomm_ch == 5);
+    /* SDP response for HFP: RFCOMM ch 3 */
+    uint8_t sdp_hfp[] = {
+        0x07, 0x00,0x02, 0x00,24, 0x00,21,
+        0x35,19, 0x35,17, 0x09,0x00,0x04, 0x35,12,
+            0x35,3, 0x19,0x01,0x00,
+            0x35,5, 0x19,0x00,0x03, 0x08,3,
+        0x00
+    };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.sdp_ch->lcid, sdp_hfp, sizeof sdp_hfp);
+    assert(ctx.batt.hfp_rfcomm_ch == 3 && ctx.batt.rfcomm_ch != NULL);
+    open_outgoing_l2(&ctx.hci, ctx.batt.rfcomm_ch, 0x72);
+    uint16_t rf_lcid = ctx.batt.rfcomm_ch->lcid;
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    /* Peer replies UA to mux DLCI 0 SABM */
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0x73u, NULL, 0);
+    /* Peer replies PN rsp (0x81) for FastPair DLCI 10 (5<<1|0) and HFP DLCI 6 (3<<1|0) */
+    uint8_t pn_fp[10]  = { 0x81u, (8u << 1) | 1u, 10, 0xE0u, 7, 0, 0x00,0x02, 0, 7 };
+    uint8_t pn_hfp[10] = { 0x81u, (8u << 1) | 1u, 6,  0xE0u, 7, 0, 0x00,0x02, 0, 7 };
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0xEFu, pn_fp, sizeof pn_fp);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0xEFu, pn_hfp, sizeof pn_hfp);
+    /* Peer replies UA to both DLCs */
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 10, false, 0x73u, NULL, 0);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 6,  false, 0x73u, NULL, 0);
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    /* Fast Pair Battery Updated: Left=92%, Right=90%, Case=45% charging (0x80|45) */
+    uint8_t fp_pkt[7] = { 0x03u, 0x03u, 0x00u, 0x03u, 92, 90, (uint8_t)(0x80u | 45u) };
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 10, false, 0xEFu, fp_pkt, sizeof fp_pkt);
+    assert(!ctx.batt.info.has_aap && ctx.batt.info.has_battery);
+    assert(ctx.batt.info.left == 92 && ctx.batt.info.right == 90 && ctx.batt.info.box == 45);
+    assert(!ctx.batt.info.left_charging && !ctx.batt.info.right_charging && ctx.batt.info.box_charging);
+    assert(strcmp(ctx.batt.info.proto, "FastPair") == 0);
+    /* HFP single-battery report must NOT overwrite TWS L/R/Case telemetry */
+    const char *at_biev_ignored = "AT+BIEV=2,55\r";
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 6, false, 0xEFu, (const uint8_t *)at_biev_ignored, strlen(at_biev_ignored));
+    assert(ctx.batt.info.left == 92 && !ctx.batt.info.has_headset);
+    printf("  [OK] SDP client + RFCOMM + Fast Pair (L/R/Case + chg) + HFP priority guard\n");
+
+    /* C. HFP AG AT SLC + IPHONEACCEV + BIEV + XEVENT (single-battery over-ear headphones) */
+    init_batt_ctx(&ctx, keypath);
+    ctx.batt.hfp_rfcomm_ch = 2;
+    ctx.batt.rfcomm_initiator = false;
+    /* Simulate incoming RFCOMM from peer headset to HFP AG ch 1 */
+    uint8_t rf_creq[8] = { 0x02, 10, 4,0, 0x03,0x00, 0x73,0x00 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, rf_creq, sizeof rf_creq);
+    uint16_t rlcid = 0x0040u;
+    uint8_t rf_cfg[8] = { 0x04, 11, 4,0, (uint8_t)rlcid,0, 0,0 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, rf_cfg, sizeof rf_cfg);
+    uint8_t rf_crsp[10] = { 0x05, 1, 6,0, (uint8_t)rlcid,0, 0,0, 0,0 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, rf_crsp, sizeof rf_crsp);
+    assert(ctx.batt.rfcomm_ch != NULL && ctx.batt.rfcomm_ch->lcid == rlcid);
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    feed_rfcomm_frame(&ctx.hci, 1, rlcid, 0, true, 0x3Fu, NULL, 0); /* SABM DLCI 0 */
+    feed_rfcomm_frame(&ctx.hci, 1, rlcid, 2, true, 0x3Fu, NULL, 0); /* SABM ch 1 (DLCI 2) */
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    const char *at_xapl = "AT+XAPL=004C-200E-0100,10\r";
+    feed_rfcomm_frame(&ctx.hci, 1, rlcid, 2, true, 0xEFu, (const uint8_t *)at_xapl, strlen(at_xapl));
+    const char *at_ip = "AT+IPHONEACCEV=2,1,7,2,1\r";
+    feed_rfcomm_frame(&ctx.hci, 1, rlcid, 2, true, 0xEFu, (const uint8_t *)at_ip, strlen(at_ip));
+    assert(ctx.batt.info.has_battery && ctx.batt.info.has_headset);
+    assert(ctx.batt.info.headset == 80 && ctx.batt.info.headset_charging);
+    assert(strcmp(ctx.batt.info.proto, "HFP") == 0);
+    const char *at_biev = "AT+BIEV=2,77\r";
+    feed_rfcomm_frame(&ctx.hci, 1, rlcid, 2, true, 0xEFu, (const uint8_t *)at_biev, strlen(at_biev));
+    assert(ctx.batt.info.headset == 77 && ctx.batt.info.headset_charging);
+    const char *at_xev = "AT+XEVENT=BATTERY,6,11,0,0\r";
+    feed_rfcomm_frame(&ctx.hci, 1, rlcid, 2, true, 0xEFu, (const uint8_t *)at_xev, strlen(at_xev));
+    assert(ctx.batt.info.headset == 60 && !ctx.batt.info.headset_charging);
+    printf("  [OK] HFP AG AT SLC + IPHONEACCEV + BIEV + XEVENT\n");
+
     unlink(keypath);
 }
 
@@ -445,6 +698,7 @@ int main(void)
     test_sbc_basic();
     test_link_key_db();
     test_full_stack_flow();
+    test_battery_protocols();
     printf("ALL m6-bt UNIT TESTS PASSED!\n");
     return 0;
 }

@@ -54,7 +54,9 @@ static const struct hiby_bt_device sl_bt_demo_devices[] = { { "", "", false } };
 static int sl_bt_devices(struct hiby_bt_device *d, int max)
 {
     char saved[18];
+    char live_name[64] = "";
     bool has_saved = m6_bt_peer(saved);
+    bool has_live_name = has_saved && m6_bt_peer_name(live_name, sizeof live_name) && live_name[0];
     bool seen_saved = false;
     int n = 0;
 
@@ -72,6 +74,8 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
             if (has_saved && strcasecmp(d[n].mac, saved) == 0)
             {
                 d[n].paired = true;
+                if (has_live_name)
+                    strlcpy(d[n].name, live_name, sizeof d[n].name);
                 seen_saved = true;
             }
             n++;
@@ -93,6 +97,8 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
                 if (has_saved && strcasecmp(d[n].mac, saved) == 0)
                 {
                     d[n].paired = true;
+                    if (has_live_name)
+                        strlcpy(d[n].name, live_name, sizeof d[n].name);
                     seen_saved = true;
                 }
                 n++;
@@ -106,7 +112,7 @@ static int sl_bt_devices(struct hiby_bt_device *d, int max)
     {
         memset(&d[n], 0, sizeof d[n]);
         strlcpy(d[n].mac, saved, sizeof d[n].mac);
-        strlcpy(d[n].name, saved, sizeof d[n].name);
+        strlcpy(d[n].name, has_live_name ? live_name : saved, sizeof d[n].name);
         d[n].paired = true;
         n++;
     }
@@ -130,6 +136,7 @@ static bool sl_bt_supported(void)
 #if defined(FIIO_M6_LINUX)
 static lv_timer_t *sl_bt_m6_timer;
 static int sl_bt_m6_last_st = -1;
+static unsigned sl_bt_m6_last_seq;
 static void sl_bt_refresh_soon(void);
 /* Poll the supervisor only while Bluetooth is active; pause immediately once
  * OFF and reaped so OFF state generates zero wakeups.  Runs on LVGL thread. */
@@ -137,9 +144,11 @@ static void sl_bt_m6_poll_cb(lv_timer_t *timer)
 {
     bool active = m6_bt_poll();
     int st = (int)m6_bt_get();
-    if (st != sl_bt_m6_last_st)
+    unsigned seq = m6_bt_info_seq();
+    if (st != sl_bt_m6_last_st || seq != sl_bt_m6_last_seq)
     {
         sl_bt_m6_last_st = st;
+        sl_bt_m6_last_seq = seq;
         sl_bt_refresh_soon();
     }
     if (!active)
@@ -185,8 +194,12 @@ static void sl_bt_status(struct hiby_bt_status *s)
         char mac[18];
         if (m6_bt_peer(mac))
         {
+            char name[64];
             strlcpy(s->mac, mac, sizeof s->mac);
-            strlcpy(s->name, mac, sizeof s->name);
+            if (m6_bt_peer_name(name, sizeof name) && name[0])
+                strlcpy(s->name, name, sizeof s->name);
+            else
+                strlcpy(s->name, mac, sizeof s->name);
         }
         if (s->connected)
             strlcpy(s->codec, "SBC", sizeof s->codec);
@@ -219,8 +232,33 @@ static int sl_bt_last_error(void) { return sl_bt_demo_err; }
 static int sl_bt_sbc_quality(void) { return sl_bt_demo_sbc; }
 static bool sl_bt_set_sbc_quality(int q) { (void)q; return false; }
 static bool sl_bt_suspended_now(void) { return sl_bt_demo_suspended; }
-static void sl_bt_aap_status(struct hiby_bt_aap *a) { *a = sl_bt_demo_aap; }
-static bool sl_bt_aap_noise(int mode) { (void)mode; return false; }
+static void sl_bt_aap_status(struct hiby_bt_aap *a)
+{
+    memset(a, 0, sizeof *a);
+    a->left = a->right = a->box = a->headset = -1;
+    struct m6_bt_battery mb;
+    if (m6_bt_get() == M6_BT_STREAMING && m6_bt_battery_get(&mb) && (mb.valid || mb.aap))
+    {
+        a->up = true;
+        a->battery_only = !mb.aap;
+        a->left = mb.left;
+        a->right = mb.right;
+        a->box = mb.box;
+        a->left_charging = mb.left_charging;
+        a->right_charging = mb.right_charging;
+        a->box_charging = mb.box_charging;
+        a->has_headset = mb.has_headset;
+        a->headset = mb.headset;
+        a->headset_charging = mb.headset_charging;
+        a->in_ear = mb.in_ear;
+        a->noise = mb.noise;
+        return;
+    }
+#ifdef SIMULATOR
+    *a = sl_bt_demo_aap;
+#endif
+}
+static bool sl_bt_aap_noise(int mode) { return m6_bt_set_noise(mode); }
 #else
 static bool sl_bt_demo_on = true;
 static int sl_bt_demo_index = -1;
@@ -1720,14 +1758,17 @@ static void sl_bt_aap_rows(lv_obj_t *g)
     sl_bt_aap_status(&a);
     sl_bt_aap_shown = a;
     if (!a.up) return;
-    char line[96] = "";
+    char line[160] = "";
     int n = 0;
     const struct { int level; bool charging; const char *what; } parts[] = {
         { a.left, a.left_charging, "Left" }, { a.right, a.right_charging, "Right" }, { a.box, a.box_charging, "Case" } };
     for (int i = 0; i < 3; i++)
-        if (parts[i].level >= 0)
+        if (parts[i].level >= 0 && n < (int)sizeof line)
             n += snprintf(line + n, sizeof line - n, "%s%s %d%%%s%s", n ? " · " : "", sl_tr(parts[i].what), parts[i].level,
                           parts[i].charging ? " " : "", parts[i].charging ? sl_tr("charging") : "");
+    if (!n && a.has_headset && a.headset >= 0)
+        n += snprintf(line + n, sizeof line - n, "%d%%%s%s", a.headset,
+                      a.headset_charging ? " " : "", a.headset_charging ? sl_tr("charging") : "");
     set_info(g, LV_SYMBOL_BATTERY_FULL, 0x23804a, "Battery", n ? line : sl_tr("Not reported yet"), true);
 }
 static void sl_bt_watch_cb(lv_timer_t *timer)
@@ -1739,7 +1780,9 @@ static void sl_bt_watch_cb(lv_timer_t *timer)
     /* AirPods said something new: field by field, the padding is no news */
     const struct hiby_bt_aap *o = &sl_bt_aap_shown;
     if (a.up != o->up || a.left != o->left || a.right != o->right || a.box != o->box || a.left_charging != o->left_charging ||
-        a.right_charging != o->right_charging || a.box_charging != o->box_charging || a.in_ear != o->in_ear || a.noise != o->noise)
+        a.right_charging != o->right_charging || a.box_charging != o->box_charging || a.in_ear != o->in_ear || a.noise != o->noise ||
+        a.battery_only != o->battery_only || a.has_headset != o->has_headset || a.headset != o->headset ||
+        a.headset_charging != o->headset_charging)
     {
         static uint32_t said;
         if (!said || lv_tick_elaps(said) > 60000)
@@ -1814,7 +1857,7 @@ static void sl_bt_rebuild(void)
         set_info(g, LV_SYMBOL_BLUETOOTH, 0x2d7ff0, sl_bt_state.name, subtitle, true);   /* white reads on it: the accent may be pale */
         sl_bt_aap_rows(g);
         set_action(g, LV_SYMBOL_CLOSE, 0x66738a, "Disconnect", NULL, sl_bt_disconnect_cb, NULL);
-        if (sl_bt_aap_shown.up)
+        if (sl_bt_aap_shown.up && !sl_bt_aap_shown.battery_only)
         {
             g = set_group(sl_bt_body, "NOISE CONTROL");
             opt_chips(g, sl_bt_noise_names, 4, sl_bt_aap_shown.noise >= 1 ? sl_bt_aap_shown.noise - 1 : -1, sl_bt_noise_set);

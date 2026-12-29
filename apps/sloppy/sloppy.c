@@ -10377,10 +10377,16 @@ static void m6_cmd_run(char *w)
     else if (!strcmp(w, "bt status"))
     {
         struct hiby_bt_status st;
+        struct m6_bt_battery mb;
+        bool has_mb = m6_bt_battery_get(&mb);
         sl_bt_status(&st);
-        sl_log("cmd: bt status enabled=%d conn=%d routed=%d state=%d (%s) mac=%s codec=%s",
+        sl_log("cmd: bt status enabled=%d conn=%d routed=%d state=%d (%s) mac=%s name='%s' codec=%s batt=%d proto=%s aap=%d L=%d(%d) R=%d(%d) B=%d(%d) HS=%d(%d) noise=%d",
                (int)st.enabled, (int)st.connected, (int)st.routed,
-               (int)m6_bt_get(), m6_bt_text(), st.mac, st.codec);
+               (int)m6_bt_get(), m6_bt_text(), st.mac, st.name, st.codec,
+               (int)has_mb, mb.proto, (int)mb.aap,
+               mb.left, (int)mb.left_charging, mb.right, (int)mb.right_charging,
+               mb.box, (int)mb.box_charging, mb.headset, (int)mb.headset_charging,
+               mb.noise);
     }
     else if (!strncmp(w, "wifi ", 5))
         sl_wifi_cmd(w + 5);
