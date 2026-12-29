@@ -61,6 +61,29 @@ Added / Changed:
   - Live FiiO M6 boot verified (`M6_GABAGOOL_READY_V1` in 4 s, home screen in
     894 ms, 18,999 tracks loaded in 646 ms, Wi-Fi, OpenSSL HTTPS, mDNS,
     `subsync`, `abssync`, Tailscale, and Battery Care active).
+- **Post-merge live M6 smoothness & hardware identification fixes (`22be565`):**
+  - Bounded microSD writeback (`dirty_background_bytes=1 MiB`,
+    `dirty_bytes=4 MiB` in `m6-gabagool.sh` & `start-player.sh`), incremental
+    `256 KiB` `fdatasync` + `POSIX_FADV_DONTNEED`, and `nice 10` / CFQ
+    `IOPRIO_CLASS_IDLE` on non-stream background downloads (`sloppy_net.c`,
+    `sloppy_addon.c`) — reducing `Writeback` from `61,952 kB` to `0–2,668 kB`
+    and Cover Flow open/read latency from `576 ms` / `226.9 ms` to `126 ms` /
+    `21.4 ms`.
+  - Eliminated UI-thread `write()`/`fsync()` stalls (`410–1,296 ms` on
+    sliders, tiles, logs, and pet saves) via a 64 KiB RAM log queue, off-thread
+    `m6_async_cfg_enqueue()`/`m6_async_cfg_flush()` for `config.cfg` (with
+    `.lastgood` rotation) and `.resume.cfg`, off-thread `pet.dat` `fsync`, and
+    removing redundant `settings_save()` calls in `qp_tile_press` (Sleep/Wi-Fi).
+  - Gated `tg_ready()` and `sl_art_step()` on `!wallpaper_screen_dark` and
+    paced non-urgent art walks (`!sl_art_urgent()`) to `1000 ms` during active
+    sync.
+  - Fixed `v1.6.6` `Settings → System → About`, DLNA, Remote PWA, LocalSend,
+    and Jellyfin/Emby strings to identify `FiiO M6`, `Samsung Exynos 7270`,
+    `ESS ES9018Q2C`, and `Samsung SCSC mx140`.
+  - Matched live M6 sweep after `22be565`: `0` `stall:`, `0` `periodic:`, `0`
+    `dark_slow_art`, `62.8 ms` max Cover Flow frame across 716 frames, and
+    `2.3–8.6 ms` Control Center tile toggle with verified async `config.cfg`
+    persistence.
 
 ## v1.6.5-m6 (2026-12-25 — upstream 1.6.5 sync & full-UI 60 Hz responsiveness overhaul)
 
