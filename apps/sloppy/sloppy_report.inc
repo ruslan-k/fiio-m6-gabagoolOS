@@ -55,7 +55,7 @@ static const char *lag_audio_now(char *b, size_t n)
 {
     int st = audio_status();
     snprintf(b, n, "%s%s", !(st & AUDIO_STATUS_PLAY) ? "stopped" : (st & AUDIO_STATUS_PAUSE) ? "paused" : "playing",
-             (st & AUDIO_STATUS_PLAY) ? (sl_out_is_bt() ? " over Bluetooth" : " on the jack") : "");
+             (st & AUDIO_STATUS_PLAY) ? (sl_out_is_bt() ? " over Bluetooth" : sl_usbc_on() ? " over USB-C" : " on the jack") : "");
     return b;
 }
 /* a main-loop pass: how long, and the step that took most of it */
@@ -351,10 +351,40 @@ static void still_poll(void)
 static bool rp_hex(char c) { return isxdigit((unsigned char)c); }
 static bool rp_word(char c) { return isalnum((unsigned char)c) || c == '_' || c == '-' || c == '.'; }
 /* one line, in place: what could name a person, a place or an account goes */
+/* A page's title that is one of our own phrases. The rest are somebody's: a network, headphones, a server. */
+static const char *sl_tr_find(const char *s, int lang);
+static bool rp_ours(const char *t) { return t && t[0] && sl_tr_find(t, 1) != NULL; }
+/* a server's name, bare, on the lines that name them: ours and the services everybody uses stay */
+static size_t rp_host(const char *line, const char *p)
+{
+    static const char *const known[] = { "github.com", "githubusercontent.com", "smallgapsstudio.com", "audioscrobbler.com",
+                                         "last.fm", "listenbrainz.org", "apple.com" };
+    static const char *const after[] = { " not reached", " connected after", " could not prove", " showed a different" };
+    static const char *const before[] = { "answer's head from ", " from ", "did not go to ", "(" };
+    size_t n = 0;
+    while (rp_word(p[n]) || p[n] == ':') n++;
+    while (n && (p[n - 1] == ':' || p[n - 1] == '.')) n--;
+    if (n < 2) return 0;
+    for (unsigned i = 0; i < ARRAYLEN(known); i++)
+    {
+        size_t k = strlen(known[i]);
+        if (n >= k && !strncasecmp(p + n - k, known[i], k) && (n == k || p[n - k - 1] == '.')) return 0;
+    }
+    for (unsigned i = 0; i < ARRAYLEN(after); i++) if (!strncmp(p + n, after[i], strlen(after[i]))) return n;
+    bool dot = memchr(p, '.', n) != NULL;
+    for (unsigned i = 0; i < ARRAYLEN(before); i++)
+    {
+        size_t k = strlen(before[i]);
+        if ((size_t)(p - line) >= k && !strncmp(p - k, before[i], k) && (dot || !strncmp(p + n, " after ", 7))) return n;
+    }
+    return 0;
+}
 static void sl_report_scrub(char *s, size_t cap)
 {
     char out[1024];
     size_t o = 0;
+    bool hosts = strstr(s, "tls: ") || strstr(s, " not reached") || strstr(s, " connected after ") || strstr(s, " could not prove who") ||
+                 strstr(s, "answer's head from ") || strstr(s, ": HTTP ") || strstr(s, "did not go to ") || strstr(s, "asked for again from ");
     static const char *const keys[] = { "password", "passwd", "psk", "token", "secret", "apikey", "api_key", "key",
                                         "ssid", "user", "username", "session", "sk", "name", "email" };
     /* Bluetooth, Wi-Fi and accounts: what they quote is a device's or a network's name */
@@ -365,6 +395,36 @@ static void sl_report_scrub(char *s, size_t cap)
     for (size_t i = 0; s[i] && o + 16 < sizeof out; )
     {
         const char *p = s + i;
+        /* what the player was doing: a page whose title is not a phrase of ours (logs of older builds hold them) */
+        if (!strncmp(p, "a page: ", 8) && (i == 0 || p[-1] == ' '))
+        {
+            size_t e = 8;
+            /* the line goes on with the music's state or the memory */
+            while (p[e] && strncmp(p + e, "; stopped", 9) && strncmp(p + e, "; paused", 8) && strncmp(p + e, "; playing", 9) &&
+                   !(p[e] == ',' && p[e + 1] == ' ' && isdigit((unsigned char)p[e + 2]))) e++;
+            char t[128];
+            snprintf(t, sizeof t, "%.*s", (int)(e - 8), p + 8);
+            while (e > 8 && isspace((unsigned char)p[e - 1])) e--;
+            t[LV_MIN(e - 8, sizeof t - 1)] = '\0';
+            if (t[0] && !rp_ours(t))
+            {
+                o += snprintf(out + o, sizeof out - o, "a page: <name>");
+                i += e;
+                if (o >= sizeof out) { o = sizeof out - 1; break; }
+                continue;
+            }
+        }
+        if (hosts && rp_word(*p) && (i == 0 || !rp_word(p[-1])))
+        {
+            size_t n = rp_host(s, p);
+            if (n)
+            {
+                o += snprintf(out + o, sizeof out - o, "<server>");
+                i += n;
+                if (o >= sizeof out) { o = sizeof out - 1; break; }
+                continue;
+            }
+        }
         /* an address: aa:bb:cc:dd:ee:ff, or BlueZ's dev_AA_BB_... */
         bool mac = true;
         for (int k = 0; k < 17 && mac; k++)
@@ -425,6 +485,8 @@ static void sl_report_scrub(char *s, size_t cap)
                 while (s[v] == ' ' || s[v] == '"' || s[v] == '\'') v++;
                 if (s[v])
                 {
+                    /* the value grows into its stand-in: a line full of short ones has no room left */
+                    if (o + (v - i) + sizeof "<hidden>" + 16 > sizeof out) break;
                     memcpy(out + o, p, v - i);
                     o += v - i;
                     o += snprintf(out + o, sizeof out - o, "<hidden>");
@@ -447,7 +509,7 @@ static void sl_report_scrub(char *s, size_t cap)
         }
         out[o++] = s[i++];
     }
-    out[o] = '\0';
+    out[LV_MIN(o, sizeof out - 1)] = '\0';
     strlcpy(s, out, cap);
 }
 
@@ -727,10 +789,15 @@ static void rs_ask(void)
     settings_save();
     acts_begin();
     lyr_sheet_head("Help make GabagoolOS better", "GabagoolOS is still a work in progress, and we're working to fix it and make it better for you. "
-                   "If something goes wrong, can it send us a report by itself? It's totally optional, and you can change it any time in Settings > Advanced.");
+                   "If something goes wrong, can it send us a report by itself? It's totally optional, and you can change it any time in Settings > System.");
     lv_obj_t *head = lv_obj_get_child(acts, 0), *title = lv_obj_get_child(head, 0);
     /* the title keeps clear of the heart, which sits in its corner (Arabic ran into it) */
     if (sl_ui_rtl()) lv_obj_set_style_pad_left(title, 40, 0); else lv_obj_set_style_pad_right(title, 40, 0);
+    /* what goes along, before the answer: the line Bug reports has */
+    lv_obj_t *what = text(head, "A report leaves out network names, passwords, accounts and server addresses. Song and file names stay, so we can see what played.", &ss_regular_16, C_SUB);
+    lv_obj_set_width(what, lv_pct(100));
+    lv_obj_set_style_pad_top(what, SL_SP_XS, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_text_align(what, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_t *heart = sl_icon(head, IC_HEART, 28, 0xe0455f, 0);
     if (heart) lv_obj_add_flag(heart, LV_OBJ_FLAG_FLOATING), lv_obj_align(heart, sl_ui_rtl() ? LV_ALIGN_TOP_LEFT : LV_ALIGN_TOP_RIGHT, 0, 0);
     acts_row_cb(LV_SYMBOL_OK, "Yes, send reports", rs_ask_cb, 1);

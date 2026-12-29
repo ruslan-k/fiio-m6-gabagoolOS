@@ -261,6 +261,9 @@ int button_touch_trail(unsigned *at, int *pos)
 int button_read_device(BDATA)
 {
     static int button_bitmap = 0;
+#ifndef BOOTLOADER
+    static int slot_down[NR_POLL_DESC];   /* the keys each device holds down */
+#endif
 #ifdef BUTTON_TOUCH_WAKES
     /* the last tap was eaten to wake the screen */
     static bool touch_wake_swallowed = false;
@@ -341,6 +344,7 @@ int button_read_device(BDATA)
 #endif
 #ifdef BUTTON_DELAY_RELEASE
                             bmap &= ~BUTTON_DELAY_RELEASE;
+                            button_delay_release &= ~bmap;   /* down again: held from here */
 #endif
 #if defined(HAVE_TOUCHSCREEN) && defined(BUTTON_TOUCH)
                             /* Some touchscreens give us actual touch/untouch as a "key" */
@@ -355,7 +359,13 @@ int button_read_device(BDATA)
                             }
 #endif
                             button_bitmap |= bmap;
+#ifndef BOOTLOADER
+                            slot_down[i] |= bmap;
+#endif
                         } else {
+#ifndef BOOTLOADER
+                            slot_down[i] &= ~bmap;
+#endif
 #if defined(HAVE_TOUCHSCREEN) && defined(BUTTON_TOUCH)
                             /* Some touchscreens give us actual touch/untouch as a "key" */
                             if (bmap & BUTTON_TOUCH) {
@@ -405,6 +415,18 @@ int button_read_device(BDATA)
                         break;
                     }
                 }
+#ifndef BOOTLOADER
+                /* Unplugged with a key down: the kernel says "something to read" (the key's release) and "gone" at
+                 * once and for good, but every read fails. Left open, this loop never ended: no touch, no keys. */
+                else if (size < 0 && errno != EAGAIN && errno != EINTR) {
+                    INPUT_LOG("input: event%d closed, a read failed (%d)", i, errno);
+                    button_remove_input_device(i);
+                    if (i < BUILTIN_INPUTS) {
+                        input_lost |= 1u << i;
+                        input_retry_at = current_tick + HZ;
+                    }
+                }
+#endif
             }
             /* device was removed/disconnected — close it to stop poll returning POLLHUP forever */
             else if (poll_fds[i].revents & (POLLERR | POLLHUP)) {
@@ -418,6 +440,19 @@ int button_read_device(BDATA)
             }
         }
     }
+
+#ifndef BOOTLOADER
+    /* the keys that earphones or a remote held when they went, whoever closed
+     * them: their release never comes */
+    for (int i = BUILTIN_INPUTS; i < NR_POLL_DESC; i++)
+        if (slot_down[i] && poll_fds[i].fd < 0) {
+            button_bitmap &= ~slot_down[i];
+#ifdef BUTTON_DELAY_RELEASE
+            button_delay_release &= ~slot_down[i];
+#endif
+            slot_down[i] = 0;
+        }
+#endif
 
 #ifdef HAVE_SCROLLWHEEL
     /* Reset backlight and poweroff timers */

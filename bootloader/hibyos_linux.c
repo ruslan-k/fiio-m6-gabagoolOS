@@ -28,6 +28,7 @@
 #include "system.h"
 #include "lcd.h"
 #include "backlight.h"
+#include "backlight-target.h"
 #include "button-target.h"
 #include "button.h"
 #include "../kernel/kernel-internal.h"
@@ -147,6 +148,7 @@
 #endif
 #include "sloppy_boot_other.h"
 #include "sloppy_boot_touch.h"
+#include "hiby/start-picture.h"
 #define OTHER_DIR BASE_DIR "/" SO_FOLDER
 #define OTHER_ARG "--other"   /* this program, started again to run one of its folders */
 #define MENU_IDLE (120 * HZ)  /* left alone this long, the launcher turns the player off */
@@ -364,10 +366,15 @@ static void wait_screen(void)
     button_clear_queue();
 }
 
+/* A screen of the menu's own is there to be read: at the level the player was left at it can look black.
+ * (backlight_set_brightness does nothing in this build.) */
+static void readable(void) { backlight_hw_brightness(DEFAULT_BRIGHTNESS_SETTING); }
+
 /* The card screen, then back to the boot menu with the HiBy player chosen. */
 static void card_screen(bool bad)
 {
     card_failed = true;
+    readable();
     sb_draw_card(bad);
     wait_screen();
 }
@@ -563,6 +570,8 @@ static enum boot_mode launcher(void)
     {
         st_open();
         backlight_set_timeout(0);    /* lit for as long as it waits */
+        readable();
+        sp_light_done();             /* whatever starts after this may have had the screen off */
         opened = true;
     }
     sb_load_accent(BASE_DIR "/.rockbox/config.cfg");
@@ -613,6 +622,82 @@ static enum boot_mode launcher(void)
 }
 #endif
 
+/* The start picture, put up as soon as the card is read and left there while GabagoolOS is copied
+ * and started: GabagoolOS draws the same picture in the same place, so the screen does not go dark
+ * in between. It is the one people chose in GabagoolOS (Settings > Customization > Start picture):
+ * the fitted copy GabagoolOS keeps on the card, at most the screen's size, shown only while the
+ * picture it was made from is still in its folder as it was (GabagoolOS asks the same, and would
+ * draw its poster otherwise). With none, or one that is not as it should be, GabagoolOS's own
+ * poster, which it leaves on the card for this. Neither there: nothing is drawn and the screen
+ * stays as the system left it. */
+#define START_PICTURE BASE_DIR "/.rockbox/gabagool/bootlogo.rgb565"
+#define START_STAMP   BASE_DIR "/.rockbox/gabagool/bootlogo.src"
+/* there when Show from power-on is off (GabagoolOS's Start picture page): the poster, as before */
+#define START_OFF     BASE_DIR "/.rockbox/gabagool/bootpicture.off"
+#define START_POSTER  BASE_DIR "/.rockbox/gabagool/bootposter.rgb565"
+static uint32_t start_picture_src;       /* which one: the CRC of its note, as in the copy inside the player */
+static bool start_picture_is_current(void)
+{
+    char stamp[400], path[440];   /* GabagoolOS writes at most its MAX_PATH (260) and two numbers */
+    long long size, mtime;
+    struct stat st;
+    int fd = open(START_STAMP, O_RDONLY);
+    if (fd < 0)
+        return false;
+    ssize_t r = read(fd, stamp, sizeof(stamp) - 1);
+    close(fd);
+    if (r <= 0)
+        return false;
+    stamp[r] = 0;
+    start_picture_src = sp_source(stamp);
+    if (!sb_start_stamp(stamp, &size, &mtime))
+        return false;
+    if (snprintf(path, sizeof(path), BASE_DIR "%s", stamp) >= (int)sizeof(path))
+        return false;
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    bool same = !fstat(fd, &st) && S_ISREG(st.st_mode) && (long long)st.st_size == size && sp_second(st.st_mtime) == sp_second(mtime);
+    close(fd);
+    return same;
+}
+static bool start_picture_draw(const char *file)
+{
+    static unsigned char buf[8 + SB_W * SB_H * 2];
+    int fd = open(file, O_RDONLY);
+    if (fd < 0)
+        return false;
+    long n = 0;
+    for (;;)
+    {
+        ssize_t r = read(fd, buf + n, sizeof(buf) - n);
+        if (r <= 0)
+            break;
+        n += r;
+    }
+    close(fd);
+    if (!sb_draw_start(buf, n))
+        return false;
+    lcd_bitmap(sb_frame, 0, 0, SB_W, SB_H);
+    lcd_update();
+    return true;
+}
+static void start_picture(void)
+{
+    if (access(BASE_DIR "/.rockbox", F_OK))
+    {
+        sp_player_stop();            /* no card to ask: nothing is known of the picture, so its copy stays */
+        sp_last_done();
+        return;
+    }
+    bool mine = access(START_OFF, F_OK) && start_picture_is_current();
+    if (sp_start_keep(SP_DIR, mine, start_picture_src))
+        return;                          /* it is on the screen, moving: it plays on while GabagoolOS starts */
+    if (mine && start_picture_draw(START_PICTURE))
+        return;
+    start_picture_draw(START_POSTER);
+}
+
 static enum boot_mode get_boot_mode(void)
 {
 #ifdef HIBY_R1
@@ -635,7 +720,10 @@ static enum boot_mode get_boot_mode(void)
             unlink(BOOT_MENU_ONCE_FILE);
         }
         if (!requested && !(button_status() & BUTTON_DOWN))
+        {
+            start_picture();             /* held from here until GabagoolOS draws the same one */
             return BOOT_ROCKBOX;
+        }
     }
     return launcher();
 #else
@@ -1058,6 +1146,9 @@ int main(int argc, char **argv)
     font_init();
     button_init();
     backlight_init();
+#ifdef HIBY_R1
+    if (!sp_light_held())                /* else it is the person's own level already */
+#endif
     backlight_set_brightness(DEFAULT_BRIGHTNESS_SETTING);
 //    /* try to load the extra font we install on the device */
 //    int font_id = font_load("/usr/local/share/rockbox/bootloader.fnt");

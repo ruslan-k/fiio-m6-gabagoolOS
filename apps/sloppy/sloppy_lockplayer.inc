@@ -426,6 +426,7 @@ static void lp_theme(bool image_wallpaper)
     }
     if (!lp_card) return;
     lv_obj_set_style_radius(lp_card, sl_zune() ? 0 : SL_R_XL, 0);
+    if (lp_small_art()) lv_obj_set_style_radius(lp_art, SL_R_MD, 0);
     lv_obj_set_style_bg_color(lp_card, image_wallpaper ? lv_color_black() : lv_color_hex(C_CARD), 0);
     /* glass over a photo; over the art alone it is denser, as it also
      * crosses the page under the art (grey on the light theme) */

@@ -266,6 +266,9 @@ static int matchbracketclass (int c, const char *p, const char *ec) {
 
 
 static int singlematch (int c, const char *p, const char *ep) {
+#ifdef LUAI_MATCHSTEP
+  LUAI_MATCHSTEP(NULL);
+#endif
   switch (*p) {
     case '.': return 1;  /* matches any char */
     case L_ESC: return match_class(c, uchar(*(p+1)));
@@ -288,6 +291,9 @@ static const char *matchbalance (MatchState *ms, const char *s,
     int e = *(p+1);
     int cont = 1;
     while (++s < ms->src_end) {
+#ifdef LUAI_MATCHSTEP
+      LUAI_MATCHSTEP(ms->L);
+#endif
       if (*s == e) {
         if (--cont == 0) return s+1;
       }
@@ -363,6 +369,9 @@ static const char *match_capture (MatchState *ms, const char *s, int l) {
 
 
 static const char *match (MatchState *ms, const char *s, const char *p) {
+#ifdef LUAI_MATCHSTEP
+  LUAI_MATCHSTEP(ms->L);  /* the host's own limit on time and depth */
+#endif
   init: /* using goto's to optimize tail recursion */
   switch (*p) {
     case '(': {  /* start capture */
@@ -787,7 +796,7 @@ static int str_format (lua_State *L) {
           snprintf(buff, MAX_ITEM, form, (unsigned LUA_INTFRM_T)luaL_checknumber(L, arg));
           break;
         }
-#if 0 /* ROCKLUA NO FLOATING POINT */
+#ifdef LUAI_FLOATFORMATS /* ROCKLUA NO FLOATING POINT */
         case 'e':  case 'E': case 'f':
         case 'g': case 'G': {
           snprintf(buff, MAX_ITEM, form, (double)luaL_checknumber(L, arg));

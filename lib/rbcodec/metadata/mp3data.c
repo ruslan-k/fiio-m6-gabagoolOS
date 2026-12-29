@@ -224,10 +224,43 @@ static void read_uint32be_mp3data(int fd, unsigned long *data)
 #endif
 }
 
+/* A file read a block at a time for the search below. It asked the system for each byte on its own, up to
+ * a megabyte of them: a file with a second tag, a cover or padding between its tag and its first frame
+ * held the database scan, and the screen with it, for seconds. */
+struct scanbuf
+{
+    int len, at;
+    unsigned char buf[1024];
+};
+static bool scan_byte(int fd, struct scanbuf *sb, unsigned char *c)
+{
+    if (sb->at >= sb->len)
+    {
+        /* most files have their frame right here: a few bytes first */
+        sb->len = read(fd, sb->buf, sb->len ? sizeof(sb->buf) : 64);
+        sb->at = 0;
+        if (sb->len <= 0)
+        {
+            sb->len = 0;
+            return false;
+        }
+    }
+    *c = sb->buf[sb->at++];
+    return true;
+}
+/* the file's place put back to the byte after the last one handed out */
+static void scan_sync(int fd, struct scanbuf *sb)
+{
+    if (sb->at < sb->len)
+        lseek(fd, sb->at - sb->len, SEEK_CUR);
+    sb->at = sb->len;
+}
+
+/* sb: search the file fd through it; NULL: take the bytes from getfunc */
 static unsigned long __find_next_frame(int fd, int64_t *offset, int64_t max_offset,
                                        unsigned long reference_header,
                                        int(*getfunc)(int fd, unsigned char *c),
-                                       bool single_header)
+                                       struct scanbuf *sb, bool single_header)
 {
     unsigned long header=0;
     unsigned char tmp;
@@ -240,7 +273,7 @@ static unsigned long __find_next_frame(int fd, int64_t *offset, int64_t max_offs
     do {
         /* Read 1 new byte. */
         header <<= 8;
-        if (!getfunc(fd, &tmp))
+        if (sb ? !scan_byte(fd, sb, &tmp) : !getfunc(fd, &tmp))
             return 0;
         header |= tmp;
         pos++;
@@ -265,6 +298,7 @@ static unsigned long __find_next_frame(int fd, int64_t *offset, int64_t max_offs
                 /* Gather frame size from given header and seek to next
                  * frame header. */
                 if (!mp3headerinfo(&info, header)) continue;
+                if (sb) scan_sync(fd, sb);
                 lseek(fd, info.frame_size-4, SEEK_CUR);
 
                 /* Read possible next frame header and seek back to last frame
@@ -294,9 +328,15 @@ static unsigned long __find_next_frame(int fd, int64_t *offset, int64_t max_offs
     return header;
 }
 
-static int fileread(int fd, unsigned char *c)
-{    
-    return read(fd, c, 1);
+static unsigned long file_find_next_frame(int fd, int64_t *offset, int64_t max_offset,
+                                          unsigned long reference_header, bool single_header)
+{
+    struct scanbuf sb;
+    sb.len = sb.at = 0;
+    unsigned long header = __find_next_frame(fd, offset, max_offset, reference_header, NULL, &sb,
+                                             single_header);
+    scan_sync(fd, &sb);
+    return header;
 }
 
 unsigned long find_next_frame(int fd,
@@ -304,8 +344,7 @@ unsigned long find_next_frame(int fd,
                               int64_t max_offset,
                               unsigned long reference_header)
 {
-    return __find_next_frame(fd, offset, max_offset, reference_header,
-                             fileread, true);
+    return file_find_next_frame(fd, offset, max_offset, reference_header, true);
 }
 
 #ifndef __PCTOOL__
@@ -370,7 +409,7 @@ static void buf_init(unsigned char* buf, size_t buflen)
 
 static unsigned long buf_find_next_frame(int fd, int64_t *offset, int64_t max_offset)
 {
-    return __find_next_frame(fd, offset, max_offset, 0, buf_getbyte, true);
+    return __find_next_frame(fd, offset, max_offset, 0, buf_getbyte, NULL, true);
 }
 
 static size_t mem_buflen;
@@ -406,7 +445,7 @@ unsigned long mem_find_next_frame(int64_t startpos,
     mem_maxlen = max_offset;
 
     return __find_next_frame(0, offset, max_offset, reference_header,
-                             mem_getbyte, true);
+                             mem_getbyte, NULL, true);
 }
 #endif
 
@@ -516,7 +555,7 @@ static int get_next_header_info(int fd, int64_t *bytecount, struct mp3info *info
     int64_t tmp;
     unsigned long header = 0;
 
-    header = __find_next_frame(fd, &tmp, 0x100000, 0, fileread, single_header);
+    header = file_find_next_frame(fd, &tmp, 0x100000, 0, single_header);
     if(header == 0)
         return -1;
 
@@ -609,7 +648,7 @@ int64_t get_mp3file_info(int fd, struct mp3info *info)
         if(result)
             return result;
 
-        info->byte_count = filesize(fd) - getid3v1len(fd) - offset - bytecount;
+        info->byte_count = sl_meta_filesize(fd) - getid3v1len(fd) - offset - bytecount;
     }
 
     return bytecount;

@@ -241,7 +241,8 @@ static void nps_go(int side)
 
 static int cue_now(const struct mp3entry *id3, long *start, long *len);
 /* a cue sheet's tracks share their file and its cover: no cover to slide in */
-static bool nps_can(void) { return np_open && !vnl_on() && !lyr_visible() && nps.peek && !np_centred() && cue_now(audio_current_track(), NULL, NULL) < 0; }   /* Centred: the buttons only */
+/* under the tape or the board nobody sees it slide */
+static bool nps_can(void) { return np_open && !np_covered() && !vnl_on() && !lyr_visible() && nps.peek && !np_centred() && cue_now(audio_current_track(), NULL, NULL) < 0; }   /* Centred: the buttons only */
 
 /* The next and previous buttons: the same slide, when it can show the
  * right song; otherwise the plain skip (previous keeps its restart). */

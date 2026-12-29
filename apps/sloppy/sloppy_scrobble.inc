@@ -359,6 +359,7 @@ static void scr_lfm_out_cb(lv_event_t *e)
 }
 
 /* the page */
+static void recall_open_cb(lv_event_t *e);     /* sloppy_recall.inc */
 static void scr_lb_set(int on) { global_settings.sloppy_listenbrainz = on; scr_apply(); scr_refresh(); }
 static void scr_log_set(int on) { global_settings.sloppy_scrobble_log = on; scr_apply(); }
 static void scr_token_cb(lv_event_t *e) { (void)e; scr_token_page(); }
@@ -406,6 +407,9 @@ static void scr_page(void)
     scr_lfm_problem = set_text(c, "", NOTE_WARN_COLOR);
     set_switch(c, "Keep .scrobbler.log", "Each song you play is also written to .scrobbler.log at the top of the card, "
                "as Rockbox players do. Upload it to Last.fm from a computer.", global_settings.sloppy_scrobble_log, scr_log_set);
+    c = set_group(body, "Listening history");
+    set_link_sub(c, LV_SYMBOL_REFRESH, 0x3aa856, "Bring back lost plays",
+                 SL_RECALL_LASTFM_ON ? "From your card, Last.fm or ListenBrainz" : "From your card or ListenBrainz", NULL, recall_open_cb, NULL);
     c = set_group(body, NULL);
     scr_lfm_out_row = set_danger(c, LV_SYMBOL_CLOSE, "Sign out of Last.fm", scr_lfm_out_cb, NULL);
     c = set_group(body, NULL);

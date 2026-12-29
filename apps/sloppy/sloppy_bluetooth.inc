@@ -463,10 +463,10 @@ static bool sl_volume_valid(int v)
 }
 /* Each output keeps its own maximum and button step (Settings > Sound).
  * volume_limit, which Rockbox clamps every level with, is the output in use's. */
-enum { SL_OUT_JACK, SL_OUT_BT, SL_OUT_DAC };
+enum { SL_OUT_JACK, SL_OUT_BT, SL_OUT_DAC, SL_OUT_USBC };   /* DAC: the player as a computer's; USBC: earphones or a DAC on the player */
 static int sl_out_limit_pct(int out)
 {
-    int p = out == SL_OUT_DAC ? global_settings.sloppy_dac_limit :
+    int p = out == SL_OUT_USBC ? global_settings.sloppy_usbc_limit : out == SL_OUT_DAC ? global_settings.sloppy_dac_limit :
             out == SL_OUT_BT ? global_settings.sloppy_bt_limit : global_settings.sloppy_jack_limit;
     return p >= 10 && p <= 100 ? p : 100;
 }
@@ -476,7 +476,7 @@ static void sl_out_limit_apply(void)
 }
 static int sl_out_step(int out)
 {
-    int s = out == SL_OUT_DAC ? global_settings.sloppy_dac_step :
+    int s = out == SL_OUT_USBC ? global_settings.sloppy_usbc_step : out == SL_OUT_DAC ? global_settings.sloppy_dac_step :
             out == SL_OUT_BT ? global_settings.sloppy_bt_step : global_settings.sloppy_volume_step;
     return s >= 1 && s <= 10 ? s : 1;
 }
@@ -507,17 +507,18 @@ static bool sl_usb_dac_on(void)
 }
 static int *sl_out_level(int out)
 {
-    return out == SL_OUT_DAC ? &global_status.sloppy_dac_volume :
+    return out == SL_OUT_USBC ? &global_status.sloppy_usbc_volume : out == SL_OUT_DAC ? &global_status.sloppy_dac_volume :
            out == SL_OUT_BT ? &global_status.sloppy_bt_volume : &global_status.sloppy_jack_volume;
 }
 /* an output never used yet: no louder than the level now, nor than half
- * on Bluetooth, nor than -30 dB as a USB DAC */
+ * on Bluetooth, nor than -30 dB over USB, whichever way it goes: how loud
+ * a DAC or earphones play is theirs to say, and nothing here can ask */
 static int sl_out_first_level(int out)
 {
     int v = global_status.volume;
     if (out == SL_OUT_BT)
         v = MIN(v, volume_from_pct(SL_BT_FIRST_VOLUME_PCT));
-    else if (out == SL_OUT_DAC)
+    else if (out == SL_OUT_DAC || out == SL_OUT_USBC)
     {
         int unit = sound_numdecimals(SOUND_VOLUME) ? 10 : 1;
         v = MIN(v, MAX(SL_DAC_FIRST_DB * unit, sound_min(SOUND_VOLUME)));
@@ -527,21 +528,110 @@ static int sl_out_first_level(int out)
 static void snd_out_follow(const char *key);   /* sloppy_settings.inc */
 #if defined(HAVE_HOST_USB_AUDIO) && !defined(SIMULATOR)
 int usb_dac_follow_rate(void);                 /* usb-dac-hiby.c */
+bool usb_dac_has_host(void);
 #endif
+/* Sound out over USB-C (usb-out-hiby.c finds it, bt_route_to_local plays to it) */
+static bool sl_usbc_demo;                 /* the harness's earphones */
+static bool sl_usbc_on(void)
+{
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    return hiby_pcm_on_usb();
+#else
+    return sl_usbc_demo;
+#endif
+}
+static const char *sl_usbc_name(void)
+{
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    const char *name = usb_out_name();
+#else
+    const char *name = "USB-C Earphones";
+#endif
+    return name[0] ? name : "USB-C";
+}
+static const char *sl_usbc_demo_key = "usb-1234:5678";
+static const char *sl_usbc_key(void)       /* whose sound (snd_out_follow) */
+{
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    return usb_out_key();
+#else
+    return sl_usbc_demo_key;
+#endif
+}
+/* The level is each device's own: the same number is loud on one and quiet
+ * on the next. One not met before (or longer ago than three others) has
+ * none, and starts as sl_out_first_level says. True: another one than last. */
+static bool sl_usbc_level_swap(void)
+{
+    int *dev = global_status.sloppy_usbc_dev, *vol = global_status.sloppy_usbc_vol;
+    const int n = ARRAYLEN(global_status.sloppy_usbc_dev);
+    uint32_t h = 2166136261u;
+    for (const char *k = sl_usbc_key(); *k; k++) h = (h ^ (uint8_t)*k) * 16777619u;
+    for (const char *k = sl_usbc_name(); *k; k++) h = (h ^ (uint8_t)*k) * 16777619u;
+    int id = (h & 0x7fffffff) | 1, at = 0;
+    if (dev[0] == id) return false;
+    vol[0] = global_status.sloppy_usbc_volume;
+    while (at < n - 1 && dev[at] != id) at++;
+    int level = dev[at] == id ? vol[at] : 1;
+    memmove(dev + 1, dev, at * sizeof *dev);
+    memmove(vol + 1, vol, at * sizeof *vol);
+    dev[0] = id;
+    vol[0] = global_status.sloppy_usbc_volume = level;
+    return true;
+}
+static void remote_apply(void);
+static void sl_usbc_changed(bool here)
+{
+    bool pulled = !here && global_settings.sloppy_usbc_out;   /* not when the switch did it */
+    bool was_playing = is_playing();
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    if (here) pcm_alsa_usb_width(usb_out_bits());   /* silent until its level is told */
+#endif
+    if (sl_bt_routed_mac()) return;       /* Bluetooth plays on; it takes the sound back to these */
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    bt_route_to_local();
+    here = here && hiby_pcm_on_usb();
+#endif
+    remote_apply();
+    if (here)
+    {
+        char b[96];
+        snprintf(b, sizeof b, sl_tr("Playing through %s"), sl_usbc_name());
+        toast(b);
+    }
+    else if (pulled && was_playing && !is_playing())
+        notify_ex(NS_MUSIC, NOTE_INFO, 0, NA_NONE, "headphones", "Paused. USB-C headphones unplugged.");
+}
+static void sl_usbc_watch(void)
+{
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    if (usb_out_tick(global_settings.sloppy_usbc_out, sl_power.mode != SL_POWER_DARK || is_playing()))
+        sl_usbc_changed(usb_out_device() != NULL);
+#endif
+}
 static void sl_bt_volume_follow(void)
 {
+    sl_usbc_watch();
     static char seen_mac[18];
 #if defined(HAVE_HOST_USB_AUDIO) && !defined(SIMULATOR)
     int dac_rate = usb_dac_follow_rate();      /* the computer picked a rate */
     if (dac_rate)
         sl_log("usb dac: the computer sends %d Hz, playing at that", dac_rate);
+    static long charge_at;
+    if (TIME_AFTER(current_tick, charge_at))
+    {
+        charge_at = current_tick + 2 * HZ;
+        hold_charging(!global_settings.sloppy_dac_charge && usb_dac_has_host());
+    }
 #endif
     const char *mac = sl_bt_routed_mac();
-    int out = sl_usb_dac_on() ? SL_OUT_DAC : mac ? SL_OUT_BT : SL_OUT_JACK;
-    snd_out_follow(out == SL_OUT_DAC ? "usb" : out == SL_OUT_BT ? mac : "jack");   /* each output its own sound */
+    int out = sl_usb_dac_on() ? SL_OUT_DAC : mac ? SL_OUT_BT : sl_usbc_on() ? SL_OUT_USBC : SL_OUT_JACK;
+    snd_out_follow(out == SL_OUT_USBC ? sl_usbc_key() : out == SL_OUT_DAC ? "usb" : out == SL_OUT_BT ? mac : "jack");   /* each output its own sound */
     int was = global_status.sloppy_volume_on_bt;
-    if (was < SL_OUT_JACK || was > SL_OUT_DAC) was = SL_OUT_JACK;
-    if (out == was)
+    if (was < SL_OUT_JACK || was > SL_OUT_USBC) was = SL_OUT_JACK;
+    if (was == SL_OUT_USBC) global_status.sloppy_usbc_volume = global_status.volume;
+    bool other = out == SL_OUT_USBC && sl_usbc_level_swap();   /* also straight from one to another */
+    if (out == was && !other)
     {
         /* straight from one pair of headphones to another: same level,
          * but the new pair has to be told it */
@@ -552,34 +642,79 @@ static void sl_bt_volume_follow(void)
         }
         return;
     }
-    *sl_out_level(was) = global_status.volume;
+    if (out != was) *sl_out_level(was) = global_status.volume;
     int want = *sl_out_level(out);
     if (!sl_volume_valid(want))
         want = sl_out_first_level(out);
-    static const char *const names[] = { "the jack", "Bluetooth", "the USB DAC" };
+    static const char *const names[] = { "the jack", "Bluetooth", "the USB DAC", "USB-C" };
     sl_log("volume: now %s, level %d", names[out], want);
     global_status.volume = want;
     global_status.sloppy_volume_on_bt = out;
     sl_out_limit_apply();                /* its own maximum */
     strlcpy(seen_mac, out == SL_OUT_BT ? mac : "", sizeof seen_mac);
     setvol();                            /* Bluetooth: sent to the headphones now */
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    /* a song at a rate the DAC lacks is converted by us, from here on; off
+     * it, the song goes back to its own rate */
+    if (out != SL_OUT_DAC && (out == SL_OUT_USBC || was == SL_OUT_USBC))
+        audio_set_playback_frequency(global_settings.play_frequency);
+#endif
     statusbar_update();
 }
 /* At power-on the jack plays first; Bluetooth and the USB DAC take their
- * level back when they start. */
+ * level back when they start. Also when the sound leaves an output where the
+ * follow above does not run: then it is the level of what bt_route_to_local
+ * plays to next, USB-C earphones when they are in. */
 static void sl_bt_volume_startup(void)
 {
     int was = global_status.sloppy_volume_on_bt;
-    if (was == SL_OUT_JACK) return;
-    if (was == SL_OUT_BT || was == SL_OUT_DAC) *sl_out_level(was) = global_status.volume;
-    if (sl_volume_valid(global_status.sloppy_jack_volume))
-        global_status.volume = global_status.sloppy_jack_volume;
+    int out = SL_OUT_JACK;
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    if (usb_out_device()) out = SL_OUT_USBC;
+#endif
+    if (was == SL_OUT_JACK || was == out) return;
+    if (was > SL_OUT_JACK && was <= SL_OUT_USBC) *sl_out_level(was) = global_status.volume;
+    if (out == SL_OUT_USBC) sl_usbc_level_swap();
+    if (sl_volume_valid(*sl_out_level(out)))
+        global_status.volume = *sl_out_level(out);
+    else if (out == SL_OUT_USBC)
+        global_status.volume = sl_out_first_level(out);
     else
         global_status.volume = MIN(global_status.volume, volume_from_pct(SL_BT_FIRST_VOLUME_PCT));
-    global_status.sloppy_volume_on_bt = SL_OUT_JACK;
+    global_status.sloppy_volume_on_bt = out;
     sl_out_limit_apply();
     setvol();
 }
+/* Bluetooth dropped (misc.c), before the sound moves to the jack: the jack's own level and maximum are back
+ * first. In a game or classic Rockbox sl_bt_volume_follow does not run, so wired earphones played at the
+ * Bluetooth level, far too loud after a quiet speaker, and the volume keys changed that one. */
+void sloppy_bt_lost(void)
+{
+    if (global_status.sloppy_volume_on_bt == SL_OUT_BT)
+    {
+        sl_bt_volume_startup();
+        sl_log("volume: Bluetooth dropped, the next output at its own level, %d", global_status.volume);
+    }
+#if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
+    bt_route_to_local();
+    if (global_status.sloppy_volume_on_bt == SL_OUT_USBC)            /* they may lack the song's rate */
+        audio_set_playback_frequency(global_settings.play_frequency);
+#endif
+}
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+void sloppy_usbc_refused(void) { sl_bt_volume_startup(); }
+/* USB-C earphones pulled out in a game or in classic Rockbox, where
+ * sl_bt_volume_follow does not run (misc.c): the jack gets its own level and
+ * maximum back before the sound, so the volume keys are the jack's too. */
+void sloppy_usbc_pulled(void)
+{
+    if (!usb_out_tick(global_settings.sloppy_usbc_out, true) || usb_out_device()) return;
+    if (global_status.sloppy_volume_on_bt == SL_OUT_USBC) sl_bt_volume_startup();
+    bt_route_to_local();
+    audio_set_playback_frequency(global_settings.play_frequency);
+    usb_out_sleep();                     /* nothing makes the port's turns here: open to a computer or a charger */
+}
+#endif
 
 static lv_obj_t *sl_bt_page_obj, *sl_bt_body, *sl_bt_busy_label, *sl_bt_scan_label;
 static lv_timer_t *sl_bt_scan_timer, *sl_bt_refresh_timer;

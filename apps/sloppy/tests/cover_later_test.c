@@ -60,6 +60,9 @@ void mutex_lock(struct mutex *m) { (void)m; list_held++; }
 void mutex_unlock(struct mutex *m) { (void)m; list_held--; }
 void send_event(unsigned short id, void *data) { (void)id; (void)data; }
 bool get_metadata_ex(struct mp3entry *id3, int fd, const char *f, int flags) { (void)id3; (void)fd; (void)f; (void)flags; return true; }
+void wipe_mp3entry(struct mp3entry *id3) { memset(id3, 0, sizeof *id3); }
+void sl_meta_total(int fd, off_t total) { (void)fd; (void)total; }
+int audio_status(void) { return 0; }
 void copy_mp3entry(struct mp3entry *d, const struct mp3entry *s) { memcpy(d, s, sizeof *d); }
 void adjust_mp3entry(struct mp3entry *e, void *d, const void *o) { (void)e; (void)d; (void)o; }
 unsigned sleep(unsigned t) { (void)t; return 0; }

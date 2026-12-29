@@ -206,7 +206,7 @@ bool get_ogg_metadata(int fd, struct mp3entry* id3)
             return false;
     }
 
-    id3->filesize = filesize(fd);
+    id3->filesize = sl_meta_filesize(fd);
     
     /* We need to ensure the serial number from this page is the same as the
      * one from the last page (since we only support a single bitstream).
@@ -304,6 +304,8 @@ bool get_ogg_metadata(int fd, struct mp3entry* id3)
         return false;
     }
 
+    if (!id3->frequency)                 /* damaged: no division by zero, which kills the player on MIPS */
+        return false;
     id3->length = ((int64_t) id3->samples * 1000) / id3->frequency;
     if (id3->length <= 0)
     {

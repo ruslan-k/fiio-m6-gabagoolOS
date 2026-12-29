@@ -397,7 +397,7 @@ bool settings_load_config(const char* file, bool apply)
 {
     logf("%s()\r\n", __func__);
     int fd;
-    char line[128];
+    char line[64 + MAX_PATH];            /* a setting's name and its longest value: at 128 a long file name (52 Hebrew letters after "sloppy start picture: ") came back cut */
     bool theme_changed = false;
 
     settings_loaded_count = 0;

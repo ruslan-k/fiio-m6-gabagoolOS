@@ -983,7 +983,6 @@ static void pl_open_now_for(int t)
         lv_obj_set_width(pl_sheet, W - 20);
         lv_obj_set_height(pl_sheet, LV_SIZE_CONTENT);
         lv_obj_align(pl_sheet, LV_ALIGN_BOTTOM_MID, 0, -10);
-        lv_obj_set_style_radius(pl_sheet, SL_R_XL, 0);
         lv_obj_set_style_bg_opa(pl_sheet, LV_OPA_COVER, 0);
         lv_obj_set_style_pad_all(pl_sheet, 10, 0);
         lv_obj_set_style_pad_row(pl_sheet, 6, 0);
@@ -992,6 +991,7 @@ static void pl_open_now_for(int t)
         lv_obj_remove_flag(pl_sheet, LV_OBJ_FLAG_EVENT_BUBBLE);
     }
     lv_obj_set_style_bg_color(pl_sheet, lv_color_hex(C_SHEET), 0);   /* the theme as it is now */
+    lv_obj_set_style_radius(pl_sheet, SL_R_XL, 0);
     pl_open_now = true;
     if (!pl_scan_timer) pl_scan_timer = lv_timer_create(pl_scan_cb, 15, NULL);
     pl_list_view();

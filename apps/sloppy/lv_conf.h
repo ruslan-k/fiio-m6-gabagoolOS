@@ -550,7 +550,7 @@
 
 /*Can break (wrap) texts on these chars*/
 /* no dot: "Last.fm", ".rockbox" and "1.6" broke at it, leaving "Last." at a line's end */
-#define LV_TXT_BREAK_CHARS " ,;:-_)]}"
+#define LV_TXT_BREAK_CHARS " -_"   /* not the marks a space follows: that space would open the next line */
 
 /*If a word is at least this long, will break wherever "prettiest"
  *To disable, set to a value <= 0*/

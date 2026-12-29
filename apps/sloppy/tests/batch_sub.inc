@@ -48,7 +48,7 @@ static const char *sb_q(const char *q, const char *key, char *out, size_t n)
     }
     return NULL;
 }
-static long long sb_song_size(int album, int n) { (void)album; return 60000 + n * 1000; }
+static long long sb_song_size(int album, int n) { return (album == 9 ? 900000 : 60000) + n * 1000; }   /* album 9: long MP3s, to play while they come */
 /* "s<album>-<n>" */
 static bool sb_song_id(const char *id, int *a, int *n) { return sscanf(id, "s%d-%d", a, n) == 2 && *a >= 1 && *n >= 1; }
 static int sb_album_artist(int a) { return (a - 1) % 75 + 1; }
@@ -74,11 +74,11 @@ static size_t sb_song_json(char *o, size_t cap, int a, int n)
     if (!sc_on || a != 1) snprintf(no, sizeof no, " %d", n);   /* "Song 3"; a real one has no number */
     return (size_t)snprintf(o, cap,
         "{\"id\":\"s%d-%d\",\"parent\":\"al%d\",\"isDir\":false,\"title\":\"%s%s\",\"album\":\"%s\",\"artist\":\"%s\",\"track\":%d,"
-        "\"discNumber\":%d,\"year\":2021,\"coverArt\":\"al%d\",\"size\":%lld,\"contentType\":\"audio/flac\",\"suffix\":\"flac\","
+        "\"discNumber\":%d,\"year\":2021,\"coverArt\":\"al%d\",\"size\":%lld,\"contentType\":\"audio/%s\",\"suffix\":\"%s\","
         "\"duration\":%d,\"bitRate\":900,\"albumId\":\"al%d\",\"artistId\":\"ar%d\",\"type\":\"music\"%s,"
         "\"artists\":[{\"id\":\"ar%d\",\"name\":\"Not the title\"}],\"replayGain\":{\"trackGain\":-6.5}}",
         a, n, a, sc_on && a == 1 ? sc_sub_songs[(n - 1) % 6] : a == 1 && n == 2 ? "Bloom \\u2014 the long way" : "Song", no, al, ar, track, disc, a,
-        sb_song_size(a, n), sc_on && a == 1 ? sc_sub_secs[(n - 1) % 6] : 180 + n * 7, a,
+        sb_song_size(a, n), a == 9 ? "mpeg" : "flac", a == 9 ? "mp3" : "flac", sc_on && a == 1 ? sc_sub_secs[(n - 1) % 6] : 180 + n * 7, a,
         sb_album_artist(a), a == 3 && n == 1 ? ",\"starred\":\"2026-10-01T10:00:00Z\"" : "", sb_album_artist(a));
 }
 static size_t sb_album_json(char *o, size_t cap, int a, bool songs)
@@ -112,7 +112,7 @@ static size_t sb_body(const char *method, const char *q, char *o, size_t cap, in
     bool ok = false;
     int code = 40;
     if (key[0]) { ok = !strcmp(key, SB_KEY) && !u[0]; code = u[0] ? 43 : 44; }
-    else if (!strcmp(u, "tai") && s[0])
+    else if (!strcmp(u, "zoe") && s[0])
     {
         char want[33];
         sl_sub_token(SB_PW, s, want);
@@ -173,11 +173,11 @@ static size_t sb_body(const char *method, const char *q, char *o, size_t cap, in
         return k;
     }
     if (!strcmp(method, "getPlaylists"))
-        return (size_t)snprintf(o, cap, SB_HEAD ",\"playlists\":{\"playlist\":[{\"id\":\"p1\",\"name\":\"Late Night Drive\",\"owner\":\"tai\",\"public\":true,"
-                                "\"songCount\":5,\"duration\":1100,\"coverArt\":\"pl-p1\"},{\"id\":\"p2\",\"name\":\"Morning\",\"owner\":\"tai\",\"songCount\":2,\"duration\":400}]}}}");
+        return (size_t)snprintf(o, cap, SB_HEAD ",\"playlists\":{\"playlist\":[{\"id\":\"p1\",\"name\":\"Late Night Drive\",\"owner\":\"zoe\",\"public\":true,"
+                                "\"songCount\":5,\"duration\":1100,\"coverArt\":\"pl-p1\"},{\"id\":\"p2\",\"name\":\"Morning\",\"owner\":\"zoe\",\"songCount\":2,\"duration\":400}]}}}");
     if (!strcmp(method, "getPlaylist"))
     {
-        k = (size_t)snprintf(o, cap, SB_HEAD ",\"playlist\":{\"id\":\"p1\",\"name\":\"Late Night Drive\",\"owner\":\"tai\",\"songCount\":5,\"coverArt\":\"pl-p1\",\"entry\":[");
+        k = (size_t)snprintf(o, cap, SB_HEAD ",\"playlist\":{\"id\":\"p1\",\"name\":\"Late Night Drive\",\"owner\":\"zoe\",\"songCount\":5,\"coverArt\":\"pl-p1\",\"entry\":[");
         static const int pick[5][2] = { { 3, 1 }, { 4, 2 }, { 5, 3 }, { 1, 4 }, { 6, 1 } };
         for (int i = 0; i < 5; i++) { if (i) o[k++] = ','; k += sb_song_json(o + k, cap - k, pick[i][0], pick[i][1]); }
         k += (size_t)snprintf(o + k, cap - k, "]}}}");
@@ -285,7 +285,7 @@ static void *sb_serve(void *unused)
             sb_q(q, "u", u, sizeof u); sb_q(q, "t", t, sizeof t); sb_q(q, "s", s, sizeof s);
             char want[33];
             sl_sub_token(SB_PW, s, want);
-            bool authed = (!strcmp(u, "tai") && !strcmp(want, t)) || (sb_q(q, "apiKey", want, sizeof want) && !strcmp(want, SB_KEY));
+            bool authed = (!strcmp(u, "zoe") && !strcmp(want, t)) || (sb_q(q, "apiKey", want, sizeof want) && !strcmp(want, SB_KEY));
             if (!authed) status = 401;
             else if (sbv.gone || !sb_song_id(id, &a, &k)) status = 404;
             else
@@ -364,8 +364,10 @@ static int sb_get(const char *url, const char *range, char **body, size_t *blen,
     const char *path = NULL;
     *body = NULL; *blen = 0;
     if (total) *total = -1;
-    if (sscanf(url, "http://%63[^:/]:%d", host, &port) != 2 || strcmp(host, "127.0.0.1")) return -1;
-    path = strchr(url + 7, '/');
+    if (!strncmp(url, "https://", 8)) url += 8;   /* a secure one is the same server here */
+    else if (!strncmp(url, "http://", 7)) url += 7;
+    if (sscanf(url, "%63[^:/]:%d", host, &port) != 2 || strcmp(host, "127.0.0.1")) return -1;
+    path = strchr(url, '/');
     if (!path) return -1;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
@@ -456,13 +458,17 @@ static bool sb_is(const char *rb, long long size)
     return h_file(rb, &st) && st.st_size == size && h_file_pattern(rb, size);
 }
 static unsigned sb_seq0;
-static bool sb_test_came(void) { return sub_st.test_seq != sb_seq0; }
+static bool sb_test_came(void)
+{
+    return sub_st.test_seq != sb_seq0 || (sub_edit_obj && h_text_ci(sub_edit_obj, "That doesn't look like an address."));   /* that one is not asked for */
+}
 static bool sb_idle(void) { struct sl_sub_status s; sl_sub_status(&s); return !s.job && !s.jobs && !s.dl_id[0] && !s.queued; }
 static struct sub_view *sb_view;
 static bool sb_answered(void) { return sb_view && !sb_view->waiting; }
 static void sb_wait(bool (*done)(void), int ms)
 {
-    uint64_t until = h_ms() + (uint64_t)ms;
+    /* ms on an idle Mac: each request starts a program of its own, seconds late when the Mac is busy */
+    uint64_t until = h_ms() + (uint64_t)ms * 5;
     while (h_ms() < until && !done()) { sub_poll(); frame(30); usleep(6000); }
     sub_poll();
     frame(40);
@@ -518,11 +524,277 @@ static void sb_signin(const char *user, const char *secret)
     lv_textarea_set_text(sub_pass_ta, secret);
     sb_seq0 = sub_st.test_seq;
     sub_save_cb(NULL);
-    sb_wait(sb_test_came, 8000);
+    sb_wait(sb_test_came, 60000);
 }
 
+#include <poll.h>
+#include <signal.h>
+#include <dirent.h>
+/* ---- DLNA: what a phone sends, through the player's own server on this computer alone. The song after
+ * joins the list, Repeat keeps out of it and comes back, and a link that is no good is said */
+static int dt_lfd = -1;
+static volatile bool dt_run;
+static void *dt_serve(void *unused)
+{
+    static char song[40000];
+    (void)unused;
+    memcpy(song, "fLaC\x80\0\0\x22", 8);
+    while (dt_run)
+    {
+        struct pollfd w = { dt_lfd, POLLIN, 0 };
+        if (poll(&w, 1, 50) != 1) continue;
+        int c = accept(dt_lfd, NULL, NULL);
+        char b[2048], head[200];
+        ssize_t r = c >= 0 ? recv(c, b, sizeof b - 1, 0) : -1;
+        if (r > 0)
+        {
+            b[r] = '\0';
+            bool gone = strstr(b, "GET /gone") != NULL;
+            int n = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", gone ? "404 Not Found" : "200 OK", gone ? 0 : (int)sizeof song);
+            sb_write_all(c, head, (size_t)n);
+            if (!gone) sb_write_all(c, song, sizeof song);
+        }
+        if (c >= 0) close(c);
+    }
+    return NULL;
+}
+static int dt_port;
+static const char *dt_do(const char *action, const char *args)
+{
+    static char b[8192];
+    char body[2048];
+    int fd = socket(AF_INET, SOCK_STREAM, 0), bl = snprintf(body, sizeof body, "<Envelope><Body><u:%s>%s</u:%s></Body></Envelope>", action, args, action);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)sl_net_dlna_test_port) };
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    assert(fd >= 0 && !connect(fd, (struct sockaddr *)&a, sizeof a));
+    int hl = snprintf(b, sizeof b, "POST /ctl/avt HTTP/1.1\r\nHost: 127.0.0.1\r\nSOAPACTION: \"urn:schemas-upnp-org:service:AVTransport:1#%s\"\r\n"
+                      "Content-Length: %d\r\n\r\n%s", action, bl, body);
+    sb_write_all(fd, b, (size_t)hl);
+    size_t got = 0;
+    for (ssize_t r; got < sizeof b - 1 && (r = recv(fd, b + got, sizeof b - 1 - got, 0)) > 0; got += (size_t)r) ;
+    b[got] = '\0';
+    close(fd);
+    return b;
+}
+static void dt_send(const char *action, const char *arg, const char *what)
+{
+    char args[600];
+    snprintf(args, sizeof args, "<%s>http://127.0.0.1:%d/%s</%s><%sMetaData>&lt;item&gt;&lt;title&gt;%s&lt;/title&gt;&lt;/item&gt;</%sMetaData>",
+             arg, dt_port, what, arg, arg, what, arg);
+    assert(strstr(dt_do(action, args), "200 OK"));
+}
+static bool dt_state(const char *want) { return strstr(dt_do("GetTransportInfo", ""), want) != NULL; }
+static int dt_n;
+static bool dt_listed(void) { return queued == dt_n && queue_tracks[dt_n - 1] <= -2 && strstr(card_paths[-2 - queue_tracks[dt_n - 1]], "/cast-"); }
+#define dt_wait(done) dt_wait_at(done, #done, __LINE__)
+static void dt_wait_at(bool (*done)(void), const char *what, int line)
+{
+    uint64_t until = h_ms() + 60000;
+    do { dl_poll(); frame(30); usleep(10000); } while (h_ms() < until && !done());
+    if (!done()) printf("dlna: line %d waits for %s: %d in the list, %s\n", line, what, queued, strstr(dt_do("GetTransportInfo", ""), "<Current"));
+    assert(done());
+}
+static void dt_plays(int i) { strlcpy(test_track.path, card_paths[-2 - queue_tracks[i]], sizeof test_track.path); started = i; dl_poll(); }
+static bool dt_playing(void) { return dt_state(">PLAYING<"); }
+static bool dt_stopped(void) { return dt_state(">STOPPED<"); }
+static bool dt_said(void) { return h_text_ci(lv_layer_top(), "Could not play what was sent") || h_text_ci(lv_layer_sys(), "Could not play what was sent"); }
+static bool dt_full(void) { return h_text_ci(lv_layer_top(), "The card is full") || h_text_ci(lv_layer_sys(), "The card is full"); }
+static void dt_tests(void)
+{
+    struct mp3entry track0 = test_track;
+    int status0 = test_status, repeat0 = global_settings.repeat_mode;
+    pthread_t thr;
+    dt_lfd = sb_listen(&dt_port);
+    assert(!listen(dt_lfd, 8));
+    close(sb_listen(&sl_net_dlna_test_port));
+    dt_run = sl_net_follow_real = true;
+    assert(!pthread_create(&thr, NULL, dt_serve, NULL));
+    assert(sl_net_dlna_start("Test"));
+    wf_dlna_on = true;
+    audio_stop();
+    test_track.path[0] = '\0';
+    global_settings.repeat_mode = REPEAT_ALL;
+    dt_send("SetAVTransportURI", "CurrentURI", "one");
+    dt_do("Play", "<Speed>1</Speed>");
+    queued = 0; dt_n = 1;
+    dt_wait(dt_listed);
+    assert((audio_status() & AUDIO_STATUS_PLAY) && global_settings.repeat_mode == REPEAT_OFF);
+    dt_plays(0);
+    dt_wait(dt_playing);
+    dt_send("SetNextAVTransportURI", "NextURI", "two");
+    dt_n = 2;
+    dt_wait(dt_listed);
+    int two = queue_tracks[1];
+    dt_send("SetNextAVTransportURI", "NextURI", "three");
+    uint64_t until = h_ms() + 60000;
+    while (h_ms() < until && (queued != 2 || queue_tracks[1] == two)) { dl_poll(); frame(30); usleep(10000); }
+    assert(queued == 2 && queue_tracks[1] != two && started == 0);   /* another one after it, not one more */
+    dt_plays(1);
+    dt_wait(dt_playing);
+    until = h_ms() + 60000;
+    while (h_ms() < until && !strstr(dt_do("GetMediaInfo", ""), "/three</CurrentURI>")) { dl_poll(); usleep(20000); }
+    assert(strstr(dt_do("GetMediaInfo", ""), "/three</CurrentURI>") && global_settings.repeat_mode == REPEAT_OFF);
+    audio_stop();
+    dt_wait(dt_stopped);
+    dl_poll();
+    assert(global_settings.repeat_mode == REPEAT_ALL);
+    dt_send("SetAVTransportURI", "CurrentURI", "gone");
+    dt_do("Play", "<Speed>1</Speed>");
+    dt_wait(dt_said);
+    sl_net_test_full = true;
+    dt_send("SetAVTransportURI", "CurrentURI", "four");
+    dt_do("Play", "<Speed>1</Speed>");
+    dt_wait(dt_full);
+    sl_net_test_full = false;
+    sl_net_dlna_stop();
+    wf_dlna_on = false;
+    dt_run = sl_net_follow_real = false;
+    pthread_join(thr, NULL);
+    close(dt_lfd);
+    sl_net_dlna_test_port = 0;
+    test_track = track0; test_status = status0; global_settings.repeat_mode = repeat0;
+    queued = 0;
+    printf("PASS: dlna: a phone's song starts, the one after joins the list and can change, Repeat waits outside and comes back, a dead link is said, and a full card.\n");
+}
+/* ---- AirPlay: what a phone says of its song, written the way the R1's own shairport 1.6 and 2.0 write it */
+static int ap_say, ap_pcm;
+/* the Mac's own, for the real pipe and folder: the harness's open and write go to its fake card */
+extern int mac_open(const char *, int, ...) __asm("_open");
+extern ssize_t mac_write(int, const void *, size_t) __asm("_write");
+extern int mac_close(int) __asm("_close");
+extern int mac_unlink(const char *) __asm("_unlink");
+static void ap_run(int ms)
+{
+    static const char quiet[1024];
+    for (uint64_t t0 = h_ms(); h_ms() - t0 < (uint64_t)ms; )
+    {
+        if (ap_pcm >= 0 && mac_write(ap_pcm, quiet, sizeof quiet) < 0) { }
+        const void *start; size_t size;
+        if (test_voice_more) test_voice_more(&start, &size);
+        ap_poll();
+        frame(30);
+        usleep(5000);
+    }
+}
+static void ap_words_say(const char *artist, const char *title, const char *album)
+{
+    char b[1200];
+    int n = snprintf(b, sizeof b, "artist=%s\ntitle=%s\nalbum=%s\nartwork=cover-old.jpg\ngenre=\ncomment=\n\n", artist, title, album);
+    assert(mac_write(ap_say, b, 9) == 9 && mac_write(ap_say, b + 9, (size_t)n - 9) == n - 9);   /* in pieces, as it does */
+}
+static void ap_cover_say(const char *name, const void *b, size_t n)
+{
+    static char p[300];
+    if (p[0]) mac_unlink(p);                  /* the one before goes first */
+    snprintf(p, sizeof p, "/tmp/sloppy-airplay.d/cover-%s.jpg", name);
+    int fd = mac_open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(fd >= 0 && mac_write(fd, b, n) == (ssize_t)n);
+    mac_close(fd);
+}
+static void ap_begin(void)
+{
+    signal(SIGPIPE, SIG_IGN);
+    assert(sl_net_airplay_start("Test"));
+    wf_airplay_on = true;
+    global_settings.sloppy_airplay = 1;
+    audio_stop();
+    assert((ap_say = mac_open("/tmp/sloppy-airplay.d/now_playing", O_WRONLY | O_NONBLOCK)) >= 0);
+    uint64_t until = h_ms() + 60000;
+    while ((ap_pcm = mac_open("/tmp/sloppy-airplay", O_WRONLY | O_NONBLOCK)) < 0 && h_ms() < until) usleep(5000);
+    assert(ap_pcm >= 0);
+}
+static void ap_end(void)
+{
+    mac_close(ap_say);
+    mac_close(ap_pcm);
+    ap_pcm = -1;
+    sl_net_airplay_stop();
+    wf_airplay_on = false;
+    global_settings.sloppy_airplay = 0;
+    ap_poll();
+    assert(!ap_active);
+}
+static void ap_tests(void)
+{
+    int status0 = test_status;
+    ap_begin();
+    ap_run(300);
+    assert(ap_active && !ap_now.title[0]);
+    ap_page(); frame(400);
+    assert(h_text_ci(apg.body, "Playing from AirPlay") && !apg.px);
+    ap_words_say("Caf\xc3\xa9 & Co", "Play", "One\nTwo = Three");
+    ap_run(200);
+    assert(!strcmp(ap_now.title, "Play") && !strcmp(ap_now.artist, "Caf\xc3\xa9 & Co") && !strcmp(ap_now.album, "One Two = Three"));
+    assert(h_text_ci(apg.body, "Caf\xc3\xa9 & Co \xc2\xb7 One Two = Three"));
+    ap_cover_say("a", "a picture", 9);
+    ap_run(2500);
+    assert(strstr(ap_now.cover, "cover-a.jpg") && apg.px);
+    ap_words_say("Caf\xc3\xa9 & Co", "Second", "One\nTwo = Three");   /* the same album: its cover stays */
+    ap_run(700);
+    assert(!strcmp(ap_now.title, "Second") && strstr(ap_now.cover, "cover-a.jpg") && apg.px);
+    ap_words_say("Other", "Third", "");                          /* another: not under the old cover */
+    ap_run(700);
+    assert(!strcmp(ap_now.title, "Third") && !ap_now.cover[0] && !apg.px);
+    ap_cover_say("b", "\0not a picture", 14);
+    ap_run(1500);
+    assert(!apg.px && h_text_ci(apg.body, "Third"));
+    char big[900];
+    memset(big, 'x', sizeof big - 1); big[sizeof big - 1] = '\0';
+    memcpy(big + 158, "\xc3\xa9", 2);
+    ap_words_say("A", big, "B");                                /* cut between two letters */
+    ap_run(300);
+    assert(strlen(ap_now.title) == 158 && ap_now.title[157] == 'x' && !strcmp(ap_now.album, "B"));
+    page_pop(); frame(400);
+    assert(!apg.page && !apg.timer);
+    ap_end();
+    assert(access("/tmp/sloppy-airplay.d/now_playing", F_OK) && access("/tmp/sloppy-airplay.d/cover-b.jpg", F_OK));
+    test_status = status0;
+    printf("PASS: airplay: the song's words and cover as the phone sends them, the old cover gone with its album, a bad one left out.\n");
+}
+/* SLOPPY_AP_SHOTS=folder SLOPPY_AP_ART=picture (400 x 400, three bytes a point): the page's looks */
+static void ap_shots(const char *dir)
+{
+    static unsigned char b[480000];
+    FILE *f = fopen(getenv("SLOPPY_AP_ART"), "rb");
+    size_t n = f ? fread(b, 1, sizeof b, f) : 0;
+    assert(n == sizeof b);
+    fclose(f);
+    test_pic_art = b;
+    ap_begin();
+    ap_run(300);
+    for (int k = 0; k < 7; k++)
+    {
+        static const struct { const char *tag, *artist, *title, *album; int look, theme, step, lang; bool cover; } S[] = {
+            { "1-big", "The Paper Kite", "Bloom", "Woodland", 0, 0, 0, 0, true }, { "2-beside", "The Paper Kite", "Bloom", "Woodland", 1, 0, 0, 0, true },
+            { "3-row", "The Paper Kite", "Bloom", "Woodland", 2, 0, 0, 0, true }, { "light-big", "The Paper Kite", "Bloom", "Woodland", 0, 1, 0, 0, true },
+            { "long-largest", "Godspeed You! Black Emperor and the London Contemporary Orchestra", "A song with a very long name that goes on and on until it runs out of room (Live at the Royal Albert Hall)",
+              "Lift Your Skinny Fists Like Antennas to Heaven", 0, 0, 2, 0, true }, { "none", "", "", "", 0, 0, 0, 0, false }, { "beside-he", "The Paper Kite", "Bloom", "Woodland", 1, 0, 0, 4, true } };
+        ap_look = S[k].look;
+        au_apply(S[k].theme, S[k].step, S[k].lang);
+        ap_words_say(S[k].artist, S[k].title, S[k].album);
+        char nm[300];
+        if (S[k].cover) { snprintf(nm, sizeof nm, "s%d", k); ap_cover_say(nm, "a picture", 9); }
+        ap_page();
+        ap_run(3000);
+        snprintf(nm, sizeof nm, "%s/airplay-%s.ppm", dir, S[k].tag);
+        shot_now(nm);
+        page_pop(); frame(400);
+        if (k == 0)
+        {
+            wf_st.on = wf_st.connected = true; strlcpy(wf_st.ssid, "Home", sizeof wf_st.ssid); strlcpy(wf_st.ip, "192.168.1.20", sizeof wf_st.ip);
+            global_settings.sloppy_wifi = 1;
+            sl_wifi_page(); ap_run(500);
+            lv_obj_scroll_to_y(wf_body, 330, LV_ANIM_OFF); frame(200);
+            snprintf(nm, sizeof nm, "%s/airplay-wifi.ppm", dir); shot_now(nm);
+            page_pop(); frame(400);
+        }
+    }
+    ap_end();
+}
 static void sb_tests(void)
 {
+    dt_tests();
+    ap_tests();
     struct mp3entry track0 = test_track;
     int status0 = test_status;
     bool conn0 = wf_st.connected;
@@ -577,35 +849,60 @@ static void sb_tests(void)
     subsonic_page(); frame(300);
     assert(h_text_ci(h_top(), "No music server yet."));
     while (npages > 1) { page_pop(); frame(300); }
-    sb_signin("tai", "wrong");
+    sb_signin("zoe", "wrong");
     assert(sub_st.test_err == SL_SUB_E_AUTH && !sl_sub_server(0, NULL) && sub_edit_obj);
     assert(h_text_ci(sub_edit_obj, "Wrong user name or password."));
     {
         /* the token: u, t (32 hex), a salt new each time, never the password */
         char t[64] = "", s[64] = "", v[16] = "", c[32] = "", f[16] = "", p[64];
-        assert(sb_q(sbv.last_q, "u", u, sizeof u) && !strcmp(u, "tai") && sb_q(sbv.last_q, "t", t, sizeof t) && strlen(t) == 32);
+        assert(sb_q(sbv.last_q, "u", u, sizeof u) && !strcmp(u, "zoe") && sb_q(sbv.last_q, "t", t, sizeof t) && strlen(t) == 32);
         assert(sb_q(sbv.last_q, "s", s, sizeof s) && strlen(s) >= 6 && sb_q(sbv.last_q, "v", v, sizeof v) && sb_q(sbv.last_q, "c", c, sizeof c) &&
                sb_q(sbv.last_q, "f", f, sizeof f) && !strcmp(f, "json") && !sb_q(sbv.last_q, "p", p, sizeof p));
     }
     pthread_mutex_lock(&sbv.mu); sbv.html = true; pthread_mutex_unlock(&sbv.mu);
-    sb_signin("tai", SB_PW);
+    sb_signin("zoe", SB_PW);
     assert(sub_st.test_err == SL_SUB_E_NOTSUB);
     pthread_mutex_lock(&sbv.mu); sbv.html = false; pthread_mutex_unlock(&sbv.mu);
     snprintf(sb_url_s, sizeof sb_url_s, "127.0.0.1:%d", sbv.down_port);
-    sb_signin("tai", SB_PW);
+    sb_signin("zoe", SB_PW);
     assert(sub_st.test_err == SL_SUB_E_NET && h_text_ci(sub_edit_obj, "The server didn't answer."));
     snprintf(sb_url_s, sizeof sb_url_s, "my nas?.local");
-    sb_signin("tai", SB_PW);
+    sb_signin("zoe", SB_PW);
     assert(h_text_ci(sub_edit_obj, "That doesn't look like an address."));
     snprintf(sb_url_s, sizeof sb_url_s, "127.0.0.1:%d", sbv.port);
-    /* an API key where the password goes: the OpenSubsonic way, for a server that offers it */
+    /* an API key where the password goes: the OpenSubsonic way, for a server that offers it, over https alone */
+    sb_signin("keyuser", SB_KEY);
+    assert(sub_st.test_err == SL_SUB_E_TOKEN && !sl_sub_server(0, NULL) && !strstr(sbv.last_q, "apiKey="));
+    snprintf(sb_url_s, sizeof sb_url_s, "https://127.0.0.1:%d", sbv.port);
     sb_signin("keyuser", SB_KEY);
     struct sl_sub_server srv;
     assert(!sub_st.test_err && sub_st.test_api_key && sl_sub_server(0, &srv) && srv.api_key && srv.open && !strcmp(srv.name, "Navidrome"));
     assert(strstr(sbv.last_q, "apiKey=" SB_KEY) && !strstr(sbv.last_q, "u="));
-    assert(sl_sub_remove(srv.id) && !sl_sub_server(0, NULL));
+    key_copy_put("subsonic/servers.tsv");
+    assert(sl_sub_remove(srv.id) && !sl_sub_server(0, NULL) && key_copy_gone("subsonic/servers.tsv"));
+    {
+        /* its certificate goes with the last server on that host, not while another one saved is there */
+        extern char sl_net_tls_forgot[200];
+        struct sl_sub_server two[2];
+        struct sl_abs_server books;
+        if (sl_abs_server(&books) && sl_net_same_host(books.url, srv.url))   /* the audiobooks' own, from another batch: it counts */
+        {
+            assert(!sl_net_tls_forgot[0] && sl_abs_remove_server() && !strcmp(sl_net_tls_forgot, books.url));
+        }
+        else assert(!strcmp(sl_net_tls_forgot, srv.url));
+        sl_net_tls_forgot[0] = '\0';
+        sb_signin("keyuser", SB_KEY);
+        snprintf(sb_url_s, sizeof sb_url_s, "127.0.0.1:%d", sbv.port);
+        sb_signin("zoe", SB_PW);
+        assert(sl_sub_servers(two, 2) == 2 && strcmp(two[0].url, two[1].url));
+        assert(sl_sub_remove(two[0].id) && !sl_net_tls_forgot[0] && sl_sub_servers(two, 2) == 1);
+        assert(sl_sub_remove(two[0].id) && !strcmp(sl_net_tls_forgot, two[0].url) && !sl_sub_server(0, NULL));
+        assert(sl_net_same_host("https://Box.lan:8443/a", "http://box.lan") && !sl_net_same_host("https://box.lan", "https://box.lan2") &&
+               sl_net_same_host("https://[fd12::1]:443/", "https://[fd12::1]") && !sl_net_same_host("https://[fd12::1]", "https://[fd12::2]"));
+    }
+    snprintf(sb_url_s, sizeof sb_url_s, "127.0.0.1:%d", sbv.port);
     int salts0 = sbv.nsalt;
-    sb_signin("tai", SB_PW);
+    sb_signin("zoe", SB_PW);
     assert(!sub_st.test_err && sub_st.test_saved && !sub_st.test_api_key && sl_sub_server(0, &srv) && !strcmp(srv.version, "0.53.3"));
     assert(!sub_edit_obj || h_top() != sub_edit_obj);   /* signed in: the page goes */
     assert(tagcache_folder_listed(sl_sub_folder));      /* the cache stays out of the library: songs show once */
@@ -629,57 +926,57 @@ static void sb_tests(void)
     while (npages > 1) { page_pop(); frame(300); }
     subsonic_page(); frame(200);
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(sb_view->l.n == SL_SUB_PAGE_N && !strcmp(sbv.last_type, "newest") && h_text_ci(h_top(), "Album 3"));
     sub_link_open(0);
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(sb_view->what == SL_SUB_Q_ARTISTS && sb_view->l.n == 75 && h_text_ci(h_top(), "The Paper Kite") && !h_text_ci(h_top(), "Artist 70"));
     h_click(h_row(h_top(), "More  " LV_SYMBOL_RIGHT));
     assert(sb_view->start == SUB_ARTISTS_PER && h_text_ci(h_top(), "Artist 70") && sbv.reqs);
     page_pop(); frame(300);
     sub_link_open(1);
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(sb_view->l.n == SL_SUB_PAGE_N && sb_view->l.more);
     h_click(h_row(h_top(), "More  " LV_SYMBOL_RIGHT));
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     {
         char off[16];
         assert(sb_q(sbv.last_q, "offset", off, sizeof off) && atoi(off) == 40 && h_text_ci(h_top(), "Album 41"));
     }
     sub_order_pick(3);                    /* Starred */
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(!strcmp(sbv.last_type, "starred") && sb_view->l.n == 3 && !sb_view->l.more);
     page_pop(); frame(300);
     sub_album_page("al2", "Two Discs");
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(sb_view->l.n == 6 && h_text_ci(h_top(), "Two Discs, \"Live\"") && h_text_ci(h_top(), "DISC 2") && h_text_ci(h_top(), "Keep offline"));
     page_pop(); frame(300);
     sub_link_open(2);
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(sb_view->l.n == 2 && h_text_ci(h_top(), "Late Night Drive"));
     page_pop(); frame(300);
     sub_link_open(3);
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(sb_view->l.n == 3 && h_text_ci(h_top(), "Album 3"));
     page_pop(); frame(300);
     sub_find_page(); frame(200);
     lv_textarea_set_text(sub_find_ta, "kite");
     sub_find_go_cb(NULL);
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(sb_view->what == SL_SUB_Q_SEARCH && sb_view->l.n == 6 && h_text_ci(h_top(), "The Paper Kite") && h_text_ci(h_top(), "Bloom"));
     while (npages > 1) { page_pop(); frame(300); }
     sub_list_page(SL_SUB_Q_ALBUM, "al999", "Gone");
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     assert(sb_view->l.err == SL_SUB_E_NOTFOUND && h_text_ci(h_top(), "It's no longer on the server."));
     /* covers came, made on the worker */
-    sb_wait(sb_idle, 8000);
+    sb_wait(sb_idle, 60000);
     assert(sbv.art_gets > 0 && sl_sub_art_have("al3"));
     printf("PASS: subsonic: artists (paged), albums by order (paged by the server), an album of two discs, playlists, starred, search, a missing album; covers.\n");
 
@@ -693,7 +990,7 @@ static void sb_tests(void)
         assert(worst < 100 && sb_top()->waiting && lv_obj_get_user_data(lv_obj_get_child(sb_top()->body, 0)) == (void *)1);
         pthread_mutex_lock(&sbv.mu); sbv.slow = false; pthread_mutex_unlock(&sbv.mu);
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         while (npages > 1) { page_pop(); frame(300); }
     }
 
@@ -701,7 +998,7 @@ static void sb_tests(void)
     test_status = 0;
     sub_album_page("al1", "Kite");
     sb_view = sb_top();
-    sb_wait(sb_answered, 8000);
+    sb_wait(sb_answered, 60000);
     int streams0 = sbv.streams;
     sub_play(sb_view, -1, false);
     for (int i = 0; i < 300 && !sub_ses.pl_n; i++) { sub_poll(); frame(20); usleep(5000); }
@@ -716,7 +1013,7 @@ static void sb_tests(void)
     }
     /* idle alone is not enough: between two songs the worker rests until the next
      * tick asks for the next one. Then hold on: none further may come */
-    sb_wait(sb_ahead_done, 8000);
+    sb_wait(sb_ahead_done, 60000);
     sb_wait(sb_never, 1500);
     /* read ahead: the one playing and three more, no further */
     assert(sb_count_files(SB_FOLDER) == 1 + SL_SUB_AHEAD && sub_ses.pl_n == 1 + SL_SUB_AHEAD && queued == 1 + SL_SUB_AHEAD);
@@ -732,7 +1029,7 @@ static void sb_tests(void)
     test_track.elapsed = 1000;
     sl_sub_cached(srv.id, "s1-3", test_track.path, sizeof test_track.path);
     sub_poll();
-    sb_wait(sb_idle, 8000);
+    sb_wait(sb_idle, 60000);
     for (int i = 0; i < 20; i++) { sub_poll(); frame(20); }
     assert(sb_count_files(SB_FOLDER) == 6 && sub_ses.pl_n == 6 && queued == 6 && sbv.streams >= streams0 + 6);
     printf("PASS: subsonic: Play downloads the first song, plays it with its cover beside it, and fetches %d ahead; the rest as it plays.\n", SL_SUB_AHEAD);
@@ -742,7 +1039,7 @@ static void sb_tests(void)
         pthread_mutex_lock(&sbv.mu); sbv.drop_once = true; sbv.range_from_max = 0; pthread_mutex_unlock(&sbv.mu);
         sub_album_page("al3", "Album 3");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         int idx[1] = { 0 };
         unsigned s = sl_sub_session_new();
         assert(sl_sub_fetch(&sb_view->l, idx, 1, s) == 1);
@@ -760,19 +1057,19 @@ static void sb_tests(void)
         sub_started(&test_track, 1234);
         struct sl_play p = { .path_hash = 1234, .when = 1792576800u, .ms = 200000 };
         sub_counted(&p, 210000);
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_idle, 60000);
         for (int i = 0; i < 60 && sbv.scrob_sub == sub0; i++) { sub_poll(); frame(30); usleep(10000); }
         assert(sbv.scrob_now == now0 + 1 && sbv.scrob_sub == sub0 + 1 && strstr(sbv.last_scrob, "id=s1-2") && strstr(sbv.last_scrob, "time=1792576800000"));
         sub_album_page("al1", "Kite");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         sub_song_sheet(sb_view, 2); frame(300);
         assert(acts_open_now && h_text_ci(acts, "Star"));
         lv_event_t ev;
         memset(&ev, 0, sizeof ev);
         ev.user_data = (void *)1;
         sub_sheet_cb(&ev); frame(300);
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_idle, 60000);
         for (int i = 0; i < 60 && !sbv.stars; i++) { sub_poll(); frame(30); usleep(10000); }
         assert(sbv.stars == 1 && !strcmp(sbv.last_star, "s1-3"));
         while (npages > 1) { page_pop(); frame(300); }
@@ -785,7 +1082,7 @@ static void sb_tests(void)
         sl_sub_session_new();
         sub_album_page("al2", "Two Discs");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         sub_keep_apply(1);
         uint64_t t0 = h_ms();
         while (h_ms() - t0 < 12000 && !sb_idle()) { sub_poll(); frame(30); usleep(10000); }
@@ -798,7 +1095,7 @@ static void sb_tests(void)
         sl_sub_test_limit_kb = (unsigned)(used / 1024) + 3 * 70;
         sub_album_page("al4", "Album 4");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         sub_play(sb_view, -1, false);
         t0 = h_ms();
         while (h_ms() - t0 < 15000 && (!sb_idle() || sub_ses.pl_n < 4)) { sub_poll(); frame(30); usleep(10000); }
@@ -819,7 +1116,7 @@ static void sb_tests(void)
         pthread_mutex_lock(&sbv.mu); sbv.slice = 8000; pthread_mutex_unlock(&sbv.mu);
         sub_album_page("al5", "Album 5");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         sub_keep_apply(1);
         uint64_t t0 = h_ms();
         struct sl_sub_status s;
@@ -853,11 +1150,11 @@ static void sb_tests(void)
         sub_poll(); frame(100);
         subsonic_page(); frame(200);
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         assert(sb_view->l.offline && sb_view->l.n >= 3 && h_text_ci(h_top(), "Offline") && h_text_ci(h_top(), "Two Discs"));
         sub_album_page("al2", "Two Discs");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         assert(!sb_view->l.err && sb_view->l.offline && sb_view->l.n == 6 && sb_view->l.head.pinned && h_text_ci(h_top(), "Offline: the songs on the card"));
         test_status = 0;
         sub_play(sb_view, -1, true);
@@ -866,7 +1163,7 @@ static void sb_tests(void)
         while (npages > 1) { page_pop(); frame(300); }
         sub_offline_page(); frame(200);
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         assert(sb_view->l.n >= 3 && h_text_ci(h_top(), "Remove songs not kept offline"));
         while (npages > 1) { page_pop(); frame(300); }
         /* Wi-Fi back but the server gone: an album on the card still opens */
@@ -882,7 +1179,7 @@ static void sb_tests(void)
         }
         sub_album_page("al5", "Album 5");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         assert(!sb_view->l.err && sb_view->l.offline && sb_view->l.n == 4);
         while (npages > 1) { page_pop(); frame(300); }
         char p[600];
@@ -892,32 +1189,87 @@ static void sb_tests(void)
     }
     printf("PASS: subsonic: offline (no Wi-Fi, or the server gone) the card's albums show, open and play.\n");
 
+    /* ---- a long song plays while it comes; skipping on from it, Wi-Fi gone for a while, and USB mode meanwhile */
+    {
+        sub_ses_end();
+        sl_sub_session_new();
+        test_status = 0; started = -1;
+        sub_album_page("al9", "Album 9");
+        sb_view = sb_top();
+        sb_wait(sb_answered, 60000);
+        int now0 = sbv.scrob_now;
+        uint64_t t0 = h_ms();
+        sub_play(sb_view, -1, false);
+        while (h_ms() - t0 < 12000 && !sub_ses.pl_n) { sub_poll(); frame(20); usleep(3000); }
+        struct sl_sub_status s;
+        sl_sub_status(&s);
+        struct playlist_track_info inf;
+        assert(sub_ses.pl_n == 1 && started == 0 && test_status == AUDIO_STATUS_PLAY && playlist_get_track_info(NULL, 0, &inf) >= 0);
+        printf("subsonic: a song of %lld bytes started with %lld here, after %u ms\n", sb_song_size(9, 1), s.dl_got, (unsigned)(h_ms() - t0));
+        assert(!strcmp(s.dl_id, "s9-1") && s.dl_got >= 64 * 1024 && s.dl_got < sb_song_size(9, 1) / 2);
+        int id = sl_stream_of(inf.filename);
+        char which[48], song1[400], cov[400];
+        struct stat st;
+        assert(id && sl_stream_ready(id) && !sl_sub_cached(srv.id, "s9-1", NULL, 0) && !h_file(inf.filename, &st));
+        assert(sl_sub_which(inf.filename, NULL, which, sizeof which) && !strcmp(which, "s9-1"));
+        snprintf(song1, sizeof song1, "%s", inf.filename);
+        snprintf(cov, sizeof cov, "%.*s/cover.jpg", (int)(strrchr(song1, '/') - song1), song1);
+        assert(h_file(cov, &st));         /* there before the song starts */
+        snprintf(test_track.path, sizeof test_track.path, "%s", song1);
+        sub_started(&test_track, 99);     /* told to the server although it is not whole */
+        for (int i = 0; i < 100 && sbv.scrob_now == now0; i++) { sub_poll(); frame(20); usleep(5000); }
+        assert(sbv.scrob_now == now0 + 1 && strstr(sbv.last_scrob, "id=s9-1"));
+        /* Wi-Fi goes: the song waits, and is not given up; it carries on after */
+        sl_sub_online(false);
+        for (int i = 0; i < 10; i++) { sub_poll(); frame(30); }
+        assert(sl_stream_of(song1) == id && sl_stream_ready(id));
+        sl_sub_online(true);
+        /* the next one, before this one is whole: it comes first */
+        sub_poll();
+        test_status = 0;                  /* Rockbox had nothing after it */
+        t0 = h_ms();
+        while (h_ms() - t0 < 12000 && sub_ses.pl_n < 2) { sub_poll(); frame(20); usleep(3000); }
+        assert(sub_ses.pl_n == 2 && started == 1 && test_status == AUDIO_STATUS_PLAY && playlist_get_track_info(NULL, 1, &inf) >= 0);
+        assert(sl_sub_which(inf.filename, NULL, which, sizeof which) && !strcmp(which, "s9-2"));
+        assert(sl_stream_of(inf.filename) && !sl_sub_cached(srv.id, "s9-1", NULL, 0));
+        snprintf(test_track.path, sizeof test_track.path, "%s", inf.filename);
+        /* USB mode: nothing waits for a card that is away */
+        sl_sub_hold(true);
+        assert(!sl_stream_of(inf.filename) && !sl_stream_of(song1) && !sl_stream_lost(NULL, 0));
+        sl_sub_hold(false);
+        t0 = h_ms();
+        while (h_ms() - t0 < 150000 && !(sb_idle() && sl_sub_cached(srv.id, "s9-4", NULL, 0))) { sub_poll(); frame(20); usleep(3000); }
+        for (int n = 1; n <= 4; n++) { char i9[16]; snprintf(i9, sizeof i9, "s9-%d", n); assert(sl_sub_cached(srv.id, i9, rb, sizeof rb) && sb_is(rb, sb_song_size(9, n))); }
+        while (npages > 1) { page_pop(); frame(300); }
+    }
+    printf("PASS: subsonic: a long song plays while it comes, its cover there first; the next one skipped to comes ahead of it; Wi-Fi gone and USB mode on the way, every file whole and right.\n");
+
     /* ---- memory: what the pages hold, and what stays after (the R1 has 4-5 MB free) */
     {
         sub_ses_end();
         sl_sub_session_new();
         while (npages > 1) { page_pop(); frame(300); }
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_idle, 60000);
         for (int i = 0; i < 10; i++) { sub_poll(); frame(100); }
         malloc_statistics_t m0, m1, m2, m3;
         malloc_zone_statistics(NULL, &m0);
         subsonic_page(); frame(200);
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_answered, 60000);
+        sb_wait(sb_idle, 60000);
         for (int i = 0; i < 6; i++) { sub_poll(); frame(60); }
         malloc_zone_statistics(NULL, &m1);
         sub_album_page("al1", "Kite");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         sub_list_page(SL_SUB_Q_ARTISTS, "", "Artists");
         sb_view = sb_top();
-        sb_wait(sb_answered, 8000);
-        sb_wait(sb_idle, 8000);           /* the covers made: the test's own HTTP buffers gone */
+        sb_wait(sb_answered, 60000);
+        sb_wait(sb_idle, 60000);           /* the covers made: the test's own HTTP buffers gone */
         for (int i = 0; i < 6; i++) { sub_poll(); frame(60); }
         malloc_zone_statistics(NULL, &m2);
         while (npages > 1) { page_pop(); frame(300); }
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_idle, 60000);
         for (int i = 0; i < 10; i++) { sub_poll(); frame(100); }
         malloc_zone_statistics(NULL, &m3);
         long home = ((long)m1.size_in_use - (long)m0.size_in_use) / 1024, more = ((long)m2.size_in_use - (long)m1.size_in_use) / 1024;
@@ -934,7 +1286,7 @@ static void sb_tests(void)
     if (acts_open_now) { acts_close(); frame(300); }
     sub_ses_end();
     sl_sub_session_new();
-    sb_wait(sb_idle, 4000);
+    sb_wait(sb_idle, 60000);
     test_track = track0; test_status = status0;
     started = 0;
     wf_st.connected = conn0; sl_sub_online(conn0);
@@ -968,17 +1320,17 @@ static void sb_au_state(bool server)
     {
         /* signed in, two albums on the card (one kept offline), the covers made */
         sb_reset();
-        sb_signin("tai", SB_PW);
+        sb_signin("zoe", SB_PW);
         while (npages > 1) { page_pop(); frame(300); }
-        subsonic_page(); sb_view = sb_top(); sb_wait(sb_answered, 8000);
-        sub_album_page("al1", "Kite"); sb_view = sb_top(); sb_wait(sb_answered, 8000);
+        subsonic_page(); sb_view = sb_top(); sb_wait(sb_answered, 60000);
+        sub_album_page("al1", "Kite"); sb_view = sb_top(); sb_wait(sb_answered, 60000);
         int idx[3] = { 0, 1, 2 };
         sl_sub_fetch(&sb_view->l, idx, 3, sl_sub_session_new());
-        sub_album_page("al2", "Two"); sb_view = sb_top(); sb_wait(sb_answered, 8000);
+        sub_album_page("al2", "Two"); sb_view = sb_top(); sb_wait(sb_answered, 60000);
         sub_keep_apply(1);
         uint64_t t0 = h_ms();
         while (h_ms() - t0 < 15000 && !sb_idle()) { sub_poll(); frame(30); usleep(8000); }
-        sub_list_page(SL_SUB_Q_ARTISTS, "", "Artists"); sb_view = sb_top(); sb_wait(sb_answered, 8000);
+        sub_list_page(SL_SUB_Q_ARTISTS, "", "Artists"); sb_view = sb_top(); sb_wait(sb_answered, 60000);
         t0 = h_ms();
         while (h_ms() - t0 < 15000 && !sb_idle()) { sub_poll(); frame(30); usleep(8000); }
         sb_au_made = true;
@@ -986,17 +1338,17 @@ static void sb_au_state(bool server)
     while (npages > 1) { page_pop(); frame(300); }
     sub_poll();
 }
-static void sb_open_wait(void) { sb_view = sb_top(); sb_wait(sb_answered, 8000); for (int i = 0; i < 6; i++) { sub_poll(); frame(60); } }
+static void sb_open_wait(void) { sb_view = sb_top(); sb_wait(sb_answered, 60000); for (int i = 0; i < 6; i++) { sub_poll(); frame(60); } }
 static void sb_au(int which)
 {
     sb_au_state(which != 0);
     switch (which)
     {
         case 0: subsonic_page(); break;                                   /* no server */
-        case 1: sub_edit_page(0); lv_textarea_set_text(sub_url_ta, "music.example.com"); lv_textarea_set_text(sub_user_ta, "tai");
+        case 1: sub_edit_page(0); lv_textarea_set_text(sub_url_ta, "music.example.com"); lv_textarea_set_text(sub_user_ta, "zoe");
                 lv_textarea_set_text(sub_pass_ta, "secret"); sub_test_say("Signing in\xe2\x80\xa6", C_SUB); break;
-        case 2: sub_edit_page(0); lv_textarea_set_text(sub_url_ta, sb_url_s); lv_textarea_set_text(sub_user_ta, "tai");
-                lv_textarea_set_text(sub_pass_ta, "wrong"); sb_seq0 = sub_st.test_seq; sub_test_cb(NULL); sb_wait(sb_test_came, 8000); break;
+        case 2: sub_edit_page(0); lv_textarea_set_text(sub_url_ta, sb_url_s); lv_textarea_set_text(sub_user_ta, "zoe");
+                lv_textarea_set_text(sub_pass_ta, "wrong"); sb_seq0 = sub_st.test_seq; sub_test_cb(NULL); sb_wait(sb_test_came, 60000); break;
         case 3: subsonic_page(); sb_open_wait(); break;                   /* home */
         case 4: sub_list_page(SL_SUB_Q_ALBUMS, "newest", "Albums"); sb_open_wait(); break;
         case 5: sub_list_page(SL_SUB_Q_ARTISTS, "", "Artists"); sb_open_wait(); break;

@@ -2,6 +2,8 @@
  * with 500 ms queued behind our ring. Music frames carry their own index, so a
  * repeat or skip shows apart from a pause. Mocks prove logic, not the radio. */
 #include <assert.h>
+#include <math.h>
+#include "pcm_low.h"
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -33,6 +35,8 @@ struct fake_pcm {
     double carry;
     volatile int gone;                  /* the headphones went: Drop and Close never answer */
     int bt;                             /* opened as a Bluetooth PCM */
+    int is_open;
+    int usb, wide;                      /* a USB card; it was set to 32-bit samples */
 };
 static pthread_mutex_t dev_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fake_pcm *dev;
@@ -86,10 +90,21 @@ static void advance(struct fake_pcm *p)
 }
 static long ring_q(struct fake_pcm *p) { return p->q > SERVER_FRAMES ? p->q - SERVER_FRAMES : 0; }
 
+static volatile int usb_gone;           /* the USB-C earphones are out */
+static int jack_asked, jack_takes = 32;     /* the jack's own card, asked by its hw name */
+int snd_pcm_hw_params_test_format(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_format_t f) { (void)pcm; (void)p; return f == SND_PCM_FORMAT_S32_LE && jack_takes == 32 ? 0 : -22; }
+static int refuse_wide; static volatile bool jack_wide;
+static int32_t usb_peak;                /* what reached them: the loudest sample */
+static volatile bool usb_check; static volatile long usb_wrong; /* samples whose bits under the 16 are not the song's */
+#define LOW_OF(v, c) ((uint16_t)((v) * 40503u + (c) * 999u))
 int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t s, int mode)
 {
     (void)s; (void)mode;
+    if (usb_gone && !strncmp(name, "plughw:1", 8)) return -ENODEV;
     struct fake_pcm *p = calloc(1, sizeof *p);
+    p->usb = !strncmp(name, "plughw:1", 8);
+    if (!strcmp(name, "hw:0,0") && mode) { jack_asked++; assert(dev == NULL || !dev->is_open); }
+    p->is_open = 1;
     p->st = SND_PCM_STATE_OPEN;
     p->bt = !strncmp(name, "bluealsa", 8);
     pthread_mutex_lock(&dev_lock); dev = p; pthread_mutex_unlock(&dev_lock);
@@ -98,6 +113,7 @@ int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t s, int mode
 }
 int snd_pcm_close(snd_pcm_t *pcm)
 {
+    pcm->is_open = 0;
     if (pcm->gone) { closed_gone = 1; for (;;) sleep(1); }
     return 0;
 }
@@ -156,6 +172,22 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     if (room <= 0) { pthread_mutex_unlock(&dev_lock); assert(pcm->nonblock || jack_now); return -EAGAIN; }
     long k = (long)n < room ? (long)n : room;
     const int16_t *s = buf;
+    static int16_t narrow[2 * 4096];
+    if (pcm->usb && usb_gone) { pcm->st = SND_PCM_STATE_DISCONNECTED; pthread_mutex_unlock(&dev_lock); return -ENODEV; }
+    if (pcm->wide)
+    {
+        const int32_t *w = buf;
+        assert(pcm->wide && k <= 4096);
+        for (long i = 0; i < 2 * k; i++)
+        {
+            int32_t a = w[i] < 0 ? -(w[i] + 1) : w[i];
+            if (a > usb_peak) usb_peak = a;
+            long v = (long)(w[i & ~1] >> 16) - 1 + ((long)(w[i | 1] >> 16) << 15);
+            if (usb_check) { if (pcm_low_on ? (w[i] & 0xffff) != LOW_OF(v, i & 1) : (w[i] & 0xffff) != 0) usb_wrong++; }
+            narrow[i] = (int16_t)(w[i] >> 16);
+        }
+        s = narrow;
+    }
     for (long i = 0; i < k; i++)
     {
         int32_t v = s[2 * i] ? (int32_t)(((uint16_t)s[2 * i + 1] << 15) | ((uint16_t)s[2 * i] - 1)) : -1;
@@ -186,7 +218,7 @@ int snd_pcm_hw_params_malloc(snd_pcm_hw_params_t **p) { *p = &hwp; return 0; }
 void snd_pcm_hw_params_free(snd_pcm_hw_params_t *p) { (void)p; }
 int snd_pcm_hw_params_any(snd_pcm_t *pcm, snd_pcm_hw_params_t *p) { (void)pcm; (void)p; return 0; }
 int snd_pcm_hw_params_set_access(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_access_t a) { (void)pcm; (void)p; (void)a; return 0; }
-int snd_pcm_hw_params_set_format(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_format_t f) { (void)pcm; (void)p; (void)f; return 0; }
+int snd_pcm_hw_params_set_format(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_format_t f) { (void)p; pcm->wide = f == SND_PCM_FORMAT_S32_LE; assert(pcm->wide == pcm->usb || (jack_wide && !pcm->bt)); return 0; }
 int snd_pcm_hw_params_set_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned c) { (void)pcm; (void)p; (void)c; return 0; }
 int snd_pcm_hw_params_set_rate_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned *r, int *dir) { (void)pcm; (void)p; (void)dir; if (!jack_now) *r = RATE; return 0; }
 int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_uframes_t *v) { (void)p; pcm->buf = (long)*v; return 0; }
@@ -194,6 +226,7 @@ int snd_pcm_hw_params_set_period_size_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *
 int snd_pcm_hw_params(snd_pcm_t *pcm, snd_pcm_hw_params_t *p)
 {
     (void)p;
+    if (refuse_wide && pcm->wide) { pcm->st = SND_PCM_STATE_OPEN; return -EINVAL; }
     if (fail_setup > 0) { fail_setup--; pcm->st = SND_PCM_STATE_OPEN; return -ENOMEM; }   /* as ALSA leaves a set-up that failed */
     pcm->st = SND_PCM_STATE_SETUP;
     return 0;
@@ -213,6 +246,12 @@ snd_pcm_t *snd_async_handler_get_pcm(snd_async_handler_t *h) { (void)h; return N
 static volatile int src_playing = 1;
 static long src_next;                   /* the index the next music frame carries */
 static int16_t src_buf[2][1024 * 2];
+static uint16_t src_low[2][1024 * 2];   /* the bits under them, for a DAC of 24 (pcm_low.h) */
+struct pcm_low_plane pcm_low_planes[PCM_LOW_PLANES] = { [PCM_LOW_MIXER] = { (const char *)src_buf, sizeof src_buf, src_low[0] } };
+volatile bool pcm_low_on;
+static bool dsp_low;
+void pcm_low_set(bool on) { pcm_low_on = on; }
+void dsp_sample_output_low(bool on) { dsp_low = on; }
 static int src_k;
 bool pcm_play_dma_complete_callback(enum pcm_dma_status status, const void **addr, size_t *size)
 {
@@ -225,6 +264,7 @@ bool pcm_play_dma_complete_callback(enum pcm_dma_status status, const void **add
             long v = src_next++;
             b[2 * i] = (int16_t)((v & 0x7fff) + 1);
             b[2 * i + 1] = (int16_t)(v >> 15);
+            src_low[src_k][2 * i] = LOW_OF(v, 0); src_low[src_k][2 * i + 1] = LOW_OF(v, 1);
         }
         else b[2 * i] = b[2 * i + 1] = 0;
     }
@@ -413,6 +453,94 @@ int main(void)
         pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
         assert(jack->st == SND_PCM_STATE_RUNNING || jack->st == SND_PCM_STATE_PREPARED);
         printf("PASS: a stream the system slept under is resumed and plays on (%ld ms).\n", back_ms);
+        /* ---- USB-C earphones: a card with no volume of its own ---- */
+        pcm_play_lock(); pcm_play_dma_stop(); pcm_sampr = 44100; pcm_play_unlock();
+        assert(!hiby_pcm_on_usb());
+        pcm_alsa_usb_width(24);
+        assert(pcm_alsa_switch_playback_device("plughw:1,0") == 0 && dev != jack && dev->usb && dev->wide && hiby_pcm_on_usb());
+        struct fake_pcm *ear = dev;
+        pcm_play_lock(); src_next = 0; pcm_play_dma_start(first, 0); pcm_play_unlock();
+        wait_ms(300);
+        assert(usb_peak == 0);
+        printf("PASS: USB-C earphones start silent, until their own level is told.\n");
+        pcm_alsa_usb_volume(0, 0);
+        wait_ms(1500);                   /* the glide up is heard, past the queue: its samples carry no index */
+        pthread_mutex_lock(&dev_lock); usb_wrong = 0; usb_check = true; heard_last = -1; heard_jumps = heard_repeats = 0; expect_from = -1; pthread_mutex_unlock(&dev_lock);
+        h0 = heard_count();
+        for (int i = 0; i < 40 && heard_count() < h0 + RATE / 2; i++) wait_ms(25);
+        assert(heard_count() >= h0 + RATE / 2 && usb_wrong == 0 && pcm_low_on && dsp_low && heard_jumps == 0 && heard_repeats == 0);
+        usb_check = false;
+        printf("PASS: at full volume every sample reaches a 24-bit DAC bit for bit, the bits under the 16 with it.\n");
+        /* one of 16 bits gets the song as the DSP rounds it */
+        assert(pcm_alsa_switch_playback_device("plughw:0,0") == 0 && !pcm_low_on && !dsp_low && !frames_low);
+        pcm_alsa_usb_width(16);
+        assert(pcm_alsa_switch_playback_device("plughw:1,0") == 0 && !pcm_low_on && !dsp_low);
+        pcm_alsa_usb_volume(0, 0);
+        pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
+        wait_ms(1500); usb_wrong = 0; usb_check = true; wait_ms(300); usb_check = false;
+        assert(usb_wrong == 0);
+        assert(pcm_alsa_switch_playback_device("plughw:0,0") == 0);
+        pcm_alsa_usb_width(24);
+        assert(pcm_alsa_switch_playback_device("plughw:1,0") == 0 && pcm_low_on && dsp_low);
+        ear = dev; pcm_alsa_usb_volume(0, 0);
+        pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
+        printf("PASS: a 16-bit one gets 16 bits, and the wider sound comes and goes with the DAC.\n");
+
+        /* the level itself, on the samples */
+        int16_t loud[256 * 2]; int32_t *keep = usb_wide, out[256 * 2];
+        for (int i = 0; i < 512; i++) loud[i] = i & 1 ? -32768 : 32767;
+        pcm_play_lock(); usb_wide = out;
+        for (int db = 0; db >= -1200; db -= 5)
+        {
+            pcm_alsa_usb_volume(db, db);
+            for (int i = 0; i < 16; i++) hiby_usb_widen(loud, NULL, 256);
+            double want = db <= -1200 ? 0 : 32767.0 * 65536 * exp(db / 200.0 * log(10));
+            assert(fabs(out[510] - want) <= want * 1e-3 + 1 && (db < 0 || (out[510] == 32767 * 65536 && out[511] == INT32_MIN)));
+        }
+        pcm_alsa_usb_volume(-1200, -1200); for (int i = 0; i < 16; i++) hiby_usb_widen(loud, NULL, 256);
+        pcm_alsa_usb_volume(0, 0); hiby_usb_widen(loud, NULL, 256);
+        for (int i = 2, last = out[0]; i < 512; last = out[i], i += 2) assert(out[i] - last >= 0 && out[i] - last <= INT32_MAX / 64);
+        usb_bits = 16;                   /* a 16-bit card: the average keeps what the cut would lose */
+        pcm_alsa_usb_volume(-600, -600);
+        for (int i = 0; i < 512; i++) loud[i] = 1500;      /* 1.5 of its steps, once turned down */
+        for (int i = 0; i < 16; i++) hiby_usb_widen(loud, NULL, 256);
+        double sum = 0; long n16 = 0;
+        for (int k = 0; k < 400; k++) { hiby_usb_widen(loud, NULL, 256); for (int i = 0; i < 512; i++, n16++) sum += out[i] >> 16; }
+        printf("a sample of 1.5 on a 16-bit card: %.3f on average\n", sum / n16);
+        assert(fabs(sum / n16 - 1.5) < 0.02);
+        usb_bits = 24; pcm_alsa_usb_volume(0, 0); usb_wide = keep; usb_gain_now[0] = usb_gain_now[1] = HIBY_USB_UNITY; pcm_play_unlock();
+        printf("PASS: their volume is right from 0 to -120 dB, glides, and is dithered for a 16-bit card.\n");
+
+        /* pulled out while it plays: nothing hangs, and the jack takes over */
+        usb_gone = 1; wait_ms(100);
+        assert(ear->st == SND_PCM_STATE_DISCONNECTED);
+        t1 = now_us();
+        assert(pcm_alsa_switch_playback_device("plughw:0,0") == 0 && dev != ear && !dev->usb && !hiby_pcm_on_usb());
+        pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
+        assert(now_us() - t1 < 500000);
+        h0 = heard_count();
+        for (int i = 0; i < 40 && heard_count() < h0 + RATE / 10; i++) wait_ms(25);
+        assert(heard_count() >= h0 + RATE / 10);
+        /* gone between being found and being opened */
+        assert(pcm_alsa_switch_playback_device("plughw:1,0") == -1 && !dev->usb && !hiby_pcm_on_usb());
+        assert(pcm_alsa_switch_playback_device("plughw:0,0") == 0);
+        printf("PASS: earphones pulled out while playing: the jack is back at once.\n");
+        /* a computer's DAC: the jack in more than 16 bits, and back */
+        pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
+        assert(!dev->wide && pcm_alsa_jack_wide(true) && dev->wide && !dev->usb && pcm_low_on && jack_asked == 1);
+        pcm_play_lock(); pcm_play_dma_start(first, 0); pcm_play_unlock();
+        wait_ms(400); usb_wrong = 0; usb_check = true; h0 = heard_count();
+        for (int i = 0; i < 40 && heard_count() < h0 + RATE / 4; i++) wait_ms(25);
+        usb_check = false; assert(heard_count() >= h0 + RATE / 4 && usb_wrong == 0);
+        assert(!pcm_alsa_jack_wide(false) && !dev->wide && !pcm_low_on && !usb_wide && !frames_low);
+        refuse_wide = 1;                 /* says it can, and then will not */
+        assert(!pcm_alsa_jack_wide(true) && !dev->wide && snd_pcm_state(dev) != SND_PCM_STATE_OPEN);
+        refuse_wide = 0; pcm_alsa_jack_wide(false);
+        jack_bits = 0; jack_takes = 16;  /* an older driver */
+        assert(!pcm_alsa_jack_wide(true) && !dev->wide && jack_asked == 2);
+        pcm_alsa_jack_wide(false);
+        jack = dev;
+        printf("PASS: a computer's sound reaches the jack bit for bit in 24 bits; a card that takes 16 or refuses gets 16.\n");
         /* back to the headphones for what follows */
         pcm_play_lock(); pcm_play_dma_stop(); pcm_play_unlock();
         mixer_playing = false; jack_now = 0; pcm_sampr = 44100;

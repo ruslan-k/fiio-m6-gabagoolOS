@@ -37,5 +37,5 @@ PY
 )
 [ "${SLOPPY_ASAN:-0}" = 1 ] && flags="$flags -fsanitize=address -fno-omit-frame-pointer"
 eval "clang $flags \"$test_dir/cover_later_test.c\" \"$repo/apps/recorder/jpeg_load.c\" \"$repo/apps/recorder/resize.c\" \"$repo/apps/recorder/bmp.c\" \"$repo/firmware/common/linked_list.c\" \
-    \"$test_dir/cover_later_stubs.c\" -o \"$work/cover-later-test\"" 2> "$work/build.log" || { grep -E "error|Undefined|duplicate|ld:|\"_" "$work/build.log" | head -40; exit 1; }
+    \"$repo/apps/sloppy/sloppy_stream.c\" \"$test_dir/cover_later_stubs.c\" -o \"$work/cover-later-test\"" 2> "$work/build.log" || { grep -E "error|Undefined|duplicate|ld:|\"_" "$work/build.log" | head -40; exit 1; }
 "$work/cover-later-test" "$work/cover.jpg" "$work/song.bin"

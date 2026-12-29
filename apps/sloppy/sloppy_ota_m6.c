@@ -1,7 +1,62 @@
 /* M6 has no GabagoolOS update format or rollback path. Never run the
- * R1 updater: its hard-coded .rockbox/rockbox.r1 is not this target. */
+ * R1 updater: its hard-coded .rockbox/rockbox.r1 is not this target.
+ * sl_ota_signed() is still provided via dlopen'd OpenSSL for Add-on store
+ * list signature verification (sloppy_addon.c). */
+#include <dlfcn.h>
+#include <pthread.h>
 #include <string.h>
 #include "sloppy_ota.h"
+
+#define M6_OTA_ED25519 1087 /* EVP_PKEY_ED25519 */
+static struct {
+    bool tried, ok;
+    void *(*ctx_new)(void);
+    void (*ctx_free)(void *);
+    void *(*raw_pub)(int, void *, const unsigned char *, size_t);
+    void (*pkey_free)(void *);
+    int (*dv_init)(void *, void **, const void *, void *, void *);
+    int (*dv)(void *, const unsigned char *, size_t, const unsigned char *, size_t);
+} m6_cr;
+static pthread_mutex_t m6_cr_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool m6_cr_load(void)
+{
+    pthread_mutex_lock(&m6_cr_lock);
+    if (!m6_cr.tried)
+    {
+        static const char *const libs[] = { "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so" };
+        m6_cr.tried = true;
+        void *c = NULL;
+        for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]) && !c; i++)
+            c = dlopen(libs[i], RTLD_NOW | RTLD_GLOBAL);
+        if (c)
+        {
+            *(void **)&m6_cr.ctx_new = dlsym(c, "EVP_MD_CTX_new");
+            *(void **)&m6_cr.ctx_free = dlsym(c, "EVP_MD_CTX_free");
+            *(void **)&m6_cr.raw_pub = dlsym(c, "EVP_PKEY_new_raw_public_key");
+            *(void **)&m6_cr.pkey_free = dlsym(c, "EVP_PKEY_free");
+            *(void **)&m6_cr.dv_init = dlsym(c, "EVP_DigestVerifyInit");
+            *(void **)&m6_cr.dv = dlsym(c, "EVP_DigestVerify");
+            m6_cr.ok = m6_cr.ctx_new && m6_cr.ctx_free && m6_cr.raw_pub &&
+                       m6_cr.pkey_free && m6_cr.dv_init && m6_cr.dv;
+        }
+    }
+    bool ok = m6_cr.ok;
+    pthread_mutex_unlock(&m6_cr_lock);
+    return ok;
+}
+
+bool sl_ota_signed(const unsigned char *key, const unsigned char *sig, const void *msg, size_t n)
+{
+    if (!m6_cr_load() || !key || !sig) return false;
+    void *pk = m6_cr.raw_pub(M6_OTA_ED25519, NULL, key, 32);
+    void *ctx = pk ? m6_cr.ctx_new() : NULL;
+    bool ok = ctx && m6_cr.dv_init(ctx, NULL, NULL, NULL, pk) == 1 &&
+              m6_cr.dv(ctx, sig, 64, msg, n) == 1;
+    if (ctx) m6_cr.ctx_free(ctx);
+    if (pk) m6_cr.pkey_free(pk);
+    return ok;
+}
 
 void sl_ota_boot(void) { }
 void sl_ota_lang(const char *code) { (void)code; }

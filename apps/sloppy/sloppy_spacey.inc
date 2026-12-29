@@ -24,7 +24,7 @@ static struct
     uint32_t clicks, time, last_ms;
     float hue0;                          /* this session's colours */
     int clearing;                        /* frames of the clear button's fade left */
-    uint8_t inset[SL_R_LG];              /* the rounded corners: px left unpainted, top rows down */
+    uint8_t inset[SL_R_LG_MAX];              /* the rounded corners: px left unpainted, top rows down */
     struct cfm_hist work, paint;
     uint64_t paint_us, opened_us;
     uint32_t frames;

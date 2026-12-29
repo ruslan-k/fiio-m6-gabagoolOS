@@ -36,6 +36,9 @@
 #include "talk.h"
 #include "playlist.h"
 #include "abrepeat.h"
+#ifdef HAVE_SLOPPY_UI
+#include "sloppy/sloppy_stream.h"
+#endif
 #ifdef HAVE_PLAY_FREQ
 #include "pcm_mixer.h"
 #endif
@@ -76,6 +79,9 @@
 #include "usb.h"
 #include "splash.h"
 #include "lang.h"
+#ifdef HAVE_PCM_LOW_BITS
+#include "pcm_low.h"
+#endif
 #endif
 
 /* TODO: The audio thread really is doing multitasking of acting like a
@@ -973,6 +979,16 @@ static void audio_reset_buffer_noalloc(
      * were) and never gets a page. */
     {
         size_t fill = filebuflen < AUDIO_R1_FILL_MAX ? filebuflen : AUDIO_R1_FILL_MAX;
+#ifdef HAVE_PCM_LOW_BITS
+        /* 24 bits for a USB-C DAC: in what is left, which gets its pages
+         * only while such a DAC plays. Above 96 kHz the songs give some up
+         * for it then, down to 2 MB; else those play in 16 bits. */
+        size_t low = ALIGN_UP(pcmbuf_low_size(), 16);
+        if (filebuflen - fill < low && pcm_low_on && filebuflen >= low + 2 * 1024 * 1024)
+            fill = ALIGN_DOWN(filebuflen - low, 16);
+        if (filebuflen - fill >= low)
+            pcmbuf_low_buffer((void *)ALIGN_DOWN((uintptr_t)filebuf + filebuflen - low, 16));
+#endif
         audio_fill_start = filebuf;
         audio_fill_len = fill;
         buffering_reset(filebuf, fill);
@@ -1082,6 +1098,9 @@ static int shrink_callback(int handle, unsigned hints, void* start, size_t old_s
     if (give_up)
     {
         buffer_state = AUDIOBUF_STATE_TRASHED;
+#ifdef HAVE_PCM_LOW_BITS
+        pcmbuf_low_buffer(NULL);
+#endif
         audiobuf_handle = core_free(audiobuf_handle);
         return BUFLIB_CB_OK;
     }
@@ -1117,6 +1136,9 @@ static void audio_reset_buffer(void)
 {
     if (audiobuf_handle > 0)
     {
+#ifdef HAVE_PCM_LOW_BITS
+        pcmbuf_low_buffer(NULL);
+#endif
         core_free(audiobuf_handle);
         audiobuf_handle = 0;
     }
@@ -2516,6 +2538,9 @@ static int audio_load_track(void)
 
     /* Get track name from current playlist read position */
     int fd = -1;
+#ifdef HAVE_SLOPPY_UI
+    int stream = 0;                      /* it is still coming down */
+#endif
     char path_buf[MAX_PATH + 1];
     const char *path;
 
@@ -2529,10 +2554,22 @@ static int audio_load_track(void)
             break;
 
         /* Test for broken playlists by probing for the files; and a song
-           that froze the player before is passed over like one */
-        if (file_exists(path) && !(sl_song_froze && sl_song_froze(path)))
+           that froze the player before is passed over like one. One that is
+           still coming is here once its tags are: many wait for those, the
+           screen too, so they may never have to wait for a download */
+        if (
+#ifdef HAVE_SLOPPY_UI
+            (file_exists(path) || sl_stream_ready(sl_stream_of(path))) &&
+#else
+            file_exists(path) &&
+#endif
+            !(sl_song_froze && sl_song_froze(path)))
         {
+#ifdef HAVE_SLOPPY_UI
+            fd = buf_song_open(path, &stream);
+#else
             fd = open(path, O_RDONLY);
+#endif
             if (fd >= 0)
                 break;
         }
@@ -2587,7 +2624,11 @@ static int audio_load_track(void)
         if (fd >= 0)
         {
             id3_mutex_lock();
+#ifdef HAVE_SLOPPY_UI
+            buf_song_id3(ub_id3, fd, path, 0, stream);
+#else
             get_metadata(ub_id3, fd, path);
+#endif
             id3_mutex_unlock();
         }
 
@@ -4531,6 +4572,9 @@ void audio_hard_stop(void)
 #ifdef PLAYBACK_VOICE
     voice_stop();
 #endif
+#ifdef HAVE_PCM_LOW_BITS
+    pcmbuf_low_buffer(NULL);
+#endif
     audiobuf_handle = core_free(audiobuf_handle);
 }
 
@@ -4895,6 +4939,9 @@ void audio_set_playback_frequency(unsigned int sample_rate_hz)
         if (audio_status() & (AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE))
         {
             sampr = audio_guess_frequency(audio_current_track());
+#if defined(HIBY_LINUX) && !defined(SIMULATOR)
+            sampr = hiby_pcm_play_rate(sampr);
+#endif
         }
         else
         {

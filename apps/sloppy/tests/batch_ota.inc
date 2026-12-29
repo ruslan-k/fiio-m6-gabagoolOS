@@ -431,6 +431,18 @@ static void ot_github_shape(void)
     sl_net_req_fake = kept;
     printf("PASS: updates: a redirect shaped like GitHub's (5.6 KB of head, a 900-letter link to another host) is followed; one with a sign-in is not.\n");
 }
+/* the swap's stand-ins: what is on the screen when it starts */
+static int ot_lv_swaps, ot_lv_opa, ot_lv_ret;
+static int ot_lv_swap(void)
+{
+    ot_lv_swaps++;
+    static const char say[] = "Finishing the update\xe2\x80\xa6";
+    bool banner = global_settings.sloppy_notifications != 0;
+    ot_lv_opa = banner ? (nb.id && !strcmp(lv_label_get_text(nb.title), say) ? lv_obj_get_style_opa(nb.obj, 0) : -1)
+                       : (pop.up && !strcmp(lv_label_get_text(pop.title), say) ? lv_obj_get_style_opa(pop.obj, 0) : -1);
+    assert(!sl_beat_ms);                 /* no freeze: the watchdog is held */
+    return ot_lv_ret;
+}
 static void ot_tests(void)
 {
     ot_github_shape();
@@ -501,7 +513,7 @@ static void ot_tests(void)
             { "the owner's saves", ot_sub(ot_man, "\".rockbox/rocks/ota_new.rock\"", "\".rockbox/gabagool/pet.dat\""), 0, SL_OTA_E_PATH, false },
             { "config.cfg", ot_sub(ot_man, "\".rockbox/rocks/ota_new.rock\"", "\".rockbox/config.cfg\""), 0, SL_OTA_E_PATH, false },
             { "a remove outside", ot_sub(ot_man, "\"remove\":[\".rockbox/codecs/ota_gone.codec\"]", "\"remove\":[\"Music/song.flac\"]"), 0, SL_OTA_E_PATH, false },
-            { "not a manifest", ot_sub(ot_man, "\"product\":\"GabagoolOS\"", "\"product\":\"SonixOS\""), 0, SL_OTA_E_NOTOURS, false },
+            { "not a manifest", ot_sub(ot_man, "\"product\":\"GabagoolOS\"", "\"product\":\"OtherOS\""), 0, SL_OTA_E_NOTOURS, false },
         };
         /* a file's hash wrong: the first file's first hex digit */
         {
@@ -684,6 +696,13 @@ static void ot_tests(void)
     sl_ota_test_key_set = false;
     assert(sl_ota_swap() == SL_OTA_E_NOKEY && ot_set_old());
     ot_keys();
+    {   /* a byte of the staged program lost on the card since: said, nothing swapped */
+        char p[600]; ot_path(p, sizeof p, ".rockbox/update/stage/.rockbox/rockbox.r1");
+        char c, d; FILE *f = fopen(p, "r+b"); assert(f && !fseek(f, 1000, SEEK_SET) && fread(&c, 1, 1, f) == 1); d = (char)(c ^ 4);
+        assert(!fseek(f, 1000, SEEK_SET) && fwrite(&d, 1, 1, f) == 1 && !fclose(f));
+        assert(sl_ota_swap() == SL_OTA_E_DAMAGED && ot_set_old() && !ot_there(SL_OTA_UNDO));
+        f = fopen(p, "r+b"); assert(f && !fseek(f, 1000, SEEK_SET) && fwrite(&c, 1, 1, f) == 1 && !fclose(f));
+    }
     printf("PASS: ota: checked and staged: only the files that differ, nothing in place yet, ready after a restart too.\n");
 
     /* ---- the swap, and the start after it */
@@ -1048,8 +1067,9 @@ static void ot_tests(void)
             /* Update now: Software update opens, and the download starts */
             ot_net_asked[0] = '\0';
             UA_TAP("Update now");
-            assert(!acts_open_now && npages == 2 && has_text(lv_screen_active(), "Software update") && strstr(ot_net_asked, "GabagoolOS-1.2.gbupdate"));
+            assert(!acts_open_now && npages == 2 && has_text(lv_screen_active(), "Software update"));
             ot_net_wait(); ot_wait();
+            assert(strstr(ot_net_asked, "GabagoolOS-1.2.gbupdate"));   /* the download's thread asks: looked at once it is done */
             while (npages > 1) { page_pop(); frame(300); }
             /* music playing: the question waits; the setting off: no look at all */
             memset(&up_auto, 0, sizeof up_auto); remove(UP_AUTO_FILE); sl_ota_test_force(&z);
@@ -1104,25 +1124,186 @@ static void ot_tests(void)
     /* ---- the boot menu: carried under .rockbox/bootmenu, put in through
      * HiBy's recovery (a stand-in tool and switch here), back after */
     {
-        char run[600], tool[600], flag[600], t[1400];
+        char run[600], tool[600], flag[600], parts[600], t[1400];
+        snprintf(parts, sizeof parts, "%s", OT_W "/mtd");
+        #define OT_PARTS "dev:    size   erasesize  name\\nmtd0: 00080000 00020000 \\\"uboot\\\"\\nmtd1: 00500000 00020000 \\\"kernel\\\"\\nmtd2: 02d00000 00020000 \\\"rootfs\\\"\\nmtd3: 00500000 00020000 \\\"kernel2\\\"\\nmtd4: 01800000 00020000 \\\"rootfs2\\\"\\nmtd5: 00080000 00020000 \\\"ota\\\"\\n"
+        ot_sh("printf \"" OT_PARTS "\" > '%s'", parts);
         snprintf(run, sizeof run, "%s", OT_W "/bootloader.rb");
         snprintf(tool, sizeof tool, "%s", OT_W "/bootmode.sh");
         snprintf(flag, sizeof flag, "%s", OT_W "/mtd5");
+        ot_sh("rm -rf '%s/.rockbox/bootmenu' '%s/r1.upt.before-gabagoolos'", sim_root_dir, sim_root_dir);   /* a run that stopped half way */
         ot_sh("mkdir -p '%s/.rockbox/bootmenu' && printf old > '%s' && printf 'ota:kernel' > '%s'", sim_root_dir, run, flag);
         snprintf(t, sizeof t, "#!/bin/sh\n[ \"$1\" = Recovery ] && printf '%%-256s' ota:kernel2 > '%s' || printf '%%-256s' ota:kernel > '%s'\n", flag, flag);
         ot_put(tool, t, strlen(t));
         ot_sh("chmod +x '%s' && printf 'HIBYFIRMWARE' > '%s/.rockbox/bootmenu/r1.upt' && printf 'keep me' > '%s/r1.upt'", tool, sim_root_dir, sim_root_dir);
         /* the menu inside: "new" */
         ot_sh("printf 'menu %%s\\nsize 12\\n' $(printf new | shasum -a 256 | cut -c1-64) > '%s/.rockbox/bootmenu/bootmenu.txt'", sim_root_dir);
-        const char *r0 = sl_ota_bm_running, *t0 = sl_ota_bm_tool, *f0 = sl_ota_bm_flag;
-        sl_ota_bm_running = run; sl_ota_bm_tool = tool; sl_ota_bm_flag = flag;
+        const char *r0 = sl_ota_bm_running, *t0 = sl_ota_bm_tool, *f0 = sl_ota_bm_flag, *p0 = sl_ota_bm_parts;
+        sl_ota_bm_running = run; sl_ota_bm_tool = tool; sl_ota_bm_flag = flag; sl_ota_bm_parts = parts;
+        /* no bootmenu-check.txt, so not the file's checksum: nothing could be checked, and it is not offered */
         sl_ota_boot();
         sl_ota_status(&s);
-        assert(s.bm == SL_OTA_BM_DUE);
+        assert(s.bm == SL_OTA_BM_NONE && sl_ota_bootmenu_go() == SL_OTA_E_DAMAGED && ot_is("r1.upt", "keep me", 7));
+        #define OT_NOTE "printf 'menu %%s\\nsize 12\\nsha %%s\\nfor %s\\nkernel %d\\nrootfs %d\\n' $(printf new | shasum -a 256 | cut -c1-64) $(printf HIBYFIRMWARE | shasum -a 256 | cut -c1-64) > '%s/.rockbox/bootmenu/bootmenu-check.txt'"
+        ot_sh(OT_NOTE, "hiby_r3", 3731520, 40345600, sim_root_dir);   /* another player's */
+        sl_ota_boot();
+        sl_ota_status(&s);
+        assert(s.bm == SL_OTA_BM_NONE);
+        /* a check file left from another r1.upt: not offered either */
+        ot_sh("printf 'menu %%s\\nsize 12\\nsha %%s\\nfor hiby_r1\\nkernel 1\\nrootfs 1\\n' $(printf other | shasum -a 256 | cut -c1-64) $(printf HIBYFIRMWARE | shasum -a 256 | cut -c1-64) > '%s/.rockbox/bootmenu/bootmenu-check.txt'", sim_root_dir);
+        sl_ota_boot();
+        sl_ota_status(&s);
+        assert(s.bm == SL_OTA_BM_NONE);
+        ot_sh(OT_NOTE, "hiby_r1", 3731520, 40345600, sim_root_dir);
+        sl_ota_boot();
+        sl_ota_status(&s);
+        assert(s.bm == SL_OTA_BM_DUE && !s.bm_brings_picture);
+        /* the check note says it shows the start picture: only that word, and only in a note that is whole */
+        ot_sh("printf 'picture yes\\n' >> '%s/.rockbox/bootmenu/bootmenu-check.txt'", sim_root_dir);
+        sl_ota_boot(); sl_ota_status(&s); assert(s.bm == SL_OTA_BM_DUE && s.bm_brings_picture);
+        ot_sh(OT_NOTE " && printf 'picture yes\\n' >> '%s/.rockbox/bootmenu/bootmenu-check.txt'", "hiby_r3", 1, 1, sim_root_dir, sim_root_dir);
+        sl_ota_boot(); sl_ota_status(&s); assert(s.bm == SL_OTA_BM_NONE && !s.bm_brings_picture);
+        ot_sh(OT_NOTE, "hiby_r1", 3731520, 40345600, sim_root_dir);
+        sl_ota_boot(); sl_ota_status(&s); assert(s.bm == SL_OTA_BM_DUE);
+        {   /* the question at a start: who gets it is the note's to say, and only when it is certain which boot menu runs */
+            bool asked0 = up_bm_asked; uint32_t since0 = up_since_ms; int stored0 = global_settings.sloppy_bootmenu_asked, lvl = test_level;
+            #define OT_ASK(lines) do { ot_sh(OT_NOTE, "hiby_r1", 3731520, 40345600, sim_root_dir); \
+                ot_sh("{ " lines "; } >> '%s/.rockbox/bootmenu/bootmenu-check.txt'", sim_root_dir); sl_ota_boot(); sl_ota_status(&s); } while (0)
+            /* a start: home first (6 s), then the question or none */
+            #define OT_START(want) do { up_bm_asked = false; up_bm_open = 0; up_since_ms = (sl_ms() - 5000) | 1; up_poll(); frame(300); assert(!acts_open_now); \
+                up_since_ms = (sl_ms() - 7000) | 1; up_poll(); frame(400); assert(acts_open_now == (want)); } while (0)
+            #define OT_RUNS(what) ot_sh("printf '" what "' > '%s'", run)
+            #define OT_OLDER "echo ask older; echo older $(printf first | shasum -a 256 | cut -c1-64); echo older $(printf old | shasum -a 256 | cut -c1-64)"
+            global_settings.sloppy_bootmenu_asked = 0; test_level = 80;
+            OT_ASK("echo picture yes"); assert(s.bm == SL_OTA_BM_DUE && !s.bm_ask); OT_START(false);       /* packed for nobody */
+            OT_RUNS("launcher 1.6.3"); OT_ASK(OT_OLDER); assert(s.bm == SL_OTA_BM_DUE && !s.bm_ask);
+            assert(lbf_log_has("not on the list of older ones: not asked about")); OT_START(false);         /* the launcher 1.6.3 brought; a test build or another's is the same case */
+            OT_RUNS("new"); OT_ASK(OT_OLDER); assert(s.bm == SL_OTA_BM_NONE && !s.bm_ask); OT_START(false); /* the new one runs */
+            sl_ota_bm_running = "/nonexistent/bootloader.rb"; OT_ASK(OT_OLDER);                            /* can't tell: not asked, and said */
+            assert(!s.bm_ask && lbf_log_has("can't read the one running, so not asked about")); OT_START(false);
+            sl_ota_bm_running = run; OT_RUNS("launcher 1.6.3"); OT_ASK("echo ask everyone"); assert(s.bm_ask); OT_START(true); acts_close(); frame(400);
+            up_bm_open = 0; global_settings.sloppy_bootmenu_asked = 0;
+            {   /* packed for everyone, as every release with a new boot menu is: each is asked once, whatever runs, but not with the new one */
+                static const char *const runs[] = { "old", "first", "launcher 1.6.3", "another's" };       /* 1.6 to 1.6.2, 1.1, 1.6.3 to 1.6.5, one not known */
+                for (unsigned i = 0; i < sizeof runs / sizeof *runs; i++)
+                {
+                    ot_sh("printf \"%s\" > '%s'", runs[i], run); OT_ASK("echo ask everyone"); assert(s.bm == SL_OTA_BM_DUE && s.bm_ask);
+                    test_level = SL_OTA_BM_BATTERY - 1; OT_START(false); assert(!up_bm_asked);               /* not on a low battery */
+                    test_level = SL_OTA_BM_BATTERY; up_poll(); frame(400);                                   /* charged since: now */
+                    assert(acts_open_now && has_text(acts, "Install the new boot menu") && has_text(acts, "Keep the card in and don't turn it off."));
+                    i_early_sheet_tap("Not now"); frame(400); up_poll(); assert(global_settings.sloppy_bootmenu_asked == s.bm_id);
+                    sl_ota_boot(); OT_START(false); OT_START(false);                                        /* answered: at no later start */
+                    s.bm_id ^= 2; sl_ota_test_force(&s); OT_START(true); i_early_sheet_tap("Not now"); frame(400); up_poll();   /* a later boot menu: once again */
+                    OT_START(false);
+                    global_settings.sloppy_bootmenu_asked = 0; test_level = 80;
+                }
+                const char *tool = sl_ota_bm_tool, *parts = sl_ota_bm_parts;                               /* where the install would be refused: not asked */
+                sl_ota_bm_tool = "/nonexistent/tool"; sl_ota_boot(); sl_ota_status(&s); assert(s.bm == SL_OTA_BM_DUE && !s.bm_ask); OT_START(false); sl_ota_bm_tool = tool;
+                sl_ota_bm_parts = "/nonexistent/mtd"; sl_ota_boot(); sl_ota_status(&s); assert(!s.bm_ask && lbf_log_has("can't install it, so not asked about")); OT_START(false); sl_ota_bm_parts = parts;
+                OT_RUNS("new"); OT_ASK("echo ask everyone"); assert(s.bm == SL_OTA_BM_NONE && !s.bm_ask); OT_START(false);
+            }
+            for (int first = 0; first < 2; first++)                                                        /* each older one on the list */
+            {
+                if (first) OT_RUNS("first"); else OT_RUNS("old");
+                OT_ASK(OT_OLDER); assert(s.bm == SL_OTA_BM_DUE && s.bm_ask && s.bm_id && lbf_log_has("an older one of ours: asked about"));
+                OT_START(true); assert(has_text(acts, "Install the new boot menu"));
+                up_poll(); assert(!global_settings.sloppy_bootmenu_asked);                                  /* only shown: a restart now asks again */
+                acts_close(); frame(400); up_bm_open = 0;
+                OT_START(true);
+                test_level = SL_OTA_BM_BATTERY - 1; i_early_sheet_tap("Install now"); up_poll();             /* the switch's own checks: half a battery */
+                assert(!acts_open_now && !up_leaving && !global_settings.sloppy_bootmenu_asked && has_text(lv_layer_top(), "Charge to 50% first."));
+                test_level = 80; frame(5000);
+                OT_START(true);
+                if (first) lv_obj_send_event(acts_scrim, LV_EVENT_CLICKED, NULL); else i_early_sheet_tap("Not now");
+                frame(400); up_poll(); assert(!acts_open_now && !up_leaving && global_settings.sloppy_bootmenu_asked == s.bm_id);
+                up_poll(); frame(400); assert(!acts_open_now);
+                sl_ota_boot(); OT_START(false); OT_START(false);                                            /* answered: at no start again */
+                s.bm_id ^= 2; sl_ota_test_force(&s); OT_START(true); acts_close(); frame(400); up_bm_open = 0; /* another boot menu is asked about */
+                s.bm_id ^= 2; s.bm = SL_OTA_BM_FAILED; sl_ota_test_force(&s); OT_START(true);                /* one tried that did not take is always said */
+                assert(has_text(acts, "The boot menu didn't install")); acts_close(); frame(400);
+                global_settings.sloppy_bootmenu_asked = 0;
+            }
+            /* yes: the switch's way, with its whole-screen words, and its checks (a damaged file here) */
+            ot_sh("printf 'HIBYFIRMWARX' > '%s/.rockbox/bootmenu/r1.upt'", sim_root_dir); sl_ota_boot(); OT_START(true);
+            i_early_sheet_tap("Install now"); assert(up_leaving == sl_ota_bootmenu_go && up_bm_cover && has_text(up_bm_cover, "don't turn the player off"));
+            for (int k = 0; k < 20 && up_leaving; k++) frame(100);
+            assert(!up_leaving && !up_bm_cover && !up_restarting && ot_is("r1.upt", "keep me", 7) && !ot_there(".rockbox/bootmenu/moved"));
+            ot_sh("printf 'HIBYFIRMWARE' > '%s/.rockbox/bootmenu/r1.upt'", sim_root_dir); frame(5000);
+            up_bm_asked = asked0; up_bm_open = 0; up_since_ms = since0; global_settings.sloppy_bootmenu_asked = stored0; test_level = lvl;
+            OT_RUNS("old"); ot_sh(OT_NOTE, "hiby_r1", 3731520, 40345600, sim_root_dir);
+            sl_ota_boot(); sl_ota_status(&s); assert(s.bm == SL_OTA_BM_DUE && !s.bm_ask);
+            printf("PASS: a new boot menu is asked about at a start only where an older one of ours runs (or for everyone, or nobody, as packed); the 1.6.3 launcher, the new one and an unknown one are not; answered once it stays answered; one that did not install is always said\n");
+        }
         update_page(); frame(300);
         assert(has_text(lv_screen_active(), sl_tr("Install the boot menu")));
         page_pop(); frame(300);
+        {   /* the swap holds the screen for seconds: the words are up, whole, before it starts */
+            int notes = global_settings.sloppy_notifications;
+            for (int on = 0; on < 2; on++)              /* as a pill, and as the notifications' banner */
+            {
+                int rb = test_reboots, n0 = ot_lv_swaps;
+                global_settings.sloppy_notifications = on;
+                ot_lv_ret = SL_OTA_E_CARD; sl_beat_ms = 1;
+                up_leave(ot_lv_swap); assert(ot_lv_swaps == n0 && up_leaving);
+                up_leave(ot_lv_swap);                   /* tapped twice: once */
+                for (int i = 0; i < 24; i++) frame(50);
+                if (ot_lv_opa != LV_OPA_COVER) printf("update: notifications %d: the words at %d of 255, %d swaps\n", on, ot_lv_opa, ot_lv_swaps - n0);
+                assert(ot_lv_swaps == n0 + 1 && ot_lv_opa == LV_OPA_COVER && !up_leaving && !up_restarting && test_reboots == rb);   /* it failed: stays, says so */
+                ot_wait();                              /* and looks at the card again */
+                ot_lv_ret = 0; up_leave(ot_lv_swap);    /* tried again at once, the warning still up */
+                for (int i = 0; i < 24; i++) frame(50);
+                assert(ot_lv_swaps == n0 + 2 && ot_lv_opa == LV_OPA_COVER && up_restarting && test_reboots == rb + 1);
+                assert(lbf_log_has("update: restarting"));   /* or the next start takes it for a crash */
+                up_restarting = false; nbanner_hide_now(); pop_hide_now(); frame(100);
+            }
+            global_settings.sloppy_notifications = notes;
+            printf("PASS: an update's last step says so on the screen before the files are changed over, once, and is no freeze\n");
+        }
+        /* checked before anything moves, each on its own: nothing on the card or in HiBy's switch changes */
+        #define OT_BM_UNTOUCHED() do { char fb_[12] = { 0 }; FILE *ff_ = fopen(flag, "r"); assert(ff_ && fread(fb_, 1, 10, ff_) == 10 && !strcmp(fb_, "ota:kernel")); \
+            fclose(ff_); assert(ot_there(".rockbox/bootmenu/r1.upt") && ot_is("r1.upt", "keep me", 7) && !ot_there(".rockbox/bootmenu/moved")); } while (0)
+        ot_sh("printf 'HIBYFIRMWARX' > '%s/.rockbox/bootmenu/r1.upt'", sim_root_dir);        /* the right size, a byte wrong */
+        assert(sl_ota_bootmenu_go() == SL_OTA_E_DAMAGED); OT_BM_UNTOUCHED();
+        ot_sh("printf 'HIBYFIRMWARE' > '%s/.rockbox/bootmenu/r1.upt'", sim_root_dir);
+        ot_sh(OT_NOTE, "hiby_r1", 3731520, 0x2d00000 + 1, sim_root_dir);                      /* larger than its place */
+        assert(sl_ota_bootmenu_go() == SL_OTA_E_NOTOURS); OT_BM_UNTOUCHED();
+        ot_sh(OT_NOTE, "hiby_r1", 3731520, 40345600, sim_root_dir);
+        ot_sh("grep -v rootfs2 '%s' > '%s.x' && mv '%s.x' '%s'", parts, parts, parts, parts);   /* no recovery system to come back by */
+        assert(sl_ota_bootmenu_go() == SL_OTA_E_NOTOURS); OT_BM_UNTOUCHED();
+        ot_sh("printf \"" OT_PARTS "\" > '%s'", parts);
+        /* 50% of battery, charger or not */
+        {   int lvl = test_level; test_level = SL_OTA_BM_BATTERY - 1;
+            up_bm_go(); OT_BM_UNTOUCHED();
+            test_level = lvl; }
+        /* the same from the page: a damaged file is said in words, and the screen that says to leave it be goes */
+        ot_sh("printf 'HIBYFIRMWARX' > '%s/.rockbox/bootmenu/r1.upt'", sim_root_dir);
+        frame(6000);                     /* the battery's word goes first */
+        {   int lvl = test_level; test_level = 80;
+            up_bm_go(); assert(up_bm_cover && up_leaving);
+            for (int k = 0; k < 30 && up_leaving; k++) frame(100);
+            assert(!up_bm_cover && !up_leaving && !up_restarting); frame(100);
+            assert(has_text(lv_layer_top(), "The boot menu file is damaged") && has_text(lv_layer_top(), "Nothing was changed")); OT_BM_UNTOUCHED();
+            frame(6000); test_level = lvl; }
+        ot_sh("printf 'HIBYFIRMWARE' > '%s/.rockbox/bootmenu/r1.upt'", sim_root_dir);
+        /* whether the menu running shows pictures is asked of the program itself, wherever in it the mark lies */
+        assert(!s.bm_picture);
+        ot_sh("(head -c %d /dev/zero; printf /data/mnt/sd_0/.rockbox/gabagool/bootlogo.rgb565; head -c 500 /dev/zero) > '%s'", 32768 - 40, run);
+        sl_ota_boot(); sl_ota_status(&s); assert(s.bm_picture);
+        /* and the day it was built, from its version text, with or without a commit, across two reads too */
+        static const struct { int at; const char *txt, *day; } built[] = { { 900, "-261219", "2026-12-19" }, { 32768 - 5, "42c2ffff8-261225", "2026-12-25" },
+            { 32768 - 11, "42c2ffff8M-261225", "2026-12-25" }, { 700, "-261399", "" }, { 700, "x-261219", "" }, { 700, "-2612199", "" } };
+        for (int k = 0; k < (int)ARRAYLEN(built); k++) {
+            ot_sh("(head -c %d /dev/zero; printf %%s '%s'; head -c 500 /dev/zero) > '%s'", built[k].at, built[k].txt, run);
+            sl_ota_boot(); sl_ota_status(&s); assert(!strcmp(s.bm_built, built[k].day)); }
+        ot_sh("printf old > '%s'", run);
+        sl_ota_boot(); sl_ota_status(&s); assert(!s.bm_picture && !s.bm_built[0] && s.bm == SL_OTA_BM_DUE);
+        /* the update that brought the new one moved the old one's file into prev/: kept beside the new one */
+        ot_sh("mkdir -p '%s/.rockbox/update/prev/.rockbox/bootmenu' && printf OLDFIRMWARE > '%s/.rockbox/update/prev/.rockbox/bootmenu/r1.upt'", sim_root_dir, sim_root_dir);
+        ot_sh("printf 'menu %%s\\nsize 11\\n' $(printf old | shasum -a 256 | cut -c1-64) > '%s/.rockbox/update/prev/.rockbox/bootmenu/bootmenu.txt'", sim_root_dir);
         assert(sl_ota_bootmenu_go() == SL_OTA_OK);
+        assert(ot_is(".rockbox/bootmenu/r1.upt.previous", "OLDFIRMWARE", 11) && ot_there(".rockbox/bootmenu/bootmenu.txt.previous")
+               && ot_is(".rockbox/update/prev/.rockbox/bootmenu/r1.upt", "OLDFIRMWARE", 11));
+        ot_sh("rm -rf '%s/.rockbox/update/prev/.rockbox/bootmenu'", sim_root_dir);
         assert(ot_is("r1.upt", "HIBYFIRMWARE", 12) && ot_is("r1.upt.before-gabagoolos", "keep me", 7));
         assert(!ot_there(".rockbox/bootmenu/r1.upt") && ot_there(".rockbox/bootmenu/moved"));
         { FILE *ff = fopen(flag, "r"); char fb[12] = { 0 }; assert(ff && fread(fb, 1, 11, ff) == 11 && !strcmp(fb, "ota:kernel2")); fclose(ff); }
@@ -1135,7 +1316,11 @@ static void ot_tests(void)
         /* an install that did not take: said, and offered again */
         ot_sh("printf old > '%s'", run);
         sl_ota_boot();
-        assert(sl_ota_bootmenu_go() == SL_OTA_OK);
+        /* a card with room for the old file but not much after it: the install goes on without keeping it */
+        ot_sh("cd '%s/.rockbox'; mkdir -p update/prev/.rockbox/bootmenu; mv bootmenu/r1.upt.previous update/prev/.rockbox/bootmenu/r1.upt; mv bootmenu/bootmenu.txt.previous update/prev/.rockbox/bootmenu/bootmenu.txt", sim_root_dir);
+        sl_ota_free_fake = 11 + (32 << 20) - 1;
+        assert(sl_ota_bootmenu_go() == SL_OTA_OK && !ot_there(".rockbox/bootmenu/r1.upt.previous") && ot_is(".rockbox/update/prev/.rockbox/bootmenu/r1.upt", "OLDFIRMWARE", 11));
+        sl_ota_free_fake = -1; ot_sh("rm -rf '%s/.rockbox/update/prev/.rockbox/bootmenu'", sim_root_dir);
         sl_ota_boot();
         sl_ota_status(&s);
         assert(s.bm == SL_OTA_BM_FAILED && ot_there(".rockbox/bootmenu/r1.upt") && !ot_there("r1.upt"));
@@ -1148,10 +1333,10 @@ static void ot_tests(void)
         sl_ota_boot();
         sl_ota_status(&s);
         assert(s.bm == SL_OTA_BM_NONE);
-        sl_ota_bm_running = r0; sl_ota_bm_tool = t0; sl_ota_bm_flag = f0;
+        sl_ota_bm_running = r0; sl_ota_bm_tool = t0; sl_ota_bm_flag = f0; sl_ota_bm_parts = p0;
         ot_sh("rm -rf '%s/.rockbox/bootmenu' '%s/r1.upt.before-gabagoolos'", sim_root_dir, sim_root_dir);
         sl_ota_boot();
-        printf("PASS: ota: boot menu: offered when the one running differs, r1.upt to the top and HiBy's recovery chosen, back home after; a failed install is offered again; a switch that will not move changes nothing.\n");
+        printf("PASS: ota: boot menu: offered when the one running differs, r1.upt to the top and HiBy's recovery chosen, back home after; a failed install is offered again; a switch that will not move changes nothing. Before anything moves: no check file or one of another r1.upt, another player's file, a damaged one, one that does not fit, no recovery system or under half a battery stop it; the menu running is kept.\n");
     }
 
     /* ---- tidy: the card as it was */

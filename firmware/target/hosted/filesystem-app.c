@@ -105,6 +105,12 @@ static const char *handle_special_links(const char* link, unsigned flags,
     for (int i = 1; i < NUM_VOLUMES; i++)
     {
         len = get_volume_name(i, vol_string);
+        /* Before init_volume_names() a volume has no name, and an empty name is
+         * found at the start of every path: until then each file asked for was
+         * looked for on the other drive (the start picture at power-on, the
+         * log's first line). No name yet: no link. */
+        if (len <= 0)
+            continue;
         /* link might be passed with or without HOME_DIR expanded. To handle
          * both perform substring matching (VOL_NAMES is unique enough) */
         const char *begin = strstr(link, vol_string);

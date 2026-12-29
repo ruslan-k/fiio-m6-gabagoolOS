@@ -26,6 +26,9 @@
 #include "dsp_proc_entry.h"
 #include "dsp-util.h"
 #include <string.h>
+#ifdef HAVE_PCM_LOW_BITS
+#include "pcm_low.h"
+#endif
 
 #if 0
 #include <debug.h>
@@ -165,6 +168,51 @@ void sample_output_dithered(struct sample_io_data *this,
     while (--count > 0);
 }
 
+#ifdef HAVE_PCM_LOW_BITS
+static bool low_bits; /* a DAC of more than 16 bits plays */
+
+/* The word and, beside it, the 16 bits under it: cut, not rounded, as the
+   rest of the sample is still there */
+static void sample_output_low(struct sample_io_data *this,
+                              struct dsp_buffer *src, struct dsp_buffer *dst)
+{
+    uint16_t *low = pcm_low_of(dst->p16out);
+    int channels = src->format.num_channels;
+    int shift = 16 - src->format.output_scale;
+
+    if (!low || shift < 0)
+    {
+        (channels > 1 ? sample_output_stereo : sample_output_mono)(this, src, dst);
+        if (low)
+            memset(low, 0, this->outcount * 2 * sizeof (int16_t));
+        return;
+    }
+
+    for (int ch = 0; ch < 2; ch++)
+    {
+        const int32_t *s = src->p32[channels > 1 ? ch : 0];
+        const int32_t max = INT32_MAX >> shift, min = INT32_MIN >> shift;
+        int16_t *d = &dst->p16out[ch];
+        uint16_t *l = &low[ch];
+
+        for (int i = this->outcount; i > 0; i--, d += 2, l += 2)
+        {
+            int32_t v = *s++;
+            v = v > max ? INT32_MAX : v < min ? INT32_MIN : (int32_t)((uint32_t)v << shift);
+            *d = v >> 16;
+            *l = v & 0xffff;
+        }
+    }
+}
+
+void dsp_sample_output_low(bool on)
+{
+    low_bits = on;
+    /* Force format update */
+    ((struct sample_io_data *)dsp_get_config(CODEC_IDX_AUDIO))->output_version = 0;
+}
+#endif /* HAVE_PCM_LOW_BITS */
+
 /* Initialize the output function for settings and format */
 void dsp_sample_output_format_change(struct sample_io_data *this,
                                      struct sample_format *format)
@@ -188,6 +236,10 @@ void dsp_sample_output_format_change(struct sample_io_data *this,
     DSP_PRINT_FORMAT(DSP Output, *format);
 
     this->output_samples = fns[dither ? 1 : 0][channels - 1];
+#ifdef HAVE_PCM_LOW_BITS
+    if (low_bits && dsp_get_id((void *)this) == CODEC_IDX_AUDIO)
+        this->output_samples = sample_output_low; /* nothing is cut off to dither */
+#endif
     this->output_version = format->version;
 }
 

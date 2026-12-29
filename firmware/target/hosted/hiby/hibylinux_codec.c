@@ -517,6 +517,15 @@ void audiohw_set_volume(int vol_l, int vol_r)
     vol_l_hw = vol_l;
     vol_r_hw = vol_r;
 
+#if defined(HAVE_SLOPPY_UI) && defined(HIBY_R1)
+    /* sound out over USB-C (output 3): on the samples; the jack keeps its own */
+    if (global_status.sloppy_volume_on_bt == 3)
+    {
+        pcm_alsa_usb_volume(vol_l, vol_r);
+        return;
+    }
+#endif
+
     l = -vol_l/5;
     r = -vol_r/5;
 #ifdef HAVE_SLOPPY_UI

@@ -161,7 +161,7 @@ static int64_t getsonglength(int fd, struct mp3entry *entry)
 bool get_mp3_metadata(int fd, struct mp3entry *entry)
 {
     entry->title = NULL;
-    entry->filesize = filesize(fd);
+    entry->filesize = sl_meta_filesize(fd);
     entry->id3v1len = getid3v1len(fd);
     entry->id3v2len = getid3v2len(fd);
 

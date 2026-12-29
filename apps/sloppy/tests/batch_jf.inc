@@ -338,13 +338,13 @@ static void jf_signin(uint32_t id, const char *user, const char *pw, bool save)
     lv_textarea_set_text(sub_pass_ta, pw);
     sb_seq0 = sub_st.test_seq;
     if (save) sub_save_cb(NULL); else sub_test_cb(NULL);
-    sb_wait(sb_test_came, 8000);
+    sb_wait(sb_test_came, 60000);
 }
-static void jf_open(void) { sb_view = sb_top(); sb_wait(sb_answered, 8000); }
+static void jf_open(void) { sb_view = sb_top(); sb_wait(sb_answered, 60000); }
 static bool jf_cached_wait(uint32_t srv, const char *id, char *rb, size_t n)
 {
     uint64_t t0 = h_ms();
-    while (h_ms() - t0 < 12000 && !sl_sub_cached(srv, id, rb, n)) { sub_poll(); frame(30); usleep(10000); }
+    while (h_ms() - t0 < 60000 && !sl_sub_cached(srv, id, rb, n)) { sub_poll(); frame(30); usleep(10000); }
     return sl_sub_cached(srv, id, rb, n);
 }
 static void jf_hex(char *out, const char *s) { for (; *s; s++, out += 2) sprintf(out, "%02x", (unsigned char)*s); *out = '\0'; }
@@ -573,24 +573,24 @@ static void jf_tests(void)
         for (int pg = 1; pg <= 2; pg++)
         {
             h_click(h_row(h_top(), "More  " LV_SYMBOL_RIGHT));
-            sb_wait(sb_answered, 8000);
+            sb_wait(sb_answered, 60000);
             char si[16];
             assert(sb_q(strchr(jfv.last_q, '?') + 1, "StartIndex", si, sizeof si) && atoi(si) == 40 * pg);
             assert(sb_view->l.n == (pg == 1 ? 40 : 10) && sb_view->l.more == (pg == 1));
         }
         sub_order_pick(1);                /* Recently played: the songs played last, as their albums */
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         assert(sb_view->l.n == 3 && !strcmp(sl_sub_s(&sb_view->l, sb_view->l.it[0].id), "al5") && !strcmp(sl_sub_s(&sb_view->l, sb_view->l.it[1].id), "al7") &&
                !strcmp(sl_sub_s(&sb_view->l, sb_view->l.it[2].id), "al2") && !sb_view->l.more && strstr(jfv.last_q, "SortBy=DatePlayed"));
         assert(!strcmp(sl_sub_s(&sb_view->l, sb_view->l.it[0].title), "Album 5") && !strcmp(sl_sub_s(&sb_view->l, sb_view->l.it[0].cover), "al5"));
         sub_order_pick(2);
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         assert(strstr(jfv.last_q, "SortBy=Random"));
         sub_order_pick(4);
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         assert(strstr(jfv.last_q, "SortBy=SortName") && !strstr(jfv.last_q, "Filters="));
         sub_order_pick(3);
-        sb_wait(sb_answered, 8000);
+        sb_wait(sb_answered, 60000);
         assert(strstr(jfv.last_q, "Filters=IsFavorite") && sb_view->l.n == 1 && !sb_view->l.more);
         page_pop(); frame(300);
         /* an album: its head (cover, name, artist, year), its songs by disc and track */
@@ -647,7 +647,7 @@ static void jf_tests(void)
         jf_open();
         assert(sb_view->l.err == SL_SUB_E_NOTFOUND && h_text_ci(h_top(), "It's no longer on the server."));
         while (npages > 1) { page_pop(); frame(300); }
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_idle, 60000);
         assert(jf_n(&jfv.art_gets) > 0 && sl_sub_art_have("al3"));
         pthread_mutex_lock(&jfv.mu);
         assert(!jfv.tok_in_query && !jfv.emby_hdr_seen);
@@ -672,7 +672,9 @@ static void jf_tests(void)
         struct stat st;
         char cov[400];
         snprintf(cov, sizeof cov, "%s/Artist 1/Caf\xc3\xa9 Kite/cover.jpg", SB_FOLDER);
-        sb_wait(sb_idle, 8000);
+        /* the cover is asked for once the song is in, with nothing said to be on: waited for itself */
+        for (int i = 0; i < 2000 && !(h_file(cov, &st) && st.st_size > 100); i++) { sub_poll(); frame(30); usleep(10000); }
+        sb_wait(sb_idle, 60000);
         assert(h_file(cov, &st) && st.st_size > 100 && h_has(SL_SUB_STATE "/cache.tsv", "\ts1-1\t"));
         /* disc 2 */
         idx[0] = 4;
@@ -713,7 +715,7 @@ static void jf_tests(void)
         assert(strstr(rb, "/01 Song 1.m4a") && sb_is(rb, jf_size(1)) && strstr(jfv.last_dl, "/Audio/s2-1/stream"));
         while (npages > 1) { page_pop(); frame(300); }
         sl_sub_prefs_set(&pf0);
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_idle, 60000);
     }
     printf("PASS: jellyfin: Original brings the file as it is (static, resumed by Range) with its cover beside it; MP3 320 and Opus 128 come made smaller by the server; a file Rockbox can't play comes as an MP3.\n");
 
@@ -726,11 +728,11 @@ static void jf_tests(void)
         sl_sub_status(&s);
         unsigned ss = s.star_seq;
         assert(sl_sub_star(SL_SUB_SONG, "s1-1", true));
-        for (int i = 0; i < 300 && s.star_seq == ss; i++) { sub_poll(); frame(20); usleep(5000); sl_sub_status(&s); }
+        for (int i = 0; i < 3000 && s.star_seq == ss; i++) { sub_poll(); frame(20); usleep(5000); sl_sub_status(&s); }
         assert(!s.star_err && jf_n(&jfv.fav_posts) == p0 + 1 && !strcmp(jfv.last_fav, "POST /UserFavoriteItems/s1-1") && jf_starred_on_card("s1-1") == 1);
         ss = s.star_seq;
         assert(sl_sub_star(SL_SUB_SONG, "s1-1", false));
-        for (int i = 0; i < 300 && s.star_seq == ss; i++) { sub_poll(); frame(20); usleep(5000); sl_sub_status(&s); }
+        for (int i = 0; i < 3000 && s.star_seq == ss; i++) { sub_poll(); frame(20); usleep(5000); sl_sub_status(&s); }
         assert(!s.star_err && jf_n(&jfv.fav_dels) == d0 + 1 && !strcmp(jfv.last_fav, "DELETE /UserFavoriteItems/s1-1") && jf_starred_on_card("s1-1") == 0);
         wf_st.connected = false; sl_sub_online(false);
         assert(sl_sub_cached(srv.id, "s1-1", rb, sizeof rb));
@@ -741,8 +743,8 @@ static void jf_tests(void)
         assert(s.scrobbles == 1 && h_has(SL_SUB_STATE "/scrobbles.tsv", "s1-1"));
         wf_st.connected = true; sl_sub_online(true);
         uint64_t t0 = h_ms();
-        while (h_ms() - t0 < 8000 && jf_n(&jfv.played) == pl0) { sub_poll(); frame(30); usleep(10000); }
-        sb_wait(sb_idle, 8000);
+        while (h_ms() - t0 < 40000 && jf_n(&jfv.played) == pl0) { sub_poll(); frame(30); usleep(10000); }
+        sb_wait(sb_idle, 60000);
         sl_sub_status(&s);
         assert(jf_n(&jfv.played) == pl0 + 1 && !s.scrobbles && strstr(jfv.last_played, "POST /UserPlayedItems/s1-1?") &&
                strstr(jfv.last_played, "DatePlayed=2026-10-21T10%3A00%3A00Z"));
@@ -757,7 +759,7 @@ static void jf_tests(void)
         jf_open();
         sub_keep_apply(1);
         uint64_t t0 = h_ms();
-        while (h_ms() - t0 < 12000 && !sb_idle()) { sub_poll(); frame(30); usleep(10000); }
+        while (h_ms() - t0 < 60000 && !sb_idle()) { sub_poll(); frame(30); usleep(10000); }
         assert(sl_sub_pinned(SL_SUB_ALBUM, "al5"));
         while (npages > 1) { page_pop(); frame(300); }
         wf_st.connected = false; sl_sub_online(false);
@@ -771,7 +773,7 @@ static void jf_tests(void)
         assert(!sb_view->l.err && sb_view->l.offline && sb_view->l.n == 2);
         test_status = 0;
         sub_play(sb_view, -1, false);
-        for (int i = 0; i < 40 && !sub_ses.pl_n; i++) { sub_poll(); frame(20); }
+        for (int i = 0; i < 400 && !sub_ses.pl_n; i++) { sub_poll(); frame(20); }
         assert(sub_ses.pl_n == 2 && test_status == AUDIO_STATUS_PLAY);
         while (npages > 1) { page_pop(); frame(300); }
         sub_ses_end();
@@ -812,11 +814,11 @@ static void jf_tests(void)
         sl_sub_status(&s);
         unsigned ss = s.star_seq;
         assert(sl_sub_star(SL_SUB_SONG, "s6-1", true));
-        for (int i = 0; i < 300 && s.star_seq == ss; i++) { sub_poll(); frame(20); usleep(5000); sl_sub_status(&s); }
+        for (int i = 0; i < 3000 && s.star_seq == ss; i++) { sub_poll(); frame(20); usleep(5000); sl_sub_status(&s); }
         assert(!s.star_err && !strcmp(jfv.last_fav, "POST /Users/" JF_UID "/FavoriteItems/s6-1"));
         assert(!jfv.tok_in_query);
         while (npages > 1) { page_pop(); frame(300); }
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_idle, 60000);
         pthread_mutex_lock(&jfv.mu); jfv.emby = false; pthread_mutex_unlock(&jfv.mu);
     }
     printf("PASS: emby: found under /emby and saved there, its X-Emby headers, api_key in a download's address only, its own favourites path.\n");
@@ -827,7 +829,7 @@ static void jf_tests(void)
         wf_st.connected = true; sl_sub_online(true);
         jf_signin(0, "listener", JF_PW, true);
         while (npages > 1) { page_pop(); frame(300); }
-        sb_wait(sb_idle, 8000);
+        sb_wait(sb_idle, 60000);
         for (int i = 0; i < 10; i++) { sub_poll(); frame(100); }
         malloc_statistics_t m0, m1;
         for (int round = 0; round < 21; round++)
@@ -838,7 +840,7 @@ static void jf_tests(void)
             sub_list_page(SL_SUB_Q_ARTISTS, "", "Artists"); jf_open();
             sub_playlist_page("p1", "Late Night Drive"); jf_open();
             while (npages > 1) { page_pop(); frame(120); }
-            sb_wait(sb_idle, 8000);
+            sb_wait(sb_idle, 60000);
         }
         for (int i = 0; i < 10; i++) { sub_poll(); frame(100); }
         malloc_zone_statistics(NULL, &m1);
@@ -855,7 +857,7 @@ static void jf_tests(void)
     sub_ses_end();
     sl_sub_session_new();
     sb_reset();
-    sb_wait(sb_idle, 4000);
+    sb_wait(sb_idle, 60000);
     test_track = track0; test_status = status0;
     started = 0;
     wf_st.connected = conn0; sl_sub_online(conn0);

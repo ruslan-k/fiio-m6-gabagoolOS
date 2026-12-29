@@ -20,7 +20,7 @@ typedef enum { SND_PCM_STATE_OPEN, SND_PCM_STATE_SETUP, SND_PCM_STATE_PREPARED, 
                SND_PCM_STATE_DISCONNECTED } snd_pcm_state_t;
 typedef enum { SND_PCM_STREAM_PLAYBACK, SND_PCM_STREAM_CAPTURE } snd_pcm_stream_t;
 typedef enum { SND_PCM_ACCESS_RW_INTERLEAVED = 3 } snd_pcm_access_t;
-typedef enum { SND_PCM_FORMAT_S16 = 2, SND_PCM_FORMAT_S16_LE = 2, SND_PCM_FORMAT_S32_LE = 10 } snd_pcm_format_t;
+typedef enum { SND_PCM_FORMAT_S16 = 2, SND_PCM_FORMAT_S16_LE = 2, SND_PCM_FORMAT_S24_LE = 6, SND_PCM_FORMAT_S32_LE = 10, SND_PCM_FORMAT_S24_3LE = 32 } snd_pcm_format_t;
 int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int mode);
 int snd_pcm_close(snd_pcm_t *pcm);
 int snd_pcm_nonblock(snd_pcm_t *pcm, int nonblock);
@@ -42,6 +42,8 @@ void snd_pcm_hw_params_free(snd_pcm_hw_params_t *p);
 int snd_pcm_hw_params_any(snd_pcm_t *pcm, snd_pcm_hw_params_t *p);
 int snd_pcm_hw_params_set_access(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_access_t a);
 int snd_pcm_hw_params_set_format(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_format_t f);
+int snd_pcm_hw_params_test_format(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_format_t f);
+#define SND_PCM_NONBLOCK 1
 int snd_pcm_hw_params_set_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned c);
 int snd_pcm_hw_params_set_rate_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned *r, int *dir);
 int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, snd_pcm_uframes_t *v);

@@ -1678,7 +1678,7 @@ static void quiz_round_clear(void)
     lv_obj_add_event_cb(quiz_wheel_face, quiz_face_draw, LV_EVENT_DRAW_MAIN, NULL);
     lv_obj_t *pill = box(card);
     lv_obj_set_size(pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_radius(pill, 18, 0);
+    lv_obj_set_style_radius(pill, SL_R_LG, 0);
     lv_obj_set_style_bg_color(pill, lv_color_hex(QC_CYAN), 0);
     lv_obj_set_style_bg_opa(pill, 40, 0);
     lv_obj_set_style_pad_hor(pill, 16, 0);
@@ -1973,7 +1973,7 @@ static void quiz_bonus_start(void)
     lv_obj_set_style_shadow_opa(quiz_bonus_bar, 160, 0);
     quiz_bonus_card = box(o);
     lv_obj_set_size(quiz_bonus_card, lv_pct(100), QUIZ_BONUS_CARD_H);
-    lv_obj_set_style_radius(quiz_bonus_card, 24, 0);
+    lv_obj_set_style_radius(quiz_bonus_card, SL_R_XL, 0);
     lv_obj_set_style_bg_color(quiz_bonus_card, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_bg_opa(quiz_bonus_card, 14, 0);
     lv_obj_set_style_border_width(quiz_bonus_card, 2, 0);
@@ -2354,7 +2354,7 @@ static void quiz_game_page(int mode)
         quiz_choices[i] = box(body);
         lv_obj_t *c = quiz_choices[i];
         lv_obj_set_size(c, lv_pct(100), 72);
-        lv_obj_set_style_radius(c, 16, 0);
+        lv_obj_set_style_radius(c, SL_R_MD, 0);
         lv_obj_set_style_bg_grad_dir(c, LV_GRAD_DIR_VER, 0);
         lv_obj_set_style_border_width(c, 1, 0);
         lv_obj_set_style_shadow_width(c, 18, 0);
@@ -2368,7 +2368,7 @@ static void quiz_game_page(int mode)
         lv_obj_t *letter = box(c);
         lv_obj_set_size(letter, 48, 48);
         lv_obj_align(letter, LV_ALIGN_LEFT_MID, 12, 0);
-        lv_obj_set_style_radius(letter, 13, 0);
+        lv_obj_set_style_radius(letter, SL_R_SM, 0);
         lv_obj_set_style_border_width(letter, 1, 0);
         lv_obj_set_style_border_color(letter, lv_color_hex(QC_CYAN), 0);
         lv_obj_set_style_border_opa(letter, 120, 0);

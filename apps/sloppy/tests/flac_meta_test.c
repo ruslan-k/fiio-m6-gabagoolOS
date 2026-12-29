@@ -42,7 +42,7 @@ static void dbg(const char *f, ...) { va_list a; va_start(a, f); vfprintf(stderr
 #define DEBUGF(f, ...) dbg(f)
 #define get_long_be(b) ((int32_t)(((uint32_t)(b)[0] << 24) | ((uint32_t)(b)[1] << 16) \
                                 | ((uint32_t)(b)[2] << 8) | (uint32_t)(b)[3]))
-static long filesize(int fd) { struct stat st; fstat(fd, &st); return st.st_size; }
+static long sl_meta_filesize(int fd) { struct stat st; fstat(fd, &st); return st.st_size; }
 /* Not reached by these files: they carry no ID3v2 tag and no VORBIS_COMMENT. */
 static bool skip_id3v2(int fd, struct mp3entry *id3) { (void)fd; (void)id3; return true; }
 static long read_vorbis_tags(int fd, struct mp3entry *id3, int n) { (void)fd; (void)id3; (void)n; return 0; }

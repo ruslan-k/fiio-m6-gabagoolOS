@@ -537,7 +537,7 @@ static void webradio_page_at(bool replace)
     lv_obj_add_event_cb(p, st_page_deleted, LV_EVENT_DELETE, NULL);
     /* find by name, a pill like the Music page's */
     lv_obj_t *bar = box(body);
-    lv_obj_set_size(bar, lv_pct(100), 2 * SL_R_PILL);
+    lv_obj_set_size(bar, lv_pct(100), SL_PILL_H);
     lv_obj_set_style_radius(bar, SL_R_PILL, 0);
     lv_obj_set_style_bg_color(bar, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
@@ -589,10 +589,10 @@ static void webradio_page_at(bool replace)
         lv_obj_set_width(st_state_label, W - 28 - 36 - 24);
         label_lines(st_state_label, 1);
         int bw = (W - 28 - 36 - 12) / 2;
-        lv_obj_t *stop = mn_pill(c, LV_SYMBOL_STOP "  Stop", bw, 2 * SL_R_PILL, true, st_stop_cb, NULL);
+        lv_obj_t *stop = mn_pill(c, LV_SYMBOL_STOP "  Stop", bw, SL_PILL_H, true, st_stop_cb, NULL);
         lv_obj_set_pos(stop, 0, 76);
         bool saved = st_saved_find(st_now.url) >= 0;
-        lv_obj_t *keep = mn_pill(c, saved ? LV_SYMBOL_OK "  Saved" : LV_SYMBOL_PLUS "  Save", bw, 2 * SL_R_PILL, false, st_save_cb, NULL);
+        lv_obj_t *keep = mn_pill(c, saved ? LV_SYMBOL_OK "  Saved" : LV_SYMBOL_PLUS "  Save", bw, SL_PILL_H, false, st_save_cb, NULL);
         lv_obj_set_pos(keep, bw + 12, 76);
         st_tick(NULL);
     }

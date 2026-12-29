@@ -173,17 +173,22 @@ void sl_lib_cache_drop(void);         /* the next sl_lib_begin reads the databas
 /* tokens */
 /* The shapes and timings the pages share. A rounded thing inside another
  * keeps the outer radius less its inset, so the corners stay concentric. */
-#define SL_R_SM    10            /* thumbnails, small controls */
-#define SL_R_MD    14            /* rows, keys, buttons in a bar */
-#define SL_R_LG    20            /* cards, tiles, panels, anything that floats */
-#define SL_R_PILL  28            /* 56 px buttons and pills */
-#define SL_R_XS    6             /* badges and chips; a miniature's cards */
-#define SL_R_MINI  3             /* a miniature's small parts (Settings' pictures of a screen) */
-#define SL_R_XL    26            /* sheets over everything, the control centre's glass */
+/* Square, Soft or Round, chosen in Customization > Colours: a round thing (SL_R_FULL) stays round in each */
+enum { SL_RK_MINI, SL_RK_XS, SL_RK_SM, SL_RK_MD, SL_RK_LG, SL_RK_PILL, SL_RK_XL, SL_RK_N };
+extern const uint8_t *sl_radii;
+#define SL_R_SM    ((int)sl_radii[SL_RK_SM])     /* thumbnails, small controls */
+#define SL_R_MD    ((int)sl_radii[SL_RK_MD])     /* rows, keys, buttons in a bar */
+#define SL_R_LG    ((int)sl_radii[SL_RK_LG])     /* cards, panels, anything that floats */
+#define SL_R_PILL  ((int)sl_radii[SL_RK_PILL])   /* 56 px buttons and pills */
+#define SL_R_XS    ((int)sl_radii[SL_RK_XS])     /* badges and chips; a miniature's cards */
+#define SL_R_MINI  ((int)sl_radii[SL_RK_MINI])   /* a miniature's small parts (Settings' pictures of a screen) */
+#define SL_R_XL    ((int)sl_radii[SL_RK_XL])     /* sheets over everything, the control centre's glass */
+#define SL_R_TILE  20            /* the Tiles home's tiles, when Home layout has them rounded */
+#define SL_R_LG_MAX 40           /* no set's cards are rounder: for arrays */
 #define SL_R_SCREEN 24           /* rounded screen corners: words and taps stay out of them */
 #define SL_R_FULL  LV_RADIUS_CIRCLE   /* round: a circle, or a bar or pill with round ends */
 #define SL_R_ICON(s_) ((s_) * 3 / 10)   /* an icon's square, rounded in proportion */
-#define SL_PILL_H  56            /* a pill button's height: twice SL_R_PILL */
+#define SL_PILL_H  56            /* a pill button's height, in every corner shape */
 /* space: the page's gutter is also the gap between its cards, so a grid's
  * edges line up with the lists above and below it */
 #define SL_SP_XS   4             /* label to label, row to row */
@@ -267,6 +272,8 @@ int  sl_wall_start(const char *path, const char *out, int tw, int th);
  * undimmed, written with an 8-byte head ("SLBL", width, height); polled
  * with sl_wall_poll, as the two share one worker */
 int  sl_bootlogo_start(const char *path, const char *out, int tw, int th);
+/* the same small, for the pages that choose one: grown to fill tw x th as a start grows it, and a GIF's still */
+int  sl_logo_thumb_start(const char *path, const char *out, int tw, int th, bool grow);
 int  sl_wall_poll(void);
 bool sl_wall_idle(void);                  /* nothing being made, and nothing made waiting to be collected */
 /* An artist's photo (artist.*; folder.* and cover.* only in own[i] folders),

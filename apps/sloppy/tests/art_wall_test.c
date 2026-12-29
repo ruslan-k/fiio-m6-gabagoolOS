@@ -102,6 +102,23 @@ static int logo(const char *name, int *w, int *h)
     assert(n == (size_t)*w * *h && extra == EOF);
     return 1;
 }
+/* a small one of it, for the Start picture page */
+static int small(const char *name, int *w, int *h)
+{
+    char in[600]; snprintf(in, sizeof in, "/pics/%s", name);
+    const char *dest = "/.rockbox/gabagool/small.rgb565";
+    char real[600]; snprintf(real, sizeof real, "%s%s", root, dest); remove(real);
+    assert(sl_logo_thumb_start(in, dest, 140, 233, true) == SL_PIC_STARTED);
+    int r;
+    while (!(r = sl_wall_poll())) usleep(2000);
+    if (r < 0) { assert(access(real, F_OK)); return r; }
+    FILE *f = fopen(real, "rb"); assert(f);
+    unsigned char hd[8]; assert(fread(hd, 1, 8, f) == 8 && !memcmp(hd, "SLBL", 4));
+    *w = hd[4] | hd[5] << 8; *h = hd[6] | hd[7] << 8;
+    size_t n = fread(out, 2, (size_t)*w * *h, f); int extra = fgetc(f); fclose(f);
+    assert(n == (size_t)*w * *h && extra == EOF);
+    return 1;
+}
 static int count(unsigned (*ch)(uint16_t), unsigned lo)
 {
     int n = 0; for (int i = 0; i < 480 * 800; i++) n += ch(out[i]) >= lo; return n;
@@ -152,6 +169,26 @@ int main(int argc, char **argv)
     assert(logo("white.png", &w, &h) == 1 && w == 400 && h == 300);
     for (int i = 0; i < w * h; i++) assert(out[i] == 0xffff);           /* not dimmed */
     assert(logo("notes.txt", &w, &h) == -1);
+    assert(logo("plain.bmp", &w, &h) == 1 && w == 121 && h == 90);      /* a BMP, right way up */
+    assert(red(out[121 * 10 + 60]) > 28 && blue(out[121 * 10 + 60]) < 3 && blue(out[121 * 80 + 60]) > 28 && red(out[121 * 80 + 60]) < 3);
+    /* 1080 x 1920 with 29 MB free, as an R1 has soon after a start: at 16 bits a colour it takes 32 to open, and is left */
+    art_mem_test_kb = 29 * 1024;
+    assert(logo("deep.png", &w, &h) == -1 && logo("flat.png", &w, &h) == 1);
+    art_mem_test_kb = 60 * 1024; assert(logo("deep.png", &w, &h) == 1 && w == 450 && h == 800); art_mem_test_kb = 0;
     printf("PASS: boot logo: 1600 x 900 to 480 x 270, 900 x 3000 to 240 x 800, 120 x 90 kept as it is, white kept white, not a picture refused\n");
+    assert(small("wide.png", &w, &h) == 1 && w == 140 && h == 78);
+    assert(small("tall.png", &w, &h) == 1 && w == 69 && h == 233);
+    assert(small("small.png", &w, &h) == 1 && w == 140 && h == 105);   /* grown, as a start grows it */
+    assert(small("fades-in.gif", &w, &h) == 1 && w == 139 && h == 233);   /* two black frames, then red beside white: that one */
+    assert(red(out[116 * 139 + 20]) > 28 && green(out[116 * 139 + 20]) < 4 && out[116 * 139 + 120] == 0xffff);
+    assert(small("black.gif", &w, &h) == 1 && out[0] == 0);              /* nothing livelier: its first */
+    assert(small("too-large.gif", &w, &h) == -1 && small("damaged.gif", &w, &h) == -1 && small("empty.gif", &w, &h) == -1 && small("notes.txt", &w, &h) == -1 && small("gone.png", &w, &h) == -1);
+    {   /* a phone's 24 megapixels: made small and whole, or refused with nothing left; never half of one */
+        int a = small("phone.jpg", &w, &h); assert(a == 1 ? w == 140 && h == 210 : a < 0);
+        int b = logo("phone.jpg", &w, &h); assert(b == 1 ? w == 480 && h == 720 : b < 0);
+        printf("a 4000 x 6000 JPEG: small %d, for the screen %d\n", a, b);
+    }
+    assert(small("cut-off.gif", &w, &h) == 1 && w == 139);               /* the rest of it missing: what there is */
+    printf("PASS: a start picture's small one: a picture and a GIF's liveliest early frame grown or shrunk to 140 x 233; too large, damaged, empty, missing or not a picture refused, nothing left behind\n");
     return 0;
 }

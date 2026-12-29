@@ -153,8 +153,11 @@ void lv_draw_label_iterate_characters(lv_draw_unit_t * draw_unit, const lv_draw_
     const lv_font_t * font = dsc->font;
     int32_t w;
 
-    lv_area_t clipped_area;
-    bool clip_ok = lv_area_intersect(&clipped_area, coords, draw_unit->clip_area);
+    /*GabagoolOS: a letter may reach past the words' own box (as lv_label's ext. draw size): an area with only that part in it draws it too*/
+    lv_area_t clipped_area = *coords;
+    int32_t past = lv_font_get_line_height(font) / 4;
+    lv_area_increase(&clipped_area, past, past);
+    bool clip_ok = lv_area_intersect(&clipped_area, &clipped_area, draw_unit->clip_area);
     if(!clip_ok) return;
 
     lv_text_align_t align = dsc->align;
@@ -210,7 +213,7 @@ void lv_draw_label_iterate_characters(lv_draw_unit_t * draw_unit, const lv_draw_
                                                            dsc->flag);
 
     /*Go the first visible line*/
-    while(pos.y + line_height_font < draw_unit->clip_area->y1) {
+    while(pos.y + line_height_font + past < draw_unit->clip_area->y1) {   /*past: Arabic letters hang below their line*/
         /*Go to next line*/
         line_start = line_end;
         line_end += lv_text_get_next_line(&dsc->text[line_start], font, dsc->letter_space, w, NULL, dsc->flag);

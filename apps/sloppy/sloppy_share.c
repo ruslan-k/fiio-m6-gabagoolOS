@@ -291,12 +291,15 @@ static long long sh_free(void)
 }
 
 /* HTTP */
+#define SH_TOK 32                        /* hex digits: 128 random bits */
 struct sh_conn {
     int fd;
     char ip[48];
     char method[8], path[96], query[1200];
     long long length;                    /* -1 none given */
     bool chunked, cont;
+    char tok[SH_TOK + 1];                /* the cookie a browser that gave the code has */
+    bool foreign;                        /* asked by some other site a browser has open, or through a name that is not ours */
     long long chunk_left;                /* chunked: what is left of this chunk; -1 at the end */
     char *buf;                           /* SH_BUF: what came after the headers, then the body */
     size_t have, at;
@@ -328,6 +331,26 @@ static void sh_reply(int fd, int code, const char *type, const char *body, size_
 }
 static void sh_json(int fd, int code, const char *json) { sh_reply(fd, code, "application/json", json, strlen(json)); }
 
+/* a header's value: the line after its name and colon, without the spaces before it */
+static void sh_value(const char *h, char *out, size_t n)
+{
+    while (*h == ' ' || *h == '\t') h++;
+    size_t l = strcspn(h, "\r\n");
+    snprintf(out, n, "%.*s", (int)(l < n ? l : n - 1), h);
+}
+/* The phone remote's rule (rm_trusted): only the page this player serves, at its own address. */
+static bool sh_foreign(const char *host, const char *origin, const char *site)
+{
+    if (site[0] && strcmp(site, "same-origin") && strcmp(site, "none")) return true;
+    if (host[0])
+    {
+        size_t hl = strcspn(host, ":");
+        bool ip = hl > 0;
+        for (size_t i = 0; i < hl; i++) if (!isdigit((unsigned char)host[i]) && host[i] != '.') ip = false;
+        if (!ip && !(hl == 9 && !strncasecmp(host, "localhost", 9)) && host[0] != '[') return true;
+    }
+    return origin[0] && (strncmp(origin, "http://", 7) || strcmp(origin + 7, host));
+}
 /* reads the head into its own buffer; c->buf then holds only body bytes */
 static bool sh_parse(struct sh_conn *c)
 {
@@ -359,13 +382,26 @@ static bool sh_parse(struct sh_conn *c)
     c->length = -1;
     c->chunked = c->cont = false;
     c->chunk_left = 0;
+    c->tok[0] = '\0';
+    char host[200] = "", origin[200] = "", site[32] = "";
     for (char *l = strstr(sp2 + 1, "\r\n"); l; l = strstr(l + 2, "\r\n"))
     {
         const char *h = l + 2;
         if (!strncasecmp(h, "Content-Length:", 15)) c->length = strtoll(h + 15, NULL, 10);
         else if (!strncasecmp(h, "Transfer-Encoding:", 18) && strcasestr(h, "chunked")) c->chunked = true;
         else if (!strncasecmp(h, "Expect:", 7) && strcasestr(h, "100-continue")) c->cont = true;
+        else if (!strncasecmp(h, "Cookie:", 7))
+        {
+            const char *e = h + strcspn(h, "\r\n");
+            for (const char *p = h + 7; (p = strstr(p, "gbsend=")) && p < e; p += 7)
+                if ((p[-1] == ' ' || p[-1] == ';' || p[-1] == ':') && strspn(p + 7, "0123456789abcdef") == SH_TOK)
+                { memcpy(c->tok, p + 7, SH_TOK); c->tok[SH_TOK] = '\0'; break; }
+        }
+        else if (!strncasecmp(h, "Host:", 5)) sh_value(h + 5, host, sizeof host);
+        else if (!strncasecmp(h, "Origin:", 7)) sh_value(h + 7, origin, sizeof origin);
+        else if (!strncasecmp(h, "Sec-Fetch-Site:", 15)) sh_value(h + 15, site, sizeof site);
     }
+    c->foreign = sh_foreign(host, origin, site);
     if (c->cont) sh_send(c->fd, "HTTP/1.1 100 Continue\r\n\r\n", 25);
     return true;
 }
@@ -628,9 +664,140 @@ static int sh_receive(struct sh_conn *c, const char *rel, uint64_t size, const c
 }
 
 /* the transfer page's API */
+/* The page's code. Whoever sees the player's screen may send: the six digits are on it, and in the QR code
+ * after a #, which a browser never puts in a request. Right once, a browser has a cookie; the card keeps the
+ * last SH_PAIRS of them. Five wrong ones from an address: a minute's wait for it, and with SH_WRONG addresses
+ * waiting nobody may try, so at most 40 tries a minute at a million. Browsers let in already never wait. */
+#define SH_PAIRS 8
+#define SH_WRONG 8
+#define SH_TRIES 5
+#define SH_WAIT_MS 60000
+#define SH_PAIR_FILE SL_RB_DIR "/gabagool/transfer-devices"
+static pthread_mutex_t sh_pair_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool sh_want_code, sh_pairs_read;  /* all of these under sh_pair_lock */
+static char sh_code[7], sh_pairs[SH_PAIRS][SH_TOK + 1];   /* oldest first */
+static int sh_npairs;
+static struct { char ip[48]; int n; uint32_t at; } sh_wrong[SH_WRONG];
+static bool sh_pair_path(char *b, size_t n)
+{
+    const char *root = sl_net_card_root();
+    return root && snprintf(b, n, "%s" SH_PAIR_FILE, root) < (int)n;
+}
+static void sh_pairs_load(void)
+{
+    char p[256], line[64];
+    if (sh_pairs_read || !sh_pair_path(p, sizeof p)) return;
+    FILE *f = fopen(p, "r");
+    if (!f && errno != ENOENT) return;       /* the card is away: again later */
+    sh_pairs_read = true;
+    sh_npairs = 0;
+    while (f && sh_npairs < SH_PAIRS && fgets(line, sizeof line, f))
+        if (strspn(line, "0123456789abcdef") == SH_TOK) { memcpy(sh_pairs[sh_npairs], line, SH_TOK); sh_pairs[sh_npairs++][SH_TOK] = '\0'; }
+    if (f) fclose(f);
+}
+static void sh_pairs_save(void)
+{
+    char p[256], t[264];
+    if (!sh_pair_path(p, sizeof p)) return;
+    if (!sh_npairs) { unlink(p); return; }
+    snprintf(t, sizeof t, "%s.tmp", p);
+    FILE *f = fopen(t, "w");
+    if (!f) return;
+    for (int i = 0; i < sh_npairs; i++) fprintf(f, "%s\n", sh_pairs[i]);
+    bool ok = !fflush(f) && !fsync(fileno(f));
+    if (fclose(f) || !ok || rename(t, p)) unlink(t);
+}
+/* may this browser send? */
+static bool sh_let_in(const struct sh_conn *c)
+{
+    pthread_mutex_lock(&sh_pair_lock);
+    bool ok = !sh_want_code;
+    if (!ok && c->tok[0])
+    {
+        sh_pairs_load();
+        for (int i = 0; i < sh_npairs; i++)
+        {
+            unsigned d = 0;                  /* every digit looked at: its time tells nothing */
+            for (int k = 0; k < SH_TOK; k++) d |= (unsigned)(sh_pairs[i][k] ^ c->tok[k]);
+            ok |= !d;
+        }
+    }
+    pthread_mutex_unlock(&sh_pair_lock);
+    return ok;
+}
+static void sh_pair(struct sh_conn *c)
+{
+    char code[16] = "", tok[SH_TOK + 1] = "";
+    sl_net_query_param(c->query, "code", code, sizeof code);
+    pthread_mutex_lock(&sh_lock);
+    bool held = sh_held;
+    pthread_mutex_unlock(&sh_lock);
+    if (held) { sh_json(c->fd, 503, "{\"ok\":false}"); return; }
+    pthread_mutex_lock(&sh_pair_lock);
+    uint32_t now = sh_ms();
+    int mine = -1, room = -1, st;
+    for (int i = 0; i < SH_WRONG; i++)
+    {
+        if (sh_wrong[i].n && now - sh_wrong[i].at >= SH_WAIT_MS) sh_wrong[i].n = 0;
+        if (sh_wrong[i].n && !strcmp(sh_wrong[i].ip, c->ip)) mine = i;
+        else if (!sh_wrong[i].n) room = i;
+    }
+    if (mine < 0) mine = room;
+    if (mine < 0 || sh_wrong[mine].n >= SH_TRIES) st = 429;
+    else if (!sh_code[0] || strcmp(code, sh_code))
+    {
+        st = 403;
+        snprintf(sh_wrong[mine].ip, sizeof sh_wrong[mine].ip, "%s", c->ip);
+        sh_wrong[mine].n++;
+        sh_wrong[mine].at = now;
+    }
+    else
+    {
+        st = 200;
+        sh_wrong[mine].n = 0;
+        sh_rand(tok, sizeof tok);
+        sh_pairs_load();
+        if (sh_npairs == SH_PAIRS) { memmove(sh_pairs[0], sh_pairs[1], sizeof sh_pairs[0] * (SH_PAIRS - 1)); sh_npairs--; }
+        memcpy(sh_pairs[sh_npairs++], tok, sizeof tok);
+        sh_pairs_save();
+    }
+    pthread_mutex_unlock(&sh_pair_lock);
+    if (st != 200) { sh_json(c->fd, st, "{\"ok\":false}"); return; }
+    char h[320];
+    int n = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nCache-Control: no-store\r\n"
+                     "Set-Cookie: gbsend=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict\r\nConnection: close\r\n\r\n{\"ok\":true}", tok);
+    sh_send(c->fd, h, (size_t)n);
+}
+void sl_share_want_code(bool want)
+{
+    pthread_mutex_lock(&sh_pair_lock);
+    sh_want_code = want;
+    pthread_mutex_unlock(&sh_pair_lock);
+}
+void sl_share_new_code(char out[7])
+{
+    char r[9];
+    sh_rand(r, sizeof r);
+    pthread_mutex_lock(&sh_pair_lock);
+    snprintf(sh_code, sizeof sh_code, "%06lu", strtoul(r, NULL, 16) % 1000000ul);
+    memcpy(out, sh_code, sizeof sh_code);
+    memset(sh_wrong, 0, sizeof sh_wrong);
+    pthread_mutex_unlock(&sh_pair_lock);
+}
+void sl_share_forget(void)
+{
+    pthread_mutex_lock(&sh_pair_lock);
+    sh_npairs = 0;
+    sh_pairs_read = true;
+    sh_pairs_save();
+    pthread_mutex_unlock(&sh_pair_lock);
+}
+
 static void sh_web(struct sh_conn *c)
 {
     char v[400];
+    /* a link to the page on another site may open it; nothing else is taken from there */
+    if (c->foreign && strcmp(c->path, "/")) { sh_json(c->fd, 403, "{\"error\":\"origin\"}"); return; }
     if (!strcmp(c->method, "GET") && (!strcmp(c->path, "/") || !strcmp(c->path, "/index.html")))
     { sh_reply(c->fd, 200, "text/html; charset=utf-8", sl_share_html, sizeof sl_share_html - 1); return; }
     if (!strcmp(c->method, "GET") && !strcmp(c->path, "/api/info"))
@@ -638,11 +805,13 @@ static void sh_web(struct sh_conn *c)
         char a[140], j[256];
         js_escape(a, sizeof a, sh_alias);
         long long fr = sh_free();
-        snprintf(j, sizeof j, "{\"name\":\"%s\",\"free\":%lld}", a, fr > 0 ? fr : 0);
+        snprintf(j, sizeof j, "{\"name\":\"%s\",\"free\":%lld,\"code\":%s}", a, fr > 0 ? fr : 0, sh_let_in(c) ? "false" : "true");
         sh_json(c->fd, 200, j);
         return;
     }
     if (strcmp(c->method, "POST")) { sh_json(c->fd, 404, "{\"error\":\"not found\"}"); return; }
+    if (!strcmp(c->path, "/api/pair")) { sh_pair(c); return; }
+    if (!sh_let_in(c)) { sh_json(c->fd, 401, "{\"error\":\"code\"}"); return; }
     if (!strcmp(c->path, "/api/begin"))
     {
         long long files = sl_net_query_param(c->query, "files", v, sizeof v) ? atoll(v) : 0;
@@ -752,11 +921,33 @@ static bool ls_prep_key(struct sh_js *j, const char *key, void *ud)
     if (!strcmp(key, "files")) return js_object(j, ls_files_key, ud);
     return js_skip(j);
 }
+/* One list at a time, up to 256 KB (some 800 files; SH_FILES of them are taken): anybody on the network can send
+ * one before the owner is asked, and four of 1 MB took what memory the player has left. */
+#define LS_LIST_MAX (256 * 1024)
+static bool ls_listing;
+static void ls_prepare_one(struct sh_conn *c);
 static void ls_prepare(struct sh_conn *c)
 {
-    /* the files' list, previews and all: as long as it says, up to 1 MB */
-    size_t bcap = c->length > 0 && c->length < (1 << 20) ? (size_t)c->length + 16 : c->length < 0 ? 256 * 1024 : 0;
-    char *body = bcap ? malloc(bcap) : NULL;
+    pthread_mutex_lock(&sh_lock);
+    int code = ls_listing ? 409 : c->length >= LS_LIST_MAX ? 413 : 0;
+    if (!code) ls_listing = true;
+    pthread_mutex_unlock(&sh_lock);
+    if (!code) { ls_prepare_one(c); return; }
+    char drain[512];                     /* the sender reads the answer after sending */
+    ssize_t r;
+    for (size_t got = 0; got < (2 << 20) && (r = sh_body(c, drain, sizeof drain)) > 0; ) got += (size_t)r;
+    sh_json(c->fd, code, "{\"message\":\"Rejected\"}");
+}
+static void ls_listed(void)
+{
+    pthread_mutex_lock(&sh_lock);
+    ls_listing = false;
+    pthread_mutex_unlock(&sh_lock);
+}
+static void ls_prepare_one(struct sh_conn *c)
+{
+    size_t bcap = c->length >= 0 ? (size_t)c->length + 16 : LS_LIST_MAX;
+    char *body = malloc(bcap);
     struct ls_prep p;
     memset(&p, 0, sizeof p);
     p.f = calloc(SH_FILES, sizeof *p.f);
@@ -764,10 +955,11 @@ static void ls_prepare(struct sh_conn *c)
     struct sh_js j = { body };
     if (ok) ok = js_object(&j, ls_prep_key, &p);
     free(body);
-    if (!ok) { free(p.f); sh_json(c->fd, 400, "{\"message\":\"Invalid body\"}"); return; }
+    if (!ok) { free(p.f); ls_listed(); sh_json(c->fd, 400, "{\"message\":\"Invalid body\"}"); return; }
     if (!p.alias[0]) snprintf(p.alias, sizeof p.alias, "%s", c->ip);
     long long fr = sh_free();
     pthread_mutex_lock(&sh_lock);
+    ls_listing = false;                  /* from here the session itself keeps others out */
     int code = sh_held ? 503 : 0;
     if (!code && !p.n)
     {

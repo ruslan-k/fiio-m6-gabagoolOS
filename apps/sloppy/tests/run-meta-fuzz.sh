@@ -115,6 +115,52 @@ while at + 8 <= len(src):
 assert b'ilst' in out
 open(sys.argv[2], 'wb').write(out)
 PY
+# the formats nothing here can encode, by their headers and tags, with music's worth of bytes behind them:
+# a damaged one must not send its reader through the whole file
+python3 -I - "$S" <<'PY'
+import os, random, struct, sys, uuid
+random.seed(5)
+noise = bytes(random.getrandbits(8) for _ in range(24000))
+def put(name, b): open(os.path.join(sys.argv[1], name), 'wb').write(b)
+def apev2(items):
+    body = b''.join(struct.pack('<II', len(v), 0) + k.encode() + b'\0' + v for k, v in items)
+    end = lambda flags: b'APETAGEX' + struct.pack('<IIII', 2000, len(body) + 32, len(items), flags) + bytes(8)
+    return end(0xa0000000) + body + end(0x80000000)
+tags = apev2([('Title', b'Title'), ('Artist', b'Artist'), ('Album', b'Album'), ('Year', b'1999'), ('Track', b'3/12'), ('Disc', b'1/2'),
+              ('Genre', b'Rock'), ('replaygain_track_gain', b'-6.50 dB'), ('Cover Art (Front)', b'c.jpg\0' + b'\xff\xd8\xff\xe0' + bytes(400))])
+put('new.ape', b'MAC ' + struct.pack('<HHIIIIIII', 3990, 0, 52, 24, 40, 0, len(noise), 0, 0) + bytes(16) +
+    struct.pack('<HHIIIHHI', 2000, 0, 73728, 5000, 10, 16, 2, 44100) + struct.pack('<10I', *range(76, 2076, 200)) + noise + tags)
+put('sv7.mpc', b'MP+\x07' + struct.pack('<IIIIII', 3000, 0x0f000000, 0, 0, 0, 0) + noise + tags)
+put('sv8.mpc', b'MPCK' + b'SH' + bytes([14]) + bytes(4) + b'\x08' + b'\x81\x80\x00' + b'\x00' + b'\x1f\x10' + b'RG' + bytes([12]) + b'\x01' + bytes(8) +
+    b'AP' + b'\x8c\x9a\x40' + noise + tags)
+put('x.tta', b'TTA1' + struct.pack('<HHHIII', 1, 2, 16, 44100, 441000, 0) + noise + tags)
+put('adts.aac', b''.join(b'\xff\xf1\x50\x80' + struct.pack('>H', 107 << 5 | 0x1f) + b'\xfc' + noise[i * 100:i * 100 + 100] for i in range(200)))
+put('x.au', b'.snd' + struct.pack('>IIIII', 28, 100000, 3, 44100, 2) + b'tag\0' + noise)
+g = lambda s: uuid.UUID(s).bytes_le
+obj = lambda i, b: g(i) + struct.pack('<Q', 24 + len(b)) + b
+u = lambda s: s.encode('utf-16-le') + b'\0\0'
+cd = [u('Title'), u('Artist'), b'', b'', b'']
+ext = [('WM/AlbumTitle', 'Album'), ('WM/Year', '1999'), ('WM/TrackNumber', '3'), ('WM/Genre', 'Rock'), ('replaygain_track_gain', '-6.5 dB')]
+ec = struct.pack('<H', len(ext)) + b''.join(struct.pack('<H', len(u(k))) + u(k) + struct.pack('<HH', 0, len(u(v))) + u(v) for k, v in ext)
+wfx = struct.pack('<HHIIHHH', 0x161, 2, 44100, 16000, 2973, 16, 10) + bytes(10)
+sp = g('F8699E40-5B4D-11CF-A8FD-00805F5C442B') + g('BFC3CD50-618F-11CF-8BB2-00AA00B4E220') + struct.pack('<QIIHI', 0, len(wfx), 0, 1, 0) + wfx
+fp = bytes(16) + struct.pack('<QQQQQIIII', 200000, 0, 60, 100000000, 100000000, 3000, 2, 2973, 2973) + struct.pack('<I', 128000)[:0]
+parts = [obj('8CABDCA1-A947-11CF-8EE4-00C00C205365', fp), obj('B7DC0791-A9B7-11CF-8EE6-00C00C205365', sp),
+         obj('75B22633-668E-11CF-A6D9-00AA0062CE6C', struct.pack('<5H', *map(len, cd)) + b''.join(cd)),
+         obj('D2D0A440-E307-11D2-97F0-00A0C95EA850', ec)]
+put('x.wma', obj('75B22630-668E-11CF-A6D9-00AA0062CE6C', struct.pack('<IBB', len(parts), 1, 2) + b''.join(parts)) +
+    obj('75B22636-668E-11CF-A6D9-00AA0062CE6C', bytes(16) + struct.pack('<QH', 60, 0x101) + noise))
+put('x.adx', b'\x80\0\x01\x1c' + bytes([3, 18, 4, 2]) + struct.pack('>II', 44100, 441000) + b'\x01\xf4\x03\0' + bytes(4) +
+    struct.pack('>IIIII', 1, 0, 0, 44100, 90000) + bytes(0x11a - 44) + b'(c)CRI' + noise)
+put('x.oma', b'EA3\x02\0\x60\xff\xff' + bytes(24) + b'\0' + (1 << 17 | 1 << 13 | 48).to_bytes(3, 'big') + bytes(60) + noise)
+put('x.ac3', (b'\x0b\x77\0\0\x14' + noise[:763]) * 200)
+def page(serial, seq, gran, flags, body): return b'OggS\0' + bytes([flags]) + struct.pack('<QIII', gran, serial, seq, 0) + bytes([len(body) // 255 + 1]) + b'\xff' * (len(body) // 255) + bytes([len(body) % 255]) + body
+vc = lambda *t: struct.pack('<I', 4) + b'test' + struct.pack('<I', len(t)) + b''.join(struct.pack('<I', len(x)) + x.encode() for x in t)
+put('vorbis.ogg', page(7, 0, 0, 2, b'\x01vorbis' + struct.pack('<IBIIII', 0, 2, 44100, 0, 160000, 0) + b'\xb8\x01') +
+    page(7, 1, 0, 0, b'\x03vorbis' + vc('TITLE=Title', 'ARTIST=Artist', 'ALBUM=Album', 'DATE=1999', 'TRACKNUMBER=3/12') + b'\x01') +
+    b''.join(page(7, 2 + i, 4096 * (i + 1), 4 if i == 39 else 0, noise[i * 500:i * 500 + 4000]) for i in range(40)))
+put('long.mp3', open(os.path.join(sys.argv[1], 'id3.mp3'), 'rb').read() + noise * 10)   # as long as a song
+PY
 
 export ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1
 status=0
@@ -142,7 +188,8 @@ if (cd "$work/cover" && "$B/ogg-cover-test" 0 png700-*.opus) >"$work/out" 2>"$wo
 then echo "ok  $(grep -c '^ok' "$work/out") Opus files with a 700 px PNG cover over several pages: decoded"
 else echo "FAIL: large Opus PNG covers"; grep FAIL "$work/out" || true; tail -3 "$work/err"; status=1; fi
 for s in "$S"/*; do
-    if "$B/meta-fuzz" "${1:-4000}" "$s" >/dev/null 2>"$work/err"; then echo "ok  $(basename "$s"): ${1:-4000} damaged copies read"
+    if "$B/meta-fuzz" "${1:-4000}" "$s" >"$work/out" 2>"$work/err"
+    then echo "ok  $(basename "$s"): ${1:-4000} damaged copies read, $(sed -n 's/.*read, //p' "$work/out")"
     else echo "FAIL $(basename "$s"):"; grep -m3 -E 'ERROR: AddressSanitizer|runtime error|HANG|SUMMARY|PICTURE OUT' "$work/err"; status=1; fi
 done
 exit $status

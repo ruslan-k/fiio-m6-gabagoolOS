@@ -47,6 +47,9 @@ void pcm_alsa_output_flush(void);
 #include "audio.h"
 #include "voice_thread.h"
 #include "sleep_fade.h"
+#ifdef HAVE_PCM_LOW_BITS
+#include "pcm_low.h"
+#endif
 
 /* 2 channels * 2 bytes/sample, interleaved */
 #define PCMBUF_SAMPLE_SIZE   (2 * 2)
@@ -358,7 +361,14 @@ static void commit_chunks(size_t threshold)
 
     /* Copy to the beginning of the buffer all data that must wrap */
     if (end_index > pcmbuf_size)
+    {
         memcpy(pcmbuf_buffer, pcmbuf_guardbuf, end_index - pcmbuf_size);
+#ifdef HAVE_PCM_LOW_BITS
+        uint16_t *low = pcm_low_on ? pcm_low_of(pcmbuf_buffer) : NULL;
+        if (low)
+            memcpy(low, low + pcmbuf_size / sizeof (*low), end_index - pcmbuf_size);
+#endif
+    }
 
     struct chunkdesc *desc = index_chunkdesc(index);
 
@@ -616,6 +626,27 @@ size_t pcmbuf_size_reqd(void)
     return get_next_required_pcmbuf_chunks() * PCMBUF_CHUNK_SIZE;
 }
 
+#ifdef HAVE_PCM_LOW_BITS
+/* The bits under the 16 of the samples in the buffer: how much memory they
+   take, and where it is (NULL: none, or it has been given away) */
+size_t pcmbuf_low_size(void)
+{
+    return pcmbuf_size + PCMBUF_GUARD_SIZE;
+}
+
+void pcmbuf_low_buffer(void *low)
+{
+    struct pcm_low_plane *plane = &pcm_low_planes[PCM_LOW_BUFFER];
+
+    pcm_play_lock();
+    plane->from = pcmbuf_buffer;
+    plane->size = pcmbuf_low_size();
+    plane->low = low;
+    pcm_low_zero(pcmbuf_buffer, plane->size);
+    pcm_play_unlock();
+}
+#endif
+
 /* Initialize the PCM buffer. The structure looks like this:
  * ...|---------PCMBUF---------|GUARDBUF|DESCS| */
 size_t pcmbuf_init(void *bufend)
@@ -635,6 +666,10 @@ size_t pcmbuf_init(void *bufend)
 
     pcmbuf_guardbuf = pcmbuf_buffer + pcmbuf_size;
     bufstart = pcmbuf_buffer;
+
+#ifdef HAVE_PCM_LOW_BITS
+    pcmbuf_low_buffer(NULL);             /* until there is memory for them */
+#endif
 
 #ifdef HAVE_CROSSFADE
     pcmbuf_finish_crossfade_enable();
@@ -1157,6 +1192,10 @@ static void crossfade_mix_fade(struct mixfader *faderp, size_t size,
             amount = size;
 
         size -= amount;
+
+#ifdef HAVE_PCM_LOW_BITS
+        pcm_low_zero(outbuf, amount);    /* the fade itself is 16 bits */
+#endif
 
         if (alloced)
         {

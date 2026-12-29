@@ -433,8 +433,11 @@ struct system_status
      * waits here (1, above any volume, when there is none yet) */
     int sloppy_jack_volume;
     int sloppy_bt_volume;
-    int sloppy_volume_on_bt; /* whose volume is in use: 0 the jack, 1 Bluetooth, 2 the USB DAC */
+    int sloppy_volume_on_bt; /* whose volume is in use: 0 the jack, 1 Bluetooth, 2 the USB DAC, 3 USB-C earphones or a DAC */
     int sloppy_dac_volume;   /* the USB DAC's own level, as the jack's and Bluetooth's */
+    int sloppy_usbc_volume;  /* the level of the USB-C earphones or DAC used last */
+    int sloppy_usbc_dev[4];  /* which ones have been used, the last one first (a number made of each key; 0: none) */
+    int sloppy_usbc_vol[4];  /* and the level each was left at */
     int sloppy_line_out_volume; /* the jack's level from before Line out, back when it ends (1: none) */
 #endif
 };
@@ -449,6 +452,8 @@ struct user_settings
     int sloppy_theme_navy;       /* Dark in the navy it had before 1.6 (Theme > Navy): 0 (default) charcoal, 1 navy */
     int sloppy_looks_kept;       /* 1 once a player that had a config kept its look past 1.6.1's new defaults (sl_looks_keep) */
     int sloppy_crash_asked;      /* 1 once the start-up question about sending reports was put */
+    int sloppy_bootmenu_asked;   /* the boot menu whose install was asked about and answered (sl_ota_status.bm_id), 0 none */
+    int sloppy_recall_asked;     /* 1 once the start-up question about lost plays was put, or had no reason to be (recall_tick) */
     int sloppy_crash_send;       /* 1: a crash's report goes to the studio by itself over Wi-Fi (sloppy_report.inc) */
     int sloppy_update_auto;      /* 1: once a day on Wi-Fi, a look for a new version, and a question if there is one (sloppy_update.inc) */
     int sloppy_home_style;       /* 0 cards, 1 tiles, 2 list */
@@ -459,7 +464,7 @@ struct user_settings
     int sloppy_sfx_volume;       /* effects and interface sounds, 0-100 %; never music */
     int sloppy_ui_sounds;        /* interface sounds: 0 off, 1 on */
     int sloppy_lock_player;      /* lock screen Now Playing art: 0 big, 1 small */
-    int sloppy_sleep;            /* screen sleeps after 0: 30 s, 1: 1 min, 2: 2 min */
+    int sloppy_sleep;            /* screen sleeps after 0: 30 s, 1: 1 min, 2: 2 min, 3: 15 s, 4: 5 min, 5: 10 min, 6: never */
     int sloppy_np_vinyl;         /* Now Playing's round button is on (the tape or the turntable): 0 off, 1 on */
     int sloppy_np_button;        /* that button over the cover: 0 the tape, 1 the turntable, 2 none, 3 the Departures board */
     int sloppy_board_look;       /* the Departures board: 0 amber, 1 white flaps, 2 on its side */
@@ -480,11 +485,23 @@ struct user_settings
     int sloppy_dlna;             /* DLNA renderer while Wi-Fi is on: 0 off, 1 on */
     int sloppy_localsend;        /* receive songs with LocalSend while Wi-Fi is on: 0 off, 1 on */
     int sloppy_receive_any;      /* LocalSend and the transfer page take files that are not songs too: 0 off, 1 on */
+    int sloppy_receive_code;     /* the transfer page asks each browser once for the code on the player: 0 off, 1 on */
     int sloppy_listenbrainz;     /* send plays to ListenBrainz over Wi-Fi: 0 off, 1 on */
     int sloppy_scrobble_log;     /* keep the Audioscrobbler log /.scrobbler.log for Last.fm: 0 off, 1 on */
     int sloppy_lastfm;           /* send plays to Last.fm over Wi-Fi: 0 off, 1 on */
     int sloppy_auto_time;        /* set the clock from the internet: 0 off, 1 on */
     unsigned char sloppy_timezone[48]; /* zoneinfo name, e.g. Europe/London; empty = system */
+    unsigned char sloppy_offlogo[128]; /* the turn-off screen's picture: a file's name in /Offlogo; empty = the first there by name; "*" = the GabagoolOS goodbye */
+    int sloppy_off_screen;       /* 1 a turn-off screen; 0 none: the screen goes dark at once */
+    unsigned char sloppy_bootlogo[128]; /* the start picture: a file's name in /Bootlogo; empty = the first there by name; "*" = the built-in poster */
+    /* One picked from another folder than that one, "folder/name" after a mark (sloppy.c: pic_dirs, pic_from): it goes before the setting above, which
+     * keeps the last choice from its own folder for a version that doesn't know these. Empty = the setting above. */
+    unsigned char sloppy_start_from[160];
+    unsigned char sloppy_off_from[160];
+    unsigned char sloppy_usb_from[160];  /* USB mode's picture, "folder/name"; "*" = the dog or the plug (sloppy_usb_classic); empty = the first in /USBlogo, else those */
+    unsigned char sloppy_home_from[160]; /* your wallpaper picture: the file it was made of, only to mark that one; "*" = not known */
+    unsigned char sloppy_lock_from[160]; /* the same for the lock screen, when it has a picture of its own; empty = it shows home's */
+    int sloppy_pics_kept;        /* 1 since a start of a version that knows the picture settings above; an older one drops it with them (picks_start) */
     int sloppy_language;         /* 0 English, 1 Espanol, 2 Francais, 3 Deutsch, 4 Hebrew, 5 Arabic, 6 Chinese,
                                     7 Italiano, 8 Nederlands, 9 Portugues (Brasil), 10 Polski, 11 Cestina, 12 Russian, 13 Japanese */
     int sloppy_text_size;        /* 0 standard .. 3 largest */
@@ -518,6 +535,10 @@ struct user_settings
     int sloppy_bt_step;          /* Bluetooth's volume button step, 1-10 (the jack's: sloppy_volume_step) */
     int sloppy_dac_limit;        /* the USB DAC's maximum volume, 10-100 % */
     int sloppy_dac_step;         /* the USB DAC's volume button step, 1-10 */
+    int sloppy_dac_charge;       /* charges while a computer plays through it (USB DAC): 1 (default), 0 not */
+    int sloppy_usbc_out;         /* sound out over USB-C, to earphones and DACs: 0 off, 1 (default) on */
+    int sloppy_usbc_limit;       /* their maximum volume, 10-100 % */
+    int sloppy_usbc_step;        /* their volume button step, 1-10 */
     int sloppy_night_dim;        /* darker than brightness 1: a black veil, 0 none to 8 darkest */
     int sloppy_album_badges;     /* album covers wear their quality (Lossy, CD, Hi-Res, DSD): 0 off, 1 on */
     int sloppy_album_no_artist;  /* album grids: 0 (default) the artist under each title, 1 the title alone */
@@ -558,6 +579,14 @@ struct user_settings
     int sloppy_charge_light;     /* the light shows charging (red) and full (blue) with a cable in: 1 (default) on, 0 off */
     int sloppy_charge_limit;     /* FiiO M6 charge stop %: 0 (default) Full, 90, 85, 80 (5% hysteresis) */
     int sloppy_gentle_charge;    /* FiiO M6 gentle 250 mA charge via siop_level=50: 0 (default) off, 1 on */
+    int sloppy_addon_sources;    /* 1: add-ons from other people's lists too (Add-ons > Sources) */
+    int sloppy_corner_shape;     /* cards, sheets, buttons: 0 square, 1 soft, 2 (default) round */
+    int sloppy_home_pull;        /* the home at its top, pulled down from anywhere: 0 nothing, 1 (default) the control center */
+    int sloppy_choices;          /* a choice of a few: 0 (default) blocks, 1 a list with a tick, 2 one line, 3 pills */
+    int sloppy_tile_round;       /* the Tiles home's tiles, on their own: 0 square, 1 (default) rounded */
+    int sloppy_panel;            /* the pulled-down panel: 0 compact, 1 (default) the song's cover on its player */
+    int sloppy_power_sheet;      /* hold Power: 0 the full screen, 1 (default) a sheet from the bottom */
+    int sloppy_np_side;          /* a swipe from right to left opens Now Playing: 0 off, 1 (default) on */
     int sloppy_round_corners;    /* the screen's corners masked round: 0 (default) off, 1 on */
     int sloppy_clock_pos;        /* the status bar's clock: 0 (default) left, 1 centre, 2 right */
     int sloppy_np_album;         /* Now Playing: 0 (default) title and artist, 1 title, artist and album */

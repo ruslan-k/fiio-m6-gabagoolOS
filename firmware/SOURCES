@@ -187,6 +187,9 @@ target/hosted/hiby/r3proii/led-r3proii.c
 #endif
 #endif
 
+#if defined(HIBY_R1) || defined(FIIO_M6_LINUX)
+target/hosted/hiby/start-picture.c
+#endif
 #if defined(HIBY_R1) && !defined(SIMULATOR)
 target/hosted/hiby/usb-hiby-gadget.c
 target/hosted/hiby/r1/button-r1.c
@@ -203,6 +206,7 @@ target/hosted/hiby/hibylinux_codec.c
 target/hosted/netlink-monitor.c
 #ifdef HIBY_R1
 target/hosted/hiby/flash-run.c
+target/hosted/hiby/usb-out-hiby.c
 #endif
 #endif
 

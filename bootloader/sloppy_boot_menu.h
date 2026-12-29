@@ -368,6 +368,56 @@ static void sb_draw_card(bool bad)
     sb_mask(&sb_m_hint, (SB_W - sb_m_hint.w) / 2, 748, sb_muted, sb_bg);
 }
 
+/* The start picture, held while GabagoolOS loads: the fitted picture GabagoolOS keeps on the card
+ * ("SLBL", width, height, then RGB565), in the middle of the start screen's own dark, enlarged as
+ * GabagoolOS enlarges it (one smaller than the screen both ways grows until it meets the screen's
+ * sides or its top and bottom). False, with the frame untouched, when the bytes are not such a
+ * picture: the caller draws nothing and the screen stays as it was. */
+static bool sb_draw_start(const unsigned char *d, long n)
+{
+    if (n < 8 || memcmp(d, "SLBL", 4)) return false;
+    int w = d[4] | d[5] << 8, h = d[6] | d[7] << 8;
+    if (w < 1 || h < 1 || w > SB_W || h > SB_H || n < 8 + (long)w * h * 2) return false;
+    int zoom = 256;                                      /* 256: as it is */
+    if (w < SB_W && h < SB_H)
+        zoom = 256 * SB_W / w < 256 * SB_H / h ? 256 * SB_W / w : 256 * SB_H / h;
+    int dw = w * zoom / 256, dh = h * zoom / 256;
+    int x0 = (SB_W - dw) / 2, y0 = (SB_H - dh) / 2;
+    const struct sb_rgb dark = { 0x10, 0x16, 0x1d };
+    sb_fill(0, 0, SB_W, SB_H, dark);
+    const unsigned char *px = d + 8;
+    for (int y = 0; y < dh; y++)
+    {
+        int sy = y * 256 / zoom;
+        if (sy >= h) sy = h - 1;
+        fb_data *row = sb_frame + (y0 + y) * SB_W + x0;
+        const unsigned char *src = px + (long)sy * w * 2;
+        for (int x = 0; x < dw; x++)
+        {
+            int sx = x * 256 / zoom;
+            if (sx >= w) sx = w - 1;
+            row[x] = (fb_data)(src[sx * 2] | src[sx * 2 + 1] << 8);
+        }
+    }
+    return true;
+}
+
+/* What GabagoolOS wrote beside the fitted picture: "path size mtime", the picture it was made from.
+ * The path (from the card's top) is left in the stamp, cut at its end; false when it is not such a line. */
+static bool sb_start_stamp(char *stamp, long long *size, long long *mtime)
+{
+    char *m = strrchr(stamp, ' '), *e;
+    if (!m || m == stamp) return false;
+    *m = 0;
+    char *z = strrchr(stamp, ' ');
+    if (!z || z == stamp || stamp[0] != '/') return false;
+    *z = 0;
+    *size = strtoll(z + 1, &e, 10);
+    if (e == z + 1 || *e) return false;
+    *mtime = strtoll(m + 1, &e, 10);
+    return e != m + 1 && !*e && *size > 0;
+}
+
 /* The firmware in the card's folder ended as soon as it was started. */
 static void sb_draw_other(void)
 {

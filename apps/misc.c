@@ -99,6 +99,8 @@
 #if defined(HAVE_HIBY_BLUETOOTH)
 #include "hiby_bluetooth.h"
 const char *hiby_pcm_get_bt_mac(void);
+bool hiby_pcm_on_usb(void);                 /* the USB-C output: usb-out-hiby.h */
+void sloppy_usbc_pulled(void);
 bool bt_is_enabled_fast(void);
 bool bt_disconnect(void);
 bool bt_can_autoconnect(void);
@@ -754,6 +756,9 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
 
         }
         case SYS_CHARGER_DISCONNECTED:
+#if defined(HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT) && !defined(SIMULATOR)
+            hold_charging(false);       /* a charger may be next */
+#endif
             car_adapter_mode_processing(false);
             reset_runtime();
             return SYS_CHARGER_DISCONNECTED;
@@ -788,6 +793,15 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
         }
 
     case SYS_BT_UNPLUGGED:
+#if defined(HIBY_R1) && defined(HAVE_SLOPPY_UI)
+        /* USB-C earphones pulled out in a game or in classic Rockbox, where
+         * the touch interface does not look (button.c) */
+        if (hiby_pcm_on_usb())
+        {
+            sloppy_usbc_pulled();
+            return SYS_BT_UNPLUGGED;
+        }
+#endif
         if (bt_can_autoconnect() && hiby_pcm_get_bt_mac() != NULL)
         {
             audio_pause();
@@ -796,7 +810,12 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
             //(we are just deferring it... pcm threading code needs some looking into)
             //if ((audio_status() & (AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE)) == 0)
             {
+#ifdef HAVE_SLOPPY_UI
+                void sloppy_bt_lost(void);   /* apps/sloppy/sloppy_bluetooth.inc: the jack's level first */
+                sloppy_bt_lost();
+#else
                 bt_route_to_local();
+#endif
             }
         }
         return SYS_BT_UNPLUGGED;

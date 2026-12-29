@@ -2,6 +2,7 @@
  * through the card: a song comes down first, then Rockbox plays the file. The
  * requests are sloppy_subjob.inc's worker; this page only asks and looks. */
 #include "sloppy_subsonic.h"
+#include "sloppy_stream.h"
 #define SUB_TINT 0x2f9e8f                 /* the server's own colour: its icon, an album with no cover */
 #define SUB_ARTISTS_PER 60                /* artist rows a page */
 
@@ -25,6 +26,7 @@ static const char *sub_err_words(int err)
         case SL_SUB_E_OFFLINE: return "You're offline. What's on the card still plays.";
         case SL_SUB_E_NOSERVER: return "Add a server first.";
         case SL_SUB_E_FULL: return "The room for downloaded songs is full of songs kept offline.";
+        case SL_SUB_E_CARD: return "The card is full. Make some room on it and play this again.";
         case SL_SUB_E_ADDRESS: return "That doesn't look like an address. Try music.example.com or 192.168.1.5:4533.";
         default: return "The server couldn't do that.";
     }
@@ -1317,6 +1319,7 @@ static void sub_play(struct sub_view *v, int at, bool shuffle)
     }
     sub_ses.id = sl_sub_session_new();
     sub_ses_fetch(1 + SL_SUB_AHEAD);
+    sl_sub_hurry(sub_ses.l.server, sl_sub_s(&sub_ses.l, sub_ses.l.it[sub_ses.order[0]].id));
     sub_poll();
     if (!sub_ses.pl_n) toast("Getting the song");
 }
@@ -1341,8 +1344,10 @@ static void sub_ses_tick(void)
     {
         const struct sl_sub_item *it = &sub_ses.l.it[sub_ses.order[sub_ses.cursor]];
         char path[300];
-        if (!sl_sub_cached(sub_ses.l.server, sl_sub_s(&sub_ses.l, it->id), path, sizeof path))
+        if (!sl_sub_playable(sub_ses.l.server, sl_sub_s(&sub_ses.l, it->id), path, sizeof path))
         {
+            /* skipped on from a song still coming down: this one first */
+            if (sub_ses.ended) sl_sub_hurry(sub_ses.l.server, sl_sub_s(&sub_ses.l, it->id));
             /* enough queued after the one playing: no more until it moves on
              * (asking here once the few ahead were in fetched the whole album) */
             if (sub_ses.pl_n && sub_ses.pl_n - 1 - (cur > 0 ? cur : 0) >= SL_SUB_AHEAD) break;
@@ -1822,10 +1827,26 @@ static bool sub_need_server(void)
     return false;
 }
 
+/* ---- a song that plays while it comes (a server's, a phone's): said when it stands still, or stops half way */
+static void stream_poll(void)
+{
+    static uint32_t told;
+    char title[96], b[180];
+    if (sl_stream_waits())
+    {
+        if (!told || sl_ms() - told > 15000) { told = sl_ms() | 1; toast("Waiting for the rest of the song"); }
+    }
+    else if (told && sl_ms() - told > 3000) told = 0;
+    if (!sl_stream_lost(title, sizeof title)) return;
+    if (!title[0]) toast_warn("The song stopped. The rest of it didn't come.");
+    else { snprintf(b, sizeof b, sl_tr("%s stopped. The rest of it didn't come."), title); toast_warn(b); }
+}
+
 /* ---- the worker's news */
 static bool sub_sync_pending_update;
 static void sub_poll(void)
 {
+    stream_poll();
     static uint32_t sync_pwr_ms;
     uint32_t now_ms = sl_ms();
     if (!sync_pwr_ms || (uint32_t)(now_ms - sync_pwr_ms) >= 5000u)
@@ -1957,5 +1978,5 @@ static void sub_poll(void)
             sub_test_say(b, SET_RED);
         }
     }
-    if (s.dl_seq != was.dl_seq && s.dl_err == SL_SUB_E_FULL) toast_warn("The room for downloaded songs is full of songs kept offline.");
+    if (s.dl_seq != was.dl_seq && (s.dl_err == SL_SUB_E_FULL || s.dl_err == SL_SUB_E_CARD)) toast_warn(sub_err_words(s.dl_err));
 }

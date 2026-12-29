@@ -60,3 +60,7 @@ bool get_kss_metadata(int fd, struct mp3entry* id3);
 bool get_aac_metadata(int fd, struct mp3entry* id3);
 bool get_dsd_metadata(int fd, struct mp3entry* id3);
 bool get_midi_metadata(int fd, struct mp3entry* id3);
+
+/* what to go by for a file's length: one still coming down has the length its
+   whole will have (metadata.c), not that of the part on the card */
+off_t sl_meta_filesize(int fd);

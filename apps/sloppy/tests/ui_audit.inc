@@ -34,6 +34,7 @@ static void e_au_radio(int which);
 static void e_au_reset(void);
 static void e_au_receive(int which);
 static void e_au_lastfm(int which);
+static void rcl_au_page(int which);
 static void e_au_libjob(int which);
 /* batch F's (batch_f.inc) */
 static void f_au_reset(void);
@@ -334,6 +335,7 @@ static void au_report2(char rule, lv_obj_t *o, const lv_area_t *a, const lv_area
         if (b) snprintf(other, sizeof other, "%d,%d,%d,%d", (int)b->x1, (int)b->y1, (int)b->x2, (int)b->y2);
         fprintf(au_tsv, "%s\t%s\t%c\t%s\t\"%s\"\t%d,%d,%d,%d\t%s\t%s\n", au_screen, au_look, rule, path, words,
                 (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2, other, detail); }
+    if (!au_tsv) printf("audit: %s: rule %c, %s \"%s\" at %d,%d,%d,%d: %s\n", au_screen, rule, path, words, (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2, detail);
     if (au_nmarks < 63) { au_marks[au_nmarks].a = *a; au_marks[au_nmarks++].rule = rule; if (b) { au_marks[au_nmarks].a = *b; au_marks[au_nmarks++].rule = rule; } }
     char sig[400]; snprintf(sig, sizeof sig, "%s|%c|%s|%s", au_screen, rule, words, detail);
     if (au_first(au_hash(sig, 2166136261u))) au_shot_due = true;
@@ -432,6 +434,9 @@ static bool au_solid_bg(lv_obj_t *o, uint32_t *out) {
         if (au_is_art(p) || au_is_sl_icon(p)) return false;
         if (lv_obj_get_style_opa(p, LV_PART_MAIN) < 250) return false;
         int bo = lv_obj_get_style_bg_opa(p, LV_PART_MAIN);
+        bool cell = false;               /* a bar of choices' cell paints its own colour */
+        for (uint32_t k = 0; k < lv_obj_get_event_count(p); k++) cell |= lv_event_dsc_get_cb(lv_obj_get_event_dsc(p, k)) == opt_cell_draw;
+        if (cell) { *out = lv_color_to_u32(lv_obj_get_style_bg_color(p, LV_PART_MAIN)) & 0xffffff; return true; }
         if (bo == 0) continue;
         if (bo < 250 || lv_obj_get_style_bg_grad_dir(p, LV_PART_MAIN) != LV_GRAD_DIR_NONE ||
             lv_obj_get_event_count(p) && p == lv_screen_active()) return false;
@@ -1381,7 +1386,7 @@ static void au_themes_page(void)
     X("settings-sound-big", (global_settings.sloppy_big_icons = 1, sound_page())) \
     X("settings-customization-big", (global_settings.sloppy_big_icons = 1, appearance_page())) \
     X("settings-customization-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, appearance_page())) \
-    X("settings-screen-sleep-big", (global_settings.sloppy_big_icons = 1, screen_sleep_page())) \
+    X("settings-screen-sleep-big", (global_settings.sloppy_big_icons = 1, screen_page())) \
     X("bluetooth-big", (global_settings.sloppy_big_icons = 1, sl_bt_page())) \
     X("settings-advanced-tiles", (global_settings.sloppy_settings_tiles = 1, advanced_page())) \
     X("settings-advanced-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, advanced_page())) \
@@ -1395,8 +1400,8 @@ static void au_themes_page(void)
     X("bluetooth-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, sl_bt_page())) \
     X("settings-scrobble-tiles", (global_settings.sloppy_settings_tiles = 1, scr_page())) \
     X("settings-scrobble-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, scr_page())) \
-    X("settings-time-power-tiles", (global_settings.sloppy_settings_tiles = 1, time_power_page())) \
-    X("settings-time-power-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, time_power_page())) \
+    X("settings-time-power-tiles", (global_settings.sloppy_settings_tiles = 1, battery_page())) \
+    X("settings-time-power-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, battery_page())) \
     X("settings-eq-tiles", (global_settings.sloppy_settings_tiles = 1, eq_page())) \
     X("settings-eq-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, eq_page())) \
     X("settings-eq-profiles-tiles", (global_settings.sloppy_settings_tiles = 1, eq_profiles_page())) \
@@ -1405,6 +1410,8 @@ static void au_themes_page(void)
     X("settings-keyboards-tiles-big", (global_settings.sloppy_big_icons = 1, global_settings.sloppy_settings_tiles = 1, keyboards_page())) \
     X("settings-sound", sound_page()) \
     X("settings-held-sound", (global_settings.sloppy_line_out = 1, global_settings.sloppy_untouched = 1, sound_page())) \
+    X("settings-held-outputs", (global_settings.sloppy_line_out = 1, outputs_page())) \
+    X("settings-held-stereo", (global_settings.sloppy_untouched = 1, stereo_page())) \
     X("settings-held-line-out", out_line_out(1)) \
     X("settings-held-eq", (global_settings.sloppy_untouched = 1, eq_page())) \
     X("settings-held-tone", (global_settings.sloppy_untouched = 1, au_tone(false))) \
@@ -1422,7 +1429,7 @@ static void au_themes_page(void)
     X("settings-eq-find", eq_find_page()) \
     X("settings-buttons", buttons_page()) \
     X("settings-shortcuts", shortcuts_page()) \
-    X("settings-time-power", time_power_page()) \
+    X("settings-time-power", battery_page()) \
     X("settings-time-zones", tz_page()) \
     X("settings-about", about_page()) \
     X("settings-themes", au_themes_page()) \
@@ -1432,24 +1439,44 @@ static void au_themes_page(void)
     X("settings-advanced", advanced_page()) \
     X("settings-sounds", sounds_page()) \
     X("settings-customization", appearance_page()) \
-    X("settings-icon", settings_icon_page()) \
+    X("settings-icon", settings_layout_page()) \
     X("settings-theme", theme_page()) \
     X("settings-home-style", home_style_page()) \
     X("settings-np-style", np_style_page()) \
     X("settings-coverflow-style", cf_style_page()) \
     X("settings-lock-player", lock_player_page()) \
-    X("settings-screen-sleep", screen_sleep_page()) \
+    X("settings-screen-sleep", screen_page()) \
+    X("settings-usb-car", usb_car_page()) \
+    X("settings-accounts", accounts_page()) \
+    X("settings-tone-page", tone_controls_page()) \
+    X("settings-replaygain", rg_page()) \
+    X("settings-stereo", stereo_page()) \
+    X("settings-outputs", outputs_page()) \
+    X("settings-dac", dac_page()) \
+    X("settings-signal-path", signal_path_page()) \
+    X("settings-status-bar", status_bar_page()) \
+    X("settings-music-pages", music_look_page()) \
+    X("settings-lang-time", lang_time_page()) \
+    X("settings-time-date", time_date_page()) \
+    X("settings-system", system_hub_page()) \
+    X("settings-bugs", bugs_page()) \
+    X("settings-reset", reset_page()) \
     X("settings-accent", accent_page()) \
     X("settings-wallpaper", wallpaper_page(false)) \
     X("settings-lock-wallpaper", wallpaper_page(true)) \
     X("settings-sleep", qp_sleep_page()) \
-    X("settings-display", qp_display_page()) \
+    X("settings-display", screen_page()) \
     X("settings-search", settings_search_page()) \
     X("settings-scrobble", scr_page()) \
     X("lyrics-and-covers", e_au_libjob(0)) \
     X("lyrics-and-covers-running", e_au_libjob(1)) \
     X("lyrics-and-covers-waiting", e_au_libjob(2)) \
     X("lyrics-and-covers-failed", e_au_libjob(3)) \
+    X("settings-lost-plays", recall_page()) \
+    X("settings-lost-plays-found", rcl_au_page(0)) \
+    X("settings-lost-plays-sheet", rcl_au_page(1)) \
+    X("lost-plays-question", rcl_au_page(2)) \
+    X("settings-lost-plays-undo", rcl_au_page(3)) \
     X("lastfm-signin", e_au_lastfm(0)) \
     X("lastfm-password", e_au_lastfm(1)) \
     X("settings-scrobble-lastfm-in", e_au_lastfm(2)) \
@@ -2171,8 +2198,8 @@ static void d_shots(const char *dir, const char *tag) {
         const char *lk = look ? "light" : "dark";
         if (getenv("SLOPPY_AUDIT_ONLY") && !strstr("extras", getenv("SLOPPY_AUDIT_ONLY"))) break;
         au_apply(look, 0, 0); test_status = AUDIO_STATUS_PLAY; mini_update(); global_settings.sloppy_notifications = 0;
-        snd_mono(1); sound_page(); au_settle();
-        lv_obj_t *b = lv_obj_get_child(pages[npages - 1], 1), *l = find_label(pages[npages - 1], "SOUNDFIELD");
+        snd_mono(1); stereo_page(); au_settle();
+        lv_obj_t *b = lv_obj_get_child(pages[npages - 1], 1), *l = find_label(pages[npages - 1], "Stereo");
         if (l) { lv_obj_update_layout(b); lv_area_t la, ba; lv_obj_get_coords(l, &la); lv_obj_get_coords(b, &ba);
                  lv_obj_scroll_to_y(b, lv_obj_get_scroll_y(b) + la.y1 - ba.y1 - 16, LV_ANIM_OFF); frame(300); }
         snprintf(p, sizeof p, "%s/mono-on-%s-after.ppm", dir, lk); shot_now(p);
@@ -2180,7 +2207,7 @@ static void d_shots(const char *dir, const char *tag) {
         au_shot(true); au_settle(); wallpaper_set_offer(shot_view_path); frame(600);
         snprintf(p, sizeof p, "%s/wallpaper-set-sheet-%s-after.ppm", dir, lk); shot_now(p);
         acts_close(); frame(400); au_reset();
-        int b0 = global_settings.brightness; sl_bright_set(MIN_BRIGHTNESS_SETTING - 4); qp_display_page(); au_settle();
+        int b0 = global_settings.brightness; sl_bright_set(MIN_BRIGHTNESS_SETTING - 4); screen_page(); au_settle();
         snprintf(p, sizeof p, "%s/night-display-page-%s-after.ppm", dir, lk); shot_now(p);
         global_settings.sloppy_night_dim = 0; global_settings.brightness = b0; sl_night_apply(); au_reset();
         bool run = sl_power_running; sl_power_running = true;
@@ -2406,15 +2433,14 @@ static void sc_shots(const char *dir, const char *tag) {
             test_status = 0; mini_update(); global_settings.sloppy_notifications = 0;
             /* Tiles: the hub, and the pages its tiles open, opened by a tap on the tile */
             static const char *const tile_of[][3] = {
-                { "bluetooth", "Bluetooth", NULL }, { "wifi", "Wi-Fi", NULL }, { "settings-scrobble", "Scrobbling", NULL },
-                { "settings-playback", "Playback", NULL }, { "settings-sound", "Sound", NULL }, { "settings-sounds", "Sound effects", NULL },
-                { "settings-customization", "Customization", NULL }, { "settings-screen-sleep", "Screen sleep", NULL },
-                { "settings-buttons", "Buttons", NULL }, { "settings-shortcuts", "Notification Center", NULL },
-                { "settings-time-power", "Time and power", NULL }, { "library", "Library", NULL }, { "settings-advanced", "Advanced", NULL },
-                { "settings-theme", "Customization", "Theme" }, { "settings-accent", "Customization", "Accent color" },
-                { "settings-keyboards", "Customization", "Keyboards" }, { "settings-eq", "Playback", "Equalizer" },
-                { "settings-time-zones", "Time and power", "Time zone" }, { "settings-library-options", "Library", "Library options" },
-                { "settings-tone", "Sound", "Tone tuning" },
+                { "bluetooth", "Bluetooth", NULL }, { "wifi", "Wi-Fi", NULL }, { "settings-scrobble", "Accounts", "Scrobbling" },
+                { "settings-playback", "Playback", NULL }, { "settings-sound", "Sound", NULL }, { "settings-sounds", "Sound", "Interface sounds" },
+                { "settings-customization", "Customization", NULL }, { "settings-screen-sleep", "Screen", NULL },
+                { "settings-buttons", "Buttons and gestures", NULL }, { "settings-shortcuts", "Customization", "Control Center" },
+                { "settings-time-power", "Battery and power", NULL }, { "settings-advanced", "System", "Advanced" },
+                { "settings-theme", "Customization", "Colors and corners" }, { "settings-accent", "Customization", "Colors and corners" },
+                { "settings-keyboards", "Language and time", "Keyboards" }, { "settings-eq", "Sound", "Equalizer" },
+                { "settings-library-options", "Library", NULL },
             };
             int t = -1;
             for (unsigned j = 0; j < sizeof tile_of / sizeof tile_of[0]; j++) if (!strcmp(tile_of[j][0], s)) t = (int)j;

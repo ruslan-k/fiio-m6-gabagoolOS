@@ -54,8 +54,10 @@
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR) && !defined(BOOTLOADER)
 #include "hiby_bluetooth.h"
 #include "pcm.h"
+bool hiby_pcm_on_usb(void);   /* pcm-alsa-hiby.h */
 const char *hiby_pcm_get_bt_mac(void);
 bool hiby_pcm_bt_output_lost(void);
+bool usb_out_gone(void);                    /* usb-out-hiby.c */
 bool button_add_input_device(int i);
 bool button_input_device_open(int i);
 extern const int BT_REMOTE_INPUT_IDX, BT_REMOTE_INPUT_LAST;
@@ -212,13 +214,27 @@ static void check_audio_peripheral_state(void)
         }
         last_bt_event_check = current_tick;
     }
+#ifdef HIBY_R1
+    /* USB-C earphones out: the touch interface has moved the sound within a
+     * quarter of a second. Still there after a whole one, a game or classic
+     * Rockbox is on: told as Bluetooth headphones gone (misc.c) */
+    static long last_usb_check = 0;
+    static int usb_misses;
+    if (TIME_AFTER(current_tick, last_usb_check + HZ/2))
+    {
+        last_usb_check = current_tick;
+        usb_misses = hiby_pcm_on_usb() && usb_out_gone() ? usb_misses + 1 : 0;
+        if (usb_misses >= 2)
+            button_queue_post_remove_head(SYS_BT_UNPLUGGED, 0);
+    }
+#endif
     /* The headphones' remote keys arrive on their own input device, which
      * BlueZ adds a moment after the audio link: open it once it is there
      * (about 10 s of tries per route; here, so the button reader is never
      * racing another thread over its descriptors). */
     static long next_remote_try;
     static int remote_tries;
-    if (!hiby_pcm_get_bt_mac())
+    if (!hiby_pcm_get_bt_mac() && !hiby_pcm_on_usb())   /* USB-C earphones have keys too */
         remote_tries = 0;
     else if (remote_tries < 20 && TIME_AFTER(current_tick, next_remote_try))
     {

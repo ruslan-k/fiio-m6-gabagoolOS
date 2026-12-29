@@ -1573,7 +1573,7 @@ static void magic_page(void)
     }
     lv_obj_t *scene = box(body);
     lv_obj_set_size(scene, lv_pct(100), 406);
-    lv_obj_set_style_radius(scene, 30, 0);
+    lv_obj_set_style_radius(scene, SL_R_XL, 0);
     lv_obj_set_style_bg_color(scene, lv_color_hex(0x1b1538), 0);
     lv_obj_set_style_bg_grad_color(scene, lv_color_hex(0x10172c), 0);
     lv_obj_set_style_bg_grad_dir(scene, LV_GRAD_DIR_VER, 0);

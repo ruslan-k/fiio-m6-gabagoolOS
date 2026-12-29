@@ -47,6 +47,7 @@ void backlight_set_off_timeout(int seconds);
 #ifdef HAVE_BACKLIGHT_FINE_BRIGHTNESS
 /* permille of the panel's range (target) */
 void backlight_hw_brightness_fine(int permille);
+int backlight_hw_raw(int brightness);   /* a setting as the driver has it */
 #endif
 void backlight_on_ignore(bool value, int timeout);
 void backlight_on(void);

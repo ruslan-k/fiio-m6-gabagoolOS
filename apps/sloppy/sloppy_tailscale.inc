@@ -1,4 +1,4 @@
-/* Tailscale remote access client page (Settings > Tailscale, action 0x20030).
+/* Tailscale remote access client page (Settings > Tailscale, action 0x20060).
  * Runs every broker/network call on a background pthread so the LVGL thread
  * never blocks; renders a native LVGL QR code for browser sign-in.
  * Included by sloppy.c after sloppy_abs.inc. */

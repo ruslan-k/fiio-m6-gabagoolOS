@@ -68,6 +68,9 @@ bool get_adx_metadata(int fd, struct mp3entry* id3)
     id3->frequency = get_long_be(&buf[8]);
     /* 32 samples per 18 bytes */
     id3->bitrate = id3->frequency * channels * 18 * 8 / 32 / 1000;
+    /* a damaged rate: no division by zero, which kills the player on MIPS */
+    if (!id3->frequency || !id3->bitrate)
+        return false;
     id3->length = get_long_be(&buf[12]) / id3->frequency * 1000;
     id3->vbr = false;
     id3->filesize = filesize(fd);

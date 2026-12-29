@@ -823,6 +823,7 @@ static void tape_stock_show(bool on)
         tape_stock_n = 0;
         if (tape) lv_obj_add_flag(tape, LV_OBJ_FLAG_HIDDEN);
         if (np_glow_owed) { np_glow_owed = false; np_glow_refresh(true); }   /* the glass, now it shows */
+        nps_track_changed();                 /* and the next cover, for a swipe */
         return;
     }
     if (!tape) return;

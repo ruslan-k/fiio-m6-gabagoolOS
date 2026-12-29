@@ -137,6 +137,7 @@ bool sl_abs_download(const char *item, const char *episode);       /* its files 
 bool sl_abs_remove(const char *item, const char *episode);         /* off the card (a download coming stops) */
 int  sl_abs_chapters(const char *item, const char *episode, uint32_t *start_ms, int max);
 bool sl_abs_card_free(long long *bytes);  /* room left on the card */
+bool sl_abs_card_space(long long *total, long long *room);   /* its whole size too */
 
 /* the place, both ways: ours goes on pause, chapter, a few minutes, finished and Wi-Fi back;
  * the server's newer one comes as a pick (where, from which device when it says) */

@@ -136,6 +136,14 @@ static int get_crc8(const uint8_t *buf, int count)
     return crc;
 }
 
+/* GabagoolOS: a station can send anything. The end of the data was only looked for inside a long run of
+ * zeros, so a damaged or made-up frame read on past the buffer. Every read is now asked for first, or its
+ * place looked at after each sample; the caller keeps FLAC_IN_PAD bytes free after the data for that one. */
+static inline bool bits_there(const GetBitContext *gb, long n)
+{
+    return gb->size_in_bits - (long)gb->index >= n;
+}
+
 static int decode_residuals(FLACContext *s, int32_t* decoded, int pred_order) ICODE_ATTR_FLAC;
 static int decode_residuals(FLACContext *s, int32_t *decoded, int pred_order)
 {
@@ -160,16 +168,20 @@ static int decode_residuals(FLACContext *s, int32_t *decoded, int pred_order)
     }
 
     for (partition = 0; partition < (1 << rice_order); partition++) {
+        if (!bits_there(&gb, 1))
+            return -3;
         tmp = get_bits(&gb, rice_bits);
         if (tmp == rice_esc) {
             tmp = get_bits(&gb, 5);
+            if (!bits_there(&gb, (long)tmp * (samples - i)))
+                return -3;
             for (; i < samples; i++)
-                *decoded++ = get_sbits(&gb, tmp);
+                *decoded++ = tmp ? get_sbits(&gb, tmp) : 0;
         } else {
             int real_limit = tmp ? (INT_MAX >> tmp) + 2 : INT_MAX;
             for (; i < samples; i++) {
                 int v = get_sr_golomb_flac(&gb, tmp, real_limit, 0);
-                if ((unsigned) v == 0x80000000){
+                if ((unsigned) v == 0x80000000 || gb.index > gb.size_in_bits){
                     return -3;
                 }
 
@@ -290,6 +302,8 @@ static int decode_subframe_lpc(FLACContext *s, int32_t* decoded, int pred_order,
     int coeff_prec, qlevel;
     int coeffs[pred_order];
 
+    if (!bits_there(&s->gb, (long)pred_order * bps))
+        return -8;
     /* warm up samples */
     for (i = 0; i < pred_order; i++)
     {
@@ -309,6 +323,8 @@ static int decode_subframe_lpc(FLACContext *s, int32_t* decoded, int pred_order,
         return -7;
     }
 
+    if (!bits_there(&s->gb, (long)pred_order * coeff_prec))
+        return -8;
     for (j = 0; j < pred_order; j++)
     {
         coeffs[j] = get_sbits(&s->gb, coeff_prec);
@@ -373,11 +389,13 @@ static inline int decode_subframe(FLACContext *s, int channel, int32_t* decoded)
     if (get_bits1(&s->gb))
     {
         wasted = 1;
-        while (!get_bits1(&s->gb))
+        while (wasted < 32 && !get_bits1(&s->gb))
             wasted++;
         bps -= wasted;
         //fprintf(stderr,"%d wasted bits\n", wasted);
     }
+    if (bps < 1 || bps > 25 || !bits_there(&s->gb, bps))   /* get_sbits reads 1 to 25 bits */
+        return -9;
 
 //FIXME use av_log2 for types
     if (type == 0)
@@ -390,6 +408,8 @@ static inline int decode_subframe(FLACContext *s, int channel, int32_t* decoded)
     else if (type == 1)
     {
         //fprintf(stderr,"coding type: verbatim\n");
+        if (!bits_there(&s->gb, (long)bps * s->blocksize))
+            return -9;
         for (i = 0; i < s->blocksize; i++)
             decoded[i] = get_sbits(&s->gb, bps);
     }

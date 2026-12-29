@@ -264,6 +264,43 @@ static void copy_flipped(fb_data *plane_base, const fb_data *src,
     }
 }
 
+#ifdef HIBY_R1
+/* A GIF start picture is played by a process of its own while the player
+ * starts (hiby/start-picture.h), and only one may draw. The boot menu stops
+ * it when it has something else to show. GabagoolOS draws nothing while it
+ * plays, until its home screen is ready (lcd_start_take) or the GIF has
+ * ended: what it had drawn meanwhile goes out then, whole. */
+#include "hiby/start-picture.h"
+static bool start_held;
+bool lcd_start_held(void)
+{
+    if (start_held && !sp_player_running())
+        start_held = false;
+    return start_held;
+}
+void lcd_start_take(void)
+{
+    if (!start_held)
+        return;
+    sp_player_stop();
+    start_held = false;
+}
+/* 0: draw as asked. 1: not now. 2: now, and all of it */
+static int start_draw(void)
+{
+    if (!start_held)
+        return 0;
+#ifdef BOOTLOADER
+    lcd_start_take();
+    sp_last_done();                      /* nobody goes on from it */
+#else
+    if (lcd_start_held())
+        return 1;
+#endif
+    return 2;
+}
+#endif
+
 /* Copy a rectangle into one plane. src is already the top-left corner. */
 static void copy_to_plane(int plane, const fb_data *src,
                           int x, int y, int width, int height)
@@ -362,6 +399,7 @@ void lcd_init_device(void)
      * here, so the poster went black for a moment before the same poster
      * came back (2.1: the poster once, held until home). Whatever is
      * drawn first covers the whole screen. */
+    start_held = sp_player_running();
 #else
     memset(framebuffer, 0, finfo.smem_len);
 #endif
@@ -418,6 +456,9 @@ void lcd_enable(bool on)
     if (lcd_active() == on)
         return;
 
+#ifdef HIBY_R1
+    lcd_start_take();
+#endif
     lcd_set_active(on);
 
     if (on) {
@@ -447,6 +488,11 @@ void lcd_update(void)
 
 #ifdef HAVE_LCD_PRESENT_STATS
     unsigned long t0 = now_us();
+#endif
+
+#ifdef HIBY_R1
+    if (start_draw() == 1)
+        return;
 #endif
 
     copy_to_plane(fb_plane, FBADDR(0, 0), 0, 0, LCD_WIDTH, LCD_HEIGHT);
@@ -484,6 +530,15 @@ void lcd_update_rect(int x, int y, int width, int height)
 #ifdef HAVE_LCD_ENABLE
     if (!lcd_active())
         return;
+#endif
+
+#ifdef HIBY_R1
+    if (start_held)
+    {
+        if (start_draw() == 2)
+            lcd_update();
+        return;
+    }
 #endif
 
     /* LCD_OPTIMIZED_UPDATE_RECT means the clipping is ours to do */

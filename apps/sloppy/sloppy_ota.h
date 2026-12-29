@@ -14,7 +14,9 @@
 
 /* This build's version: what an update must be newer than. Raise it with
  * every release (make-update.py's --version is the next one). */
-#define SL_VERSION "1.6.5"
+/* an Ed25519 signature (64 bytes) by the key (32), checked with the system's OpenSSL */
+bool sl_ota_signed(const unsigned char *key, const unsigned char *sig, const void *msg, size_t n);
+#define SL_VERSION "1.6.6"
 
 #define SL_OTA_EXT ".gbupdate"
 #define SL_OTA_DIR "/.rockbox/update"          /* under the card's root */
@@ -90,6 +92,12 @@ struct sl_ota_status {
     char updated_to[16];         /* set once a swap is kept: the banner's version */
     bool restart;                /* the start found a swap half done: restart to finish */
     int bm;                      /* SL_OTA_BM_*: the boot menu the card carries, against the one running */
+    bool bm_picture;             /* the one running puts up the start picture itself (from 1.6.6) */
+    char bm_built[11];           /* the day the one running was built, "2026-12-19", or "" (HiBy's own) */
+    bool bm_brings_picture;      /* the one the card carries does, by its check note */
+    bool bm_ask;                 /* a question at the start is due: the card's check note says for whom ("ask everyone",
+                                  * or "ask older": only where the one running is on the note's list of older ones) */
+    int bm_id;                   /* the one the card carries, as sloppy_bootmenu_asked remembers it */
     /* online */
     int net;                     /* SL_OTA_NET_* */
     char net_version[16];
@@ -128,7 +136,10 @@ void sl_ota_check_online(void);
 bool sl_ota_download(void);
 void sl_ota_net_cancel(void);
 /* the boot menu (bm DUE or FAILED): r1.upt to the top and HiBy's recovery
- * chosen for the next start. 0: restart now; else nothing changed */
+ * chosen for the next start. 0: restart now; else nothing changed. Checked first: the whole file
+ * against its checksum (44 MB: seconds), that it is for the R1 and fits its flash; the menu
+ * running now is kept as r1.upt.previous. The battery is the caller's (SL_OTA_BM_BATTERY). */
+#define SL_OTA_BM_BATTERY 50
 int  sl_ota_bootmenu_go(void);
 /* the feed's text: its version, file name and size, false when it is not one */
 bool sl_ota_feed_notes(const char *t, const char *lang, char *out, size_t n);
@@ -146,7 +157,7 @@ extern int sl_ota_cut_after;
 extern int sl_ota_steps;                /* journal steps the last swap or recovery took */
 extern int sl_ota_slow_ms;              /* a pause per piece checked, so USB mode can land mid-way */
 extern bool sl_ota_test_frozen;         /* the audit's screens: the status stays as forced */
-extern const char *sl_ota_bm_running, *sl_ota_bm_tool, *sl_ota_bm_flag;   /* the menu running, HiBy's bootmode.sh, mtd5 */
+extern const char *sl_ota_bm_running, *sl_ota_bm_tool, *sl_ota_bm_flag, *sl_ota_bm_parts;   /* the menu running, HiBy's bootmode.sh, mtd5, /proc/mtd */
 void sl_ota_test_force(const struct sl_ota_status *s);
 size_t sl_ota_test_static_bytes(void);
 void sl_ota_test_reset(void);           /* the worker stopped, the state and OpenSSL forgotten (not the card) */

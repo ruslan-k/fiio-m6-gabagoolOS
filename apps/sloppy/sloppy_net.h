@@ -65,8 +65,11 @@ int sl_net_get(const char *url, char *out, size_t cap);
 /* Lyrics for one song from LRCLIB, as .lrc text in out (blocking); false
  * when it has none or the network did not answer */
 
-/* Music transfer: the player's own web page on port 4399 (blocking) */
-bool sl_net_share_start(void);
+/* The certificate a home server showed first is remembered, one for all its ports: forget this address's */
+void sl_net_tls_forget(const char *url);
+bool sl_net_same_host(const char *a, const char *b);   /* two web addresses, whatever their ports */
+
+/* The stock transfer page off port 4399, if an older version left it running (blocking) */
 void sl_net_share_stop(void);
 
 /* AirPlay receiver. Start/stop block; the rest never does. The stream is
@@ -75,31 +78,41 @@ bool sl_net_airplay_start(const char *name);
 void sl_net_airplay_stop(void);
 size_t sl_net_airplay_read(int16_t *dst, size_t frames);
 uint32_t sl_net_airplay_idle_ms(void);   /* since the last audio arrived */
+struct sl_airplay_song { char title[160], artist[160], album[160], cover[96]; };   /* cover: a JPEG in memory's own folder, "" none */
+bool sl_net_airplay_song(struct sl_airplay_song *s);   /* true: the phone said something new, now in s */
+unsigned char *sl_net_airplay_cover(const char *path, int *n);
 
 /* DLNA renderer. Commands are for the Rockbox thread to carry out; the
  * Rockbox thread reports back what is playing. */
 enum sl_dlna_cmd_type { SL_DLNA_NONE, SL_DLNA_LOAD, SL_DLNA_PLAY, SL_DLNA_PAUSE,
-                        SL_DLNA_STOP, SL_DLNA_SEEK, SL_DLNA_VOLUME };
+                        SL_DLNA_STOP, SL_DLNA_SEEK, SL_DLNA_VOLUME, SL_DLNA_NEXT };
 struct sl_dlna_cmd {
     int type;
-    long value;              /* SEEK: ms, VOLUME: percent, LOAD: 1 to start playing */
-    char path[128];          /* LOAD: the downloaded file, as Rockbox names it */
+    long value;              /* SEEK: ms, VOLUME: percent, LOAD: ms to start at */
+    char path[128];          /* LOAD: the song, as Rockbox names it (it may still be coming), "" it cannot be played (value 1: the card is full);
+                              * NEXT: the one that follows it, "" none after all */
     char title[96];
 };
 struct sl_dlna_state {
     int playing;             /* 0 stopped, 1 playing, 2 paused */
     long elapsed_ms, length_ms;
     int volume;              /* percent */
+    unsigned no;             /* the number in its name (SL_CAST_DIR "/cast-<no>.flac") */
+    bool other;              /* the player plays something of its own */
 };
+#if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
+extern int sl_net_dlna_test_port;     /* a test's: this computer alone hears of it */
+extern bool sl_net_test_full;         /* a test's: no room for a song on the card */
+#endif
 bool sl_net_dlna_start(const char *name);
 void sl_net_dlna_stop(void);
 bool sl_net_dlna_poll(struct sl_dlna_cmd *cmd);
 void sl_net_dlna_report(const struct sl_dlna_state *st);
-bool sl_net_dlna_busy(void);          /* downloading what a phone sent */
+bool sl_net_dlna_busy(void);          /* what a phone sent is on its way */
 
 /* Scrobbling: one worker thread does every file write and request. None of these
  * block, except sl_net_scrobble_flush (up to ms) and sl_net_scrobble_hold (a write). */
-#include "sloppy_scrobble_state.h"
+#include "sloppy_recall_state.h"
 enum { SL_SCROB_UNTESTED, SL_SCROB_TESTING, SL_SCROB_GOOD, SL_SCROB_BAD, SL_SCROB_NO_ANSWER };
 struct sl_scrobble_status {
     int queued;              /* listens waiting on the card for ListenBrainz */
@@ -144,6 +157,34 @@ void sl_net_scrobble_status(struct sl_scrobble_status *s);
 bool sl_net_scrobble_message(char *out, size_t n); /* a line for the log */
 void sl_net_scrobble_poll(void);                   /* the simulator's worker runs here */
 bool sl_net_scrobble_flush(int ms);                /* listens handed over are on the card */
+/* "Bring back lost plays", on the same worker: a look counts the plays one place has and the history has
+ * not and writes nothing; add puts what it found in. look takes songs (malloc'd, one per library song)
+ * and lets go of them. drop: given up, or done with. */
+enum { SL_RECALL_CARD, SL_RECALL_LASTFM, SL_RECALL_LISTENBRAINZ, SL_RECALL_SOURCES };
+enum { SL_RECALL_IDLE, SL_RECALL_LOOKING, SL_RECALL_FOUND, SL_RECALL_ADDING, SL_RECALL_ADDED, SL_RECALL_REMOVING, SL_RECALL_REMOVED, SL_RECALL_FAILED };
+struct sl_recall_status {
+    int state, src;
+    int checked;             /* listens read so far */
+    int found, added, unknown;   /* unknown: of songs not in the library now */
+    int removed;
+    uint32_t from, to;       /* the found plays' first and last time */
+    bool no_log, not_utc;    /* card: nothing to look in, or another player's, its times not UTC */
+    bool cut;                /* ListenBrainz: there are listens older than those looked at */
+    const char *error;       /* SL_RECALL_FAILED: why, in fixed words */
+};
+/* 0 leaves Last.fm out of it (its row, its words, its requests). Since 1 December 2026 Last.fm answers
+ * user.getRecentTracks only to a key whose owner has Pro (error 33 to the others); scrobbling needs none */
+#ifndef SL_RECALL_LASTFM_ON
+#define SL_RECALL_LASTFM_ON 0
+#endif
+extern unsigned sl_recall_gap_ms;
+void sl_net_recall_look(int src, struct sl_hr_song *songs, int n);
+void sl_net_recall_add(void);
+void sl_net_recall_drop(void);
+void sl_net_recall_undo(void);     /* the plays the adds brought go out again */
+int sl_net_recall_added(void);     /* how many of them there are */
+void sl_net_recall_status(struct sl_recall_status *s);
+void sl_net_history_lock(bool on);   /* around the UI's own writes to plays.dat: an add ends with a rename over it */
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
 /* the tests answer requests: returns the HTTP status, -1 for no answer */
 extern int (*sl_net_scrobble_fake)(const char *url, const char *auth, const char *body, char *out, size_t cap);
@@ -171,7 +212,8 @@ int sl_net_http_stream_follow(const char *url, const char *ua, int timeout_ms, b
 /* A download that runs by itself (wget -c: a part on the card is carried
  * on). Start and poll never block; poll says 0 while it comes, then the
  * HTTP status (200/206 whole, -1 failed). Stop kills it, the part kept. */
-struct sl_net_dl { int pid, fd, status; size_t n; char report[1024], url[512], path[400]; void *job; };
+struct sl_net_dl { int pid, fd, status; size_t n; char report[1024], url[512], path[400]; void *job;
+                   int stream; bool full, changed; };   /* the song it is, for the player; the card is full; the server has another song there now */
 bool sl_net_dl_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path);
 /* The same for an address that carries a password or token (Subsonic, Jellyfin,
  * Audiobookshelf): HTTPS goes through OpenSSL on a thread of its own, the server
@@ -180,6 +222,13 @@ bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *u
 /* ...and for a podcast's episode: http or https through OpenSSL whenever the
  * player has it, a long chain of trackers' redirects followed to any host */
 bool sl_net_dl_start_follow(struct sl_net_dl *d, const char *url, const char *ua, const char *path);
+/* A song that plays while it comes (sloppy_stream.h: id, from sl_stream_begin): our own socket
+ * for http and https. What it gets is told there as it is written; dropped Wi-Fi and a server
+ * that stops are tried again from where it was for a minute, a server that sends it from the
+ * start again is compared with what is here. least: fewer bytes than this without a length
+ * are a song cut short, not a whole one (0 not known). The owner ends the stream itself. */
+struct sl_net_song { int id; long long least; const char *headers; bool any_host, not_self; };
+bool sl_net_dl_start_song(struct sl_net_dl *d, const char *url, const char *ua, const char *path, const struct sl_net_song *w);
 void sl_net_dl_why(const struct sl_net_dl *d, char *out, size_t cap);   /* after a failed end: what went wrong */
 int  sl_net_dl_poll(struct sl_net_dl *d);
 void sl_net_dl_stop(struct sl_net_dl *d);
@@ -207,9 +256,15 @@ struct sl_net_req {
     bool any_cert;                        /* set: no secret goes out and what comes back is checked otherwise (a signed update) */
     const char *trace;                    /* set: each step of the way is logged under this name */
     bool any_host;                        /* its headers are no sign-in: redirects may lead to another host */
+    bool public_only;                     /* an address a stranger may have written: HTTPS all the way, never into the home network */
     char why[96];                         /* after a failure: what went wrong ("" otherwise) */
+    int stall_ms;                         /* set: how long the body may stand still, when not timeout_ms */
+    bool not_self, self;                  /* set: no address of this player itself; it was one */
+    long long length, range_at, range_of; /* the answer's: its length, where a 206 starts, of how many; -1 not told */
+    char type[48];                        /* its Content-Type */
 };
 int sl_net_http_req(struct sl_net_req *r);
+bool sl_net_ip_public(const char *ip);    /* an address out on the internet, not the home network's or the player's own */
 bool sl_net_clock_shift(long secs);       /* the clock, system and hardware, moved by secs */
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
 extern int (*sl_net_req_fake)(struct sl_net_req *r);   /* the tests' own answers (NULL: the socket) */

@@ -9,6 +9,7 @@
 #endif
 #define MAX_FRAMESIZE  65536  /* Maxsize in bytes of one compressed frame */
 #define MIN_FRAME_SIZE 11     /* smallest valid FLAC frame possible */
+#define FLAC_IN_PAD    64     /* bytes the caller keeps after the data: a sample is read before its place is checked */
 
 #define FLAC_OUTPUT_DEPTH 29 /* Provide samples left-shifted to 28 bits+sign */
 

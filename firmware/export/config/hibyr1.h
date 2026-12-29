@@ -91,6 +91,11 @@
 /* GabagoolOS touch interface (apps/sloppy) */
 #define HAVE_SLOPPY_UI
 
+/* 24-bit sound to USB-C DACs: the bits under the 16 (pcm_low.h) */
+#ifndef SIMULATOR
+#define HAVE_PCM_LOW_BITS
+#endif
+
 /* A-B repeat: Now Playing's seek bar sets the markers */
 #define AB_REPEAT_ENABLE
 #endif

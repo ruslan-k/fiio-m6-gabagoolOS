@@ -112,8 +112,11 @@ static snd_pcm_stream_t current_alsa_mode;  /* SND_PCM_STREAM_PLAYBACK / _CAPTUR
 
 static const char *current_alsa_device;
 static void pcm_pump_locked(snd_pcm_t *handle);
-#if defined(HIBY_LINUX)
+#if !defined(HIBY_LINUX)
+#define pcm_writei snd_pcm_writei
+#else
 #include "hiby/pcm-alsa-hiby-hooks.h"
+#define pcm_writei hiby_pcm_writei
 
 /* GabagoolOS: what last went wrong with the output, for the player's log
  * (pcm_alsa_trouble). This file's own notes are logf, which the player is
@@ -196,6 +199,10 @@ static int set_hwparams(snd_pcm_t *handle)
 
     /* choose all parameters */
     err = snd_pcm_hw_params_any(handle, params);
+#if defined(HIBY_LINUX)
+    if (err < 0 && hiby_pcm_usb_active())
+        goto error;                      /* pulled out just now */
+#endif
     if (err < 0)
     {
         panicf("Broken configuration for playback: no configurations available: %s", snd_strerror(err));
@@ -203,13 +210,21 @@ static int set_hwparams(snd_pcm_t *handle)
     }
     /* set the interleaved read/write format */
     err = snd_pcm_hw_params_set_access(handle, params, access_);
+#if defined(HIBY_LINUX)
+    if (err < 0 && hiby_pcm_usb_active())
+        goto error;
+#endif
     if (err < 0)
     {
         panicf("Access type not available for playback: %s", snd_strerror(err));
         goto error;
     }
     /* set the sample format */
+#if defined(HIBY_LINUX)
+    err = snd_pcm_hw_params_set_format(handle, params, hiby_pcm_wide() ? SND_PCM_FORMAT_S32_LE : format);
+#else
     err = snd_pcm_hw_params_set_format(handle, params, format);
+#endif
     if (err < 0)
     {
         logf("Sample format not available for playback: %s", snd_strerror(err));
@@ -257,6 +272,16 @@ static int set_hwparams(snd_pcm_t *handle)
     if (frames) free(frames);
     frames = calloc(1, period_size * channels * sizeof(sample_t));
 #if defined(HIBY_LINUX)
+    free(usb_wide);
+    usb_wide = hiby_pcm_wide() ? calloc(period_size * channels, sizeof *usb_wide) : NULL;
+    if (hiby_pcm_wide() && !usb_wide)
+    {
+        err = -ENOMEM;
+        goto error;
+    }
+#ifdef HAVE_PCM_LOW_BITS
+    hiby_pcm_low_setup();
+#endif
     hiby_pcm_poll_interval_us =
         hiby_pcm_calc_poll_interval(real_sample_rate, period_size,
                                     hiby_pcm_bt_active());
@@ -432,6 +457,9 @@ static bool copy_frames(bool first)
                 /* Rockbox and PCM have same format: memcopy */
                 memcpy(&frames[2*(period_size-frames_left)], pcm_data, nframes * 4);
 	    }
+#ifdef HAVE_PCM_LOW_BITS
+            hiby_pcm_low_copy(pcm_data, period_size - frames_left, nframes);
+#endif
 #ifdef HAVE_RECORDING
             break;
         case SND_PCM_STREAM_CAPTURE:
@@ -579,7 +607,7 @@ static void pcm_pump_locked(snd_pcm_t *handle)
             if (copy_frames(false))
             {
             retry:
-                err = snd_pcm_writei(handle, frames, period_size);
+                err = pcm_writei(handle, frames, period_size);
                 if (err == -EPIPE)
                 {
                     logf("mid underrun!");
@@ -606,7 +634,7 @@ static void pcm_pump_locked(snd_pcm_t *handle)
                     for (int tries = 0; done < period_size && tries < 3; tries++)
                     {
                         usleep(2000);
-                        err = snd_pcm_writei(handle, frames + done * channels, period_size - done);
+                        err = pcm_writei(handle, frames + done * channels, period_size - done);
                         if (err > 0) { hiby_pcm_wrote(handle, frames + done * channels, err); done += err; }
                         else if (err != -EAGAIN) { hiby_pcm_note_error(handle, err); break; }
                     }
@@ -776,10 +804,11 @@ static void open_hwdev(const char *device, snd_pcm_stream_t mode)
     {
 #if defined(HIBY_LINUX)
         /* A Bluetooth PCM can be gone by the time it is opened (headphones
-         * off between the check and here). Play on the player's own output
-         * then, rather than panic; the caller sees the route did not take. */
+         * off between the check and here), and so can a USB-C one. Play on
+         * the player's own output then, rather than panic; the caller sees
+         * the route did not take. */
         int bt_err = err;
-        if (hiby_pcm_is_bluealsa_device(device) &&
+        if ((hiby_pcm_is_bluealsa_device(device) || hiby_pcm_is_usb_device(device)) &&
             (err = snd_pcm_open(&handle, DEFAULT_PLAYBACK_DEVICE, mode, 0)) >= 0)
         {
             hiby_debug_log("pcm: could not open %s: %s", device, snd_strerror(bt_err));
@@ -1008,7 +1037,7 @@ void pcm_play_dma_start(const void *addr, size_t size)
                 {
                     if (copy_frames(true))
                     {
-                        err = snd_pcm_writei(handle, frames, period_size);
+                        err = pcm_writei(handle, frames, period_size);
 #if defined(HIBY_LINUX)
                         if (err > 0)
                             hiby_pcm_wrote(handle, frames, err);

@@ -27,7 +27,6 @@
 #include "debug.h"
 #include "logf.h"
 #include "metadata.h"
-
 #include "metadata_parsers.h"
 
 #ifdef __PCTOOL__
@@ -40,6 +39,20 @@ extern void sl_log(const char *fmt, ...);   /* TEMP diagnostic */
 #include "buffering.h"
 
 #include "metadata/metadata_common.h"
+
+/* the length the tag readers go by (metadata_parsers.h): sl_meta_total gives
+   the one of a file that is still coming down; fd -1 ends it */
+static int sl_total_fd = -1;
+static off_t sl_total;
+void sl_meta_total(int fd, off_t total)
+{
+    sl_total_fd = fd;
+    sl_total = total;
+}
+off_t sl_meta_filesize(int fd)
+{
+    return fd >= 0 && fd == sl_total_fd ? sl_total : filesize(fd);
+}
 
 static bool get_shn_metadata(int fd, struct mp3entry *id3)
 {

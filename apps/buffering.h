@@ -113,6 +113,13 @@ bool buf_bitmap_load(int handle_id, const char *file,
                      struct bufopen_bitmap_data *data);
 #endif
 bool buf_signal_handle(int handle_id, bool signal);
+#ifdef HAVE_SLOPPY_UI
+/* A song that may still be coming down (see buffering.c) */
+struct mp3entry;
+int buf_song_open(const char *path, int *stream);
+bool buf_song_id3(struct mp3entry *id3, int fd, const char *path, int flags,
+                  int stream);
+#endif
 
 size_t buf_length(void);
 size_t buf_used(void);

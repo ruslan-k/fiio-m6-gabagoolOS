@@ -10,7 +10,7 @@ enum sl_icon_id {
     IC_SHIFT, IC_SHIFT_ON, IC_CAPS, IC_GLOBE,
     IC_CARTRIDGE, IC_2048, IC_SUDOKU, IC_POINTS, IC_FLAPPY, IC_GRAVE, IC_HEADPHONES, IC_PODCAST, IC_SERVER, IC_OFFRADIO, IC_ONRADIO, IC_NOISE,
     /* Settings' tiles */
-    IC_SOUND, IC_BELL, IC_PLAYBACK, IC_SCROBBLE, IC_BUTTONS, IC_NOTES, IC_POWER, IC_UPDATE, IC_COG, IC_ABOUT, IC_MOON, IC_THEMES,
+    IC_SOUND, IC_BELL, IC_PLAYBACK, IC_SCROBBLE, IC_BUTTONS, IC_NOTES, IC_POWER, IC_UPDATE, IC_COG, IC_ABOUT, IC_MOON, IC_THEMES, IC_ADDONS,
     /* symbols: the glyphs labels draw beside words (sl_sym_<px>), at the
      * words' stroke weight */
     IC_G_EQ, IC_G_XFADE,
@@ -139,7 +139,7 @@ static void ic_arc(const struct ic_pen *p, float cx, float cy, float r, int from
 {
     if (p->a8)
     {
-        float k[6] = { ic_fx(p, cx), ic_fy(p, cy), r * p->s, w * p->s * (p->wk > 0 ? p->wk : 1) / 2, (float)from, (float)(((to - from) % 360 + 360) % 360) };
+        float k[6] = { ic_fx(p, cx), ic_fy(p, cy), r * p->s, w * p->s * (p->wk > 0 ? p->wk : 1) / 2, (float)from, (float)(to - from == 360 ? 360 : ((to - from) % 360 + 360) % 360) };
         if (k[3] < 0.6f) k[3] = 0.6f;
         float o = k[2] + k[3];
         ic_a8_span(p, k[0] - o, k[1] - o, k[0] + o, k[1] + o, cut, ic_d_arc, k);
@@ -355,6 +355,12 @@ static void ic_paint(const struct ic_pen *p, int id)
         ic_rect(p, 23, 15, 16, 6, 2, true);
         ic_rect(p, 23, 24, 7, 7, 2, true); ic_rect(p, 32, 24, 7, 7, 2, true);
         ic_rect(p, 23, 33, 7, 7, 2, true); ic_rect(p, 32, 33, 7, 7, 2, true);
+        break;
+    case IC_ADDONS:       /* a jigsaw piece: a knob on top and at the right, a bite out of its left */
+        ic_rect(p, 6, 15, 28, 28, 4, false);
+        ic_dot(p, 20, 11, 6, false);
+        ic_dot(p, 37, 29, 6, false);
+        ic_dot(p, 7, 29, 5.5f, true);
         break;
     case IC_UPNEXT:       /* a queue with the next one coming up */
         ic_rect(p, 4, 10, 24, 4, 2, false);

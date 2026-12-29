@@ -495,6 +495,7 @@ static int inflate_blocks(struct inflate* it, int st, inflate_reader read, void*
 
                 if (max_bits == 0) {
                     h->flat_mask = h->min_bits = h->max_bits = 0;
+                    h->flat[0] = 0xffffffff;    /* no codes: refused if one is read */
                     goto table_done;
                 }
 

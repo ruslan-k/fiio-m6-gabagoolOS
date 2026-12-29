@@ -5,6 +5,9 @@
 #include "autoconf.h"
 
 #include "pcm-alsa-hiby.h"
+#ifdef HIBY_R1
+#include "usb-out-hiby.h"
+#endif
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -56,6 +59,12 @@ bool hiby_pcm_bt_output_lost(void)
 bool hiby_pcm_is_bluealsa_device(const char *device)
 {
     return device && strstr(device, "bluealsa:") != NULL;
+}
+
+/* any card but the player's own, which is card 0 */
+bool hiby_pcm_is_usb_device(const char *device)
+{
+    return device && !strncmp(device, "plughw:", 7) && device[7] != '0';
 }
 
 /* Bluetooth's ring: four periods of 2048 frames (186 ms at 44.1 kHz).
@@ -273,5 +282,9 @@ unsigned hiby_pcm_play_rate(unsigned track_rate)
 {
     if (hiby_pcm_bt_mac[0] && hiby_bt_link_rate)
         return hiby_bt_link_rate;
+#ifdef HIBY_R1
+    if (hiby_pcm_on_usb())
+        return usb_out_rate(track_rate);
+#endif
     return track_rate;
 }

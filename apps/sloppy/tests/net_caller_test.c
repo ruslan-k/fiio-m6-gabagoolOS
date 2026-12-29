@@ -31,12 +31,12 @@ int main(void)
         if (i & 8) shutdown(s, SHUT_WR);   /* the end already known here */
         close(c);
         usleep(2000);
-        http_client(s);
+        http_client(s, &a);
         close(s);
     }
     CHECK(!signals, "80 callers that left at once: %d signals", (int)signals);
     int c = call(&a, say[0]), s = accept(l, NULL, NULL);
-    http_client(s);
+    http_client(s, &a);
     close(s);
     char b[1024];
     size_t n = 0;

@@ -154,11 +154,12 @@ static void ptr_deleted(lv_event_t *e)
 }
 
 /* The home screen on top and already at its top, with nothing else for a pull down to do
- * there (no pull to refresh, no tiles being edited): the pull brings the control centre down. */
+ * there (no pull to refresh, no tiles being edited): the pull brings the control centre down, unless
+ * that is off (Settings > Customization > Control Center); from the status bar it always does. */
 static bool home_top_pull(void)
 {
     return npages == 1 && ptr.page && pages[0] == ptr.page && !ptr.refreshing && sl_power.mode <= SL_POWER_DIM &&
-           !global_settings.sloppy_pull_refresh && !mt_busy() && lv_obj_get_scroll_y(ptr.body) <= 0;
+           global_settings.sloppy_home_pull && !global_settings.sloppy_pull_refresh && !mt_busy() && lv_obj_get_scroll_y(ptr.body) <= 0;
 }
 
 static void home_top_settle(void) { if (ptr.body) lv_obj_scroll_to_y(ptr.body, 0, LV_ANIM_OFF); }

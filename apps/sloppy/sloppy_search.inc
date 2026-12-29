@@ -255,122 +255,277 @@ static void sq_see_all_row(int n, bool artists)
 }
 
 /* settings index */
-struct sq_setting { const char *name, *where, *words; intptr_t code; };
+/* Every choice by the name it has on its page (the words hold the older names), where it is ('/' between
+ * pages), and what opens it. page: the name is the page's own, nothing on it to point at. */
+struct sq_setting { const char *name, *where, *words; intptr_t code; bool page; };
 static const struct sq_setting sq_settings[] = {
-    { "Bluetooth", "Connections", "headphones pair speaker audio output codec", ACT_BLUETOOTH },
-    { "Wi-Fi", "Connections", "internet network airplay dlna transfer clock", 0x20012 },
-    { "Tailscale", "Connections", "tailscale vpn remote wd korraos mesh tailnet tunnel qr", 0x20030 },
-    { "Scrobbling", "Connections", "listenbrainz last.fm lastfm scrobble scrobbler log token listens", 0x2001b },
-    { "Send to Last.fm", "Scrobbling", "last.fm lastfm scrobble sign in account qr", 0x2001b },
-    { "Software update", "Device", "update upgrade firmware version new install gbupdate previous rollback undo ota", 0x2002b },
-    { "Music servers", "Connections", "subsonic opensubsonic navidrome jellyfin emby airsonic gonic server stream offline download audiobookshelf abs audiobook sync", 0x2002a },
-    { "Receive with LocalSend", "Wi-Fi", "localsend airdrop send phone receive transfer qr code upload", 0x20026 },
-    { "Transfer music", "Wi-Fi", "upload browser computer drag drop folder qr code", 0x20026 },
-    { "Crossfade", "Playback", "fade gap gapless skip", 0x20002 },
-    { "Equalizer", "Playback", "eq bands presets bass treble peq parametric preamp autoeq apo json", 0x20001 },
-    { "Play through albums", "Playback", "next album folders now playing opens", 0x20002 },
-    { "Volume", "Sound", "maximum limit loudness usb dac computer", 0x2000d },
-    { "Volume button step", "Sound", "keys increment step db", 0x2000d },
-    { "Power-on volume", "Sound", "boot start fixed", 0x2000d },
-    { "Gain", "Sound", "low high output digital maximum dsd", 0x2000d },
-    { "Line out", "Sound", "line out lineout amplifier amp speakers fixed volume", 0x2000d },
-    { "Untouched", "Sound", "untouched bit perfect bitperfect bypass pure direct", 0x2000d },
-    { "Tone", "Sound", "bass treble balance", 0x2000d },
-    { "Tone tuning", "Sound", "mseb warm warmer bright brighter temperature deep bass texture thickness vocals sibilance air", 0x2001f },
-    { "ReplayGain", "Sound", "loudness normalize preamp clipping", 0x2000d },
-    { "Playback speed", "Sound", "faster slower pitch audiobook", 0x2000d },
-    { "Crossfeed", "Sound", "stereo width soundfield", 0x2000d },
-    { "Mono", "Sound", "mono one channel single ear left right stereo", 0x2000d },
-    { "DAC filter", "Sound", "dither hi-res sharp slow nos non-oversampling oversampling", 0x2000d },
-    { "Sound effects", "Sound", "interface taps clicks game notification", 0x2000a },
-    { "Themes", "Settings", "theme look looks style save switch zule preset", 0x2002f },
-    { "Colours", "Customization", "theme dark light true black oled navy blue charcoal grey colour color", 0x20004 },
-    { "Rounded corners", "Theme", "screen corners round rounded square edges phone", 0x20004 },
-    { "Accent color", "Customization", "colour wheel tint", 0x20005 },
-    { "Home layout", "Customization", "cards tiles list pull refresh", 0x20009 },
-    { "Settings icon", "Customization", "cog skull", 0x20008 },
-    { "Settings layout", "Customization", "list tiles grid boxes squares rows", 0x2001d },
-    { "Big icons", "Customization", "large larger bigger size icons rows tiles settings", 0x2001d },
-    { "Quality badges", "Library options", "hi-res lossless lossy cd dsd flac badge covers", 0x2001e },
-    { "Show artist", "Library options", "album grid artist name covers", 0x2001e },
-    { "Home wallpaper", "Customization", "background picture photo screenshot your own custom", 0x20006 },
-    { "Happy Holiday mode", "Settings", "snow santa winter christmas holiday flakes snowing xmas december", 0x20003 },
-    { "Lock wallpaper", "Customization", "background lock screen picture photo screenshot your own custom", 0x20007 },
-    { "Lock screen player", "Customization", "cover art big small", 0x2000b },
-    { "Now Playing style", "Customization", "glass classic black panel centred centered blur", 0x20016 },
-    { "Status bar", "Customization", "now playing clock battery volume time", 0x20016 },
-    { "Show the album", "Now Playing", "album line title artist record song lines three", 0x20016 },
-    { "Loved songs", "Customization", "heart star favourite favorite love", 0x20016 },
-    { "Cover Flow", "Customization", "vertical horizontal upright sideways albums other way left right", 0x2001a },
-    { "USB mode screen", "Customization", "usb computer dog gabagool classic plug picture", 0x2002c },
-    { "Lock screen", "Customization", "lock screen off disable swipe unlock no lock wake straight", 0x2000b },
-    { "Screensaver", "Customization", "screen saver idle floating cover square album clock burn in always on display", 0x20028 },
-    { "About", "Settings", "about version credits licence license source code small gaps sloppyjoo tyelam tape rockbox lvgl gpl", 0x2002e },
-    { "Start picture", "Customization", "boot logo bootlogo splash start up startup picture photo image own custom", 0x2002d },
-    { "Language", "Customization", "english spanish french german hebrew arabic chinese", 0x20013 },
-    { "Text size", "Customization", "font large bigger smaller", 0x20014 },
-    { "Keyboards", "Customization", "keyboard layout globe second language qwertz azerty pinyin hebrew arabic russian", 0x20020 },
-    { "Swipe typing", "Keyboards", "glide keyboard gesture type", 0x20020 },
-    { "Phone keypad (T9)", "Keyboards", "t9 phone keypad numbers multi tap multitap predictive old nokia twelve keys", 0x20020 },
-    { "Lyrics color", "Customization", "colour sung line", 0x20011 },
-    { "Lyrics size", "Customization", "lyrics text bigger smaller font large", 0x20011 },
-    { "Screen sleep", "Display", "timeout display off lock", 0x2000c },
-    { "Brightness", "Display", "dim darker night dark screen backlight light", 0x20021 },
-    { "Buttons", "Controls", "play key next key hold previous", 0x2000e },
-    { "Headset controls", "Controls", "remote bluetooth wired", 0x2000e },
-    { "Double tap to wake", "Controls", "touch tap twice wake screen off dark keys", 0x2000e },
-    { "Keys work with the screen off", "Controls", "locked lock screen dark next previous skip track volume buttons keys without waking", 0x2000e },
-    { "Upside down", "Buttons", "rotate rotation turn 180 flip upside down orientation left handed keys other side", 0x2000e },
-    { "Notification Center", "Controls", "shortcuts control centre quick", 0x2000f },
-    { "Notifications", "Controls", "toasts banners history alerts messages", 0x2000f },
-    { "Clock", "Time and power", "time 24-hour automatic", 0x20010 },
-    { "Clock position", "Time and power", "status bar clock left centre center middle right time place", 0x20010 },
-    { "Time zone", "Time and power", "timezone city", 0x20010 },
-    { "Auto power off", "Time and power", "shutdown idle sleep timer", 0x20010 },
-    { "Battery", "Time and power", "percentage charge care limit led", 0x20010 },
-    { "Car mode", "Time and power", "car vehicle drive driving usb power auto play resume turn off big buttons", 0x20029 },
-    { "Battery history", "Time and power", "battery log graph drain hours left voltage history usage", 0x20010 },
-    { "USB", "Time and power", "dac transfer files charge adb debugging", 0x20010 },
-    { "Library", "Device", "songs albums artists music", ACT_LIBRARY },
-    { "Update database", "Library", "scan rescan new music", ACT_REBUILD },
-    { "Lyrics and covers", "Library", "lyrics lrclib lrc words covers cover art album art musicbrainz download fetch", 0x20025 },
-    { "Spotify playlists", "Playlists", "spotify import match top artists", 0x20018 },
-    { "Open Classic Rockbox", "Advanced", "rockbox classic menus", ACT_CLASSIC },
-#if !defined(FIIO_M6_LINUX) || defined(SIMULATOR)
-    { "Dual boot screen", "Advanced", "boot menu tools", 0x20015 },
+    { "Bluetooth", "Settings", "headphones pair speaker audio output codec", ACT_BLUETOOTH, true },
+    { "Wi-Fi", "Settings", "internet network airplay dlna transfer clock", 0x20012, true },
+    { "What the cable does", "USB and car", "usb dac transfer files charge only charging phone computer adb debugging time and power", 0x20034, false },
+    { "Car mode", "USB and car", "car vehicle drive driving usb power auto play resume turn off big buttons time and power", 0x20034, false },
+    { "Accounts", "Settings", "accounts login sign in services", 0x20033, true },
+    { "Scrobbling", "Accounts", "listenbrainz last.fm lastfm scrobble scrobbler log token listens", 0x2001b, true },
+    { "Bring back lost plays", "Accounts/Scrobbling", "listening history missing lost plays restore recover import scrobbler log last.fm listenbrainz", 0x20030, true },
+    { "Send to Last.fm", "Accounts/Scrobbling", "last.fm lastfm scrobble sign in account qr", 0x2001b, false },
+    { "Music servers", "Accounts", "subsonic opensubsonic navidrome jellyfin emby airsonic gonic server stream offline download audiobookshelf abs audiobook sync", 0x2002a, true },
+    { "Receive with LocalSend", "Wi-Fi", "localsend airdrop send phone receive transfer qr code upload", 0x20026, true },
+    { "Transfer music", "Wi-Fi", "upload browser computer drag drop folder qr code", 0x20026, true },
+    { "Equalizer", "Sound", "eq bands presets bass treble peq parametric preamp autoeq apo hiby json playback", 0x20001, true },
+    { "Tone", "Sound", "bass treble balance", 0x20037, true },
+    { "Bass", "Sound/Tone", "low end tone", 0x20037, false },
+    { "Treble", "Sound/Tone", "high end tone", 0x20037, false },
+    { "Balance", "Sound/Tone", "left right tone", 0x20037, false },
+    { "Tone tuning", "Sound/Tone", "mseb warm warmer bright brighter temperature deep bass texture thickness vocals sibilance air hiby", 0x2001f, true },
+    { "ReplayGain", "Sound", "loudness normalize preamp clipping", 0x20038, true },
+    { "Preamp", "Sound/ReplayGain", "replaygain preamp loudness", 0x20038, false },
+    { "Prevent clipping", "Sound/ReplayGain", "replaygain distortion", 0x20038, false },
+    { "Stereo width", "Sound/Stereo and crossfeed", "soundfield wide narrow", 0x20039, false },
+    { "Mono", "Sound/Stereo and crossfeed", "mono one channel single ear left right stereo soundfield", 0x20039, false },
+    { "Swap left and right", "Sound/Stereo and crossfeed", "channels swap sides soundfield", 0x20039, false },
+    { "Crossfeed", "Sound/Stereo and crossfeed", "soundfield headphones impulse response speakers", 0x20039, false },
+    { "Volume and outputs", "Sound", "volume maximum limit loudness usb dac computer usb-c", 0x2003a, true },
+    { "Volume button step", "Sound/Volume and outputs", "keys increment step db", 0x2003a, false },
+    { "Fixed power-on volume", "Sound/Volume and outputs", "boot start fixed power-on volume", 0x2003a, false },
+    { "Headphone jack", "Sound/Volume and outputs", "gain low high output", 0x2003a, false },
+    { "Line out", "Sound/Volume and outputs", "line out lineout amplifier amp speakers fixed volume", 0x2003a, false },
+    { "Maximum digital volume", "Sound/Volume and outputs", "gain output digital maximum", 0x2003a, false },
+    { "Sound through USB-C", "Sound/Volume and outputs", "usb-c earphones headphones dongle adapter dac out", 0x2003a, false },
+    { "DAC", "Sound", "dac filter hi-res sharp slow nos non-oversampling oversampling", 0x2003b, true },
+    { "Dither to 16-bit", "Sound/DAC", "dither hi-res bits", 0x2003b, false },
+    { "DSD gain compensation (+6 dB)", "Sound/DAC", "dsd gain louder", 0x2003b, false },
+    { "Untouched", "Sound", "untouched bit perfect bitperfect bypass pure direct", 0x2000d, false },
+    { "Signal path", "Sound", "signal path chain what happens sample rate", 0x2003c, true },
+    { "Interface sounds", "Sound", "sound effects taps clicks game notification", 0x2000a, true },
+    { "Crossfade", "Playback", "fade gap gapless skip overlap", 0x20002, false },
+    { "Also when I skip a song", "Playback", "crossfade skip next", 0x20002, false },
+    { "Play through albums", "Playback", "next album what plays next", 0x20002, false },
+    { "Play through folders", "Playback", "next folder what plays next", 0x20002, false },
+    { "Open Now Playing when a song starts", "Playback", "now playing opens by itself", 0x20002, false },
+    { "Playback speed", "Playback", "faster slower pitch audiobook sound", 0x20002, false },
+    { "Rewind after a pause", "Playback", "audiobook podcast back resume", 0x20002, false },
+    { "Sleep timer", "Playback", "sleep timer stop music minutes end of song", 0x2003d, true },
+    { "Library", "Settings", "songs albums artists music library options", 0x2001e, true },
+    { "Update library", "Library", "update database scan rescan new music", 0x2001e, false },
+    { "Look for changes at start-up", "Library", "scan auto update new songs", 0x2001e, false },
+    { "Folders to scan", "Library", "leave out folders exclude skip", 0x20024, true },
+    { "Lyrics and covers", "Library", "lyrics lrclib lrc words covers cover art album art musicbrainz download fetch", 0x20025, true },
+    { "Split artists", "Library", "featuring feat guests several artists library options", 0x2001e, false },
+    { "Split on", "Library", "separator semicolon feat artists", 0x20022, true },
+    { "Keep together", "Library", "band names whole one artist", 0x20023, true },
+    { "Split genres", "Library", "genre separator", 0x2001e, false },
+    { "Join compilations", "Library", "various artists album folder library options", 0x2001e, false },
+    { "Ignore The, A and An", "Library", "sort articles the beatles order", 0x2001e, false },
+    { "Allow deleting files", "Library", "delete remove files", 0x2001e, false },
+    { "Themes", "Customization", "theme look looks style save switch zule preset", 0x2002f, true },
+    { "Happy Holiday mode", "Customization", "snow santa winter christmas holiday flakes snowing xmas december", 0x20003, false },
+    { "Colors and corners", "Customization", "colours theme dark light true black oled navy blue charcoal gray grey colour color", 0x20004, true },
+    { "Accent color", "Customization/Colors and corners", "colour wheel tint", 0x20005, true },
+    { "Cards and buttons", "Customization/Colors and corners", "corners corner shape square soft round rounder sharp cards", 0x20004, false },
+    { "Round home tiles", "Customization/Colors and corners", "rounded corners tiles home layout square", 0x20004, false },
+    { "Round screen corners", "Customization/Colors and corners", "rounded corners screen corners round square edges phone", 0x20004, false },
+    { "Text", "Customization", "text size font large bigger smaller", 0x20014, true },
+    { "Status bar", "Customization", "clock battery volume time top", 0x20035, true },
+    { "Clock position", "Customization/Status bar", "clock left centre center middle right time place", 0x20035, false },
+    { "Battery percentage", "Customization/Status bar", "battery percent number", 0x20035, false },
+    { "Over Now Playing too", "Customization/Status bar", "show the status bar now playing clock", 0x20035, false },
+    { "Home", "Customization", "home layout cards tiles list screen", 0x20009, true },
+    { "Arrange the home", "Customization/Home", "order hide show tiles apps move", 0x20009, false },
+    { "Keep apps in one folder", "Customization/Home", "apps games folder playroom", 0x20009, false },
+    { "Home wallpaper", "Customization", "background picture photo screenshot your own custom", 0x20043, true },
+    { "Now Playing", "Customization", "now playing style layout glass classic black panel centred centered blur waveform", 0x20016, true },
+    { "Cover button", "Customization/Now Playing", "tape cassette turntable vinyl departures board hidden", 0x20016, false },
+    { "Show the album", "Customization/Now Playing", "album line title artist record song lines three", 0x20016, false },
+    { "Colors from the cover", "Customization/Now Playing", "colours cover seek bar heart color", 0x20016, false },
+    { "Lock screen", "Customization", "lock screen off disable swipe unlock no lock wake straight player cover art", 0x2000b, false },
+    { "Lock wallpaper", "Customization", "background lock screen picture photo screenshot your own custom", 0x20044, true },
+    { "Control Center", "Customization", "notification center shortcuts control centre quick panel pull down", 0x2000f, true },
+    { "Compact", "Customization/Control Center", "control center panel layout cover big small slim player style", 0x2000f, false },
+    { "Open from anywhere on Home", "Customization/Control Center", "slide swipe pull down gesture home screen top control centre center panel", 0x2000f, false },
+    { "Notification history", "Customization/Control Center", "notifications toasts banners history alerts messages", 0x2000f, false },
+    { "Music pages", "Customization", "music albums artists look", 0x20036, true },
+    { "Album page", "Customization/Music pages", "album layout big cover color library options", 0x20036, false },
+    { "Quality badges", "Customization/Music pages", "hi-res lossless lossy cd dsd flac badge covers library options", 0x20036, false },
+    { "Show artist", "Customization/Music pages", "album grid artist name covers library options", 0x20036, false },
+    { "Loved songs", "Customization/Music pages", "heart star favourite favorite love", 0x20036, false },
+    { "Arrange Music", "Customization/Music pages", "order hide show music menu", 0x20036, false },
+    { "Cover Flow", "Customization", "vertical horizontal upright sideways albums other way left right", 0x2001a, true },
+    { "Lyrics color", "Customization/Lyrics", "colour sung line", 0x20011, true },
+    { "Lyrics size", "Customization/Lyrics", "lyrics text bigger smaller font large", 0x20011, false },
+    { "Settings layout", "Customization/Settings", "list tiles grid boxes squares rows", 0x2001d, true },
+    { "Big icons", "Customization/Settings", "large larger bigger size icons rows tiles settings", 0x2001d, false },
+    { "Choices", "Customization/Settings", "options buttons blocks bar list tick one line pills segments picker", 0x2001d, false },
+    { "Settings icon", "Customization/Settings", "cog skull gear", 0x2001d, false },
+    { "Start picture", "Customization", "boot logo bootlogo splash start up startup picture photo image own custom", 0x2002d, true },
+    { "Turn-off screen", "Customization", "turn off power off shutdown shut down goodbye see you soon picture gif none restart logo", 0x20032, true },
+    { "Power menu", "Customization/Turn-off screen", "power off sheet full screen restart sleep timer hold button shutdown", 0x20032, false },
+    { "Screensaver", "Customization", "screen saver idle floating cover square album clock burn in always on display", 0x20028, true },
+    { "USB mode screen", "Customization", "usb computer dog gabagool classic plug picture", 0x2002c, true },
+    { "Brightness", "Screen", "dim darker night dark screen backlight light display", 0x2000c, false },
+    { "Turn off after", "Screen", "screen sleep timeout display off lock", 0x2000c, false },
+    { "Lock now", "Screen", "lock screen off now", 0x2000c, false },
+    { "Double tap to wake", "Screen", "touch tap twice wake screen off dark keys", 0x2000c, false },
+    { "Upside down", "Screen", "rotate rotation turn 180 flip upside down orientation left handed keys other side", 0x2000c, false },
+    { "Play key", "Buttons and gestures", "buttons play key press twice hold", 0x2000e, false },
+    { "Next key", "Buttons and gestures", "buttons next key hold previous twice book", 0x2000e, false },
+    { "Headset and Bluetooth controls", "Buttons and gestures", "headset controls remote bluetooth wired", 0x2000e, false },
+    { "Keys work with the screen off", "Buttons and gestures", "locked lock screen dark next previous skip track volume buttons keys without waking", 0x2000e, false },
+    { "Swipe left for Now Playing", "Buttons and gestures", "gesture swipe right left edge open slide sideways", 0x2000e, false },
+    { "Pull down to refresh", "Buttons and gestures", "pull refresh gesture home", 0x2000e, false },
+    { "Low Battery Mode", "Battery and power", "battery saver low power", 0x20010, false },
+    { "Charge to", "Battery and power", "charge care limit 80 95 full battery", 0x20010, false },
+    { "Gentle charging", "Battery and power", "slow charge current battery", 0x20010, false },
+    { "Charging light", "Battery and power", "led light charging", 0x20010, false },
+    { "LED indicator", "Battery and power", "led light", 0x20010, false },
+    { "Auto power off", "Battery and power", "shutdown idle sleep timer turn off", 0x20010, false },
+    { "Sleep when the screen is off", "Battery and power", "deep sleep standby suspend", 0x20010, false },
+    { "Battery history", "Battery and power", "battery log graph drain hours left voltage history usage", 0x20010, false },
+    { "Language", "Language and time", "english spanish french german hebrew arabic chinese", 0x20013, true },
+    { "Keyboards", "Language and time", "keyboard layout globe second language qwertz azerty pinyin hebrew arabic russian", 0x20020, true },
+    { "Swipe typing", "Language and time/Keyboards", "glide keyboard gesture type", 0x20020, false },
+    { "Predictive (T9)", "Language and time/Keyboards", "t9 phone keypad numbers multi tap multitap predictive old nokia twelve keys", 0x20020, false },
+    { "Time zone", "Language and time/Time and date", "timezone city clock", 0x2003f, false },
+    { "Set the time", "Language and time/Time and date", "clock date hour by hand", 0x2003f, false },
+    { "24-hour clock", "Language and time/Time and date", "time 24-hour 12-hour automatic", 0x2003f, false },
+    { "Software update", "System", "update upgrade firmware version new install gbupdate previous rollback undo ota", 0x2002b, true },
+    { "Add-ons", "System", "addon addons store download themes wallpapers packs sources plugin", 0x20031, true },
+    { "Bug reports", "System", "bug report send crash problem issue log", 0x20041, true },
+    { "Send crash reports", "System/Bug reports", "crash freeze automatic report", 0x20041, false },
+    { "Record lag", "System/Bug reports", "slow lag stutter log", 0x20041, false },
+    { "Reset all settings", "System/Reset", "defaults factory restore", 0x20019, true },
+    { "Erase GabagoolOS data", "System/Reset", "factory reset erase wipe clear history taste cache start fresh new", 0x20027, true },
+    { "Open Classic Rockbox", "System/Advanced", "rockbox classic menus", ACT_CLASSIC, true },
+    { "Start menu", "System/Advanced", "dual boot screen boot menu hiby tools", 0x20015, true },
+    { "About", "System", "about version credits licence license source code small gaps sloppyjoo tyelam tape rockbox lvgl gpl", 0x2002e, true },
+    { "Spotify playlists", "Playlists", "spotify import match top artists", 0x20018, true },
+    { "Tailscale", "Connections", "tailscale vpn remote wd korraos mesh tailnet tunnel qr", 0x20060, true },
+#if defined(FIIO_M6_LINUX)
+    { "Charge to", "Battery and power", "battery care charge limit stop 80 85 90 full hysteresis", 0x20010, false },
+    { "Gentle charging", "Battery and power", "battery care slow 250 ma siop heat wear", 0x20010, false },
 #endif
-    { "Reset all settings", "Advanced", "defaults factory restore", 0x20019 },
-    { "Erase GabagoolOS data", "Advanced", "factory reset erase wipe clear history taste cache start fresh new", 0x20027 },
 };
-static void sq_setting_cb(lv_event_t *e) { card_row_open(sq_settings[(intptr_t)lv_event_get_user_data(e)].code); }
-/* a result wears the icon of the Settings row it is under */
+/* names a page had up to 1.6, found by them in every language, and what has it now */
+static const struct { const char *was, *name; } sq_was[] = {
+    { "Volume", "Volume and outputs" }, { "Power-on volume", "Fixed power-on volume" }, { "Gain", "Headphone jack" },
+    { "DAC filter", "DAC" }, { "Sound effects", "Interface sounds" }, { "Colours", "Colors and corners" },
+    { "Corners", "Cards and buttons" }, { "Rounded corners", "Round screen corners" }, { "Home layout", "Home" },
+    { "Lock screen player", "Lock screen" }, { "Now Playing style", "Now Playing" }, { "Text size", "Text" },
+    { "Phone keypad (T9)", "Predictive (T9)" }, { "Screen sleep", "Turn off after" }, { "Buttons", "Play key" },
+    { "Headset controls", "Headset and Bluetooth controls" }, { "Notification Center", "Control Center" },
+    { "Notifications", "Notification history" }, { "Clock", "24-hour clock" }, { "Battery", "Battery percentage" },
+    { "USB", "What the cable does" }, { "Update database", "Update library" }, { "Dual boot screen", "Start menu" },
+};
+static bool sq_setting_hit(const struct sq_setting *st, char *words[], int nw)
+{
+    char name[128], both[192], rest[192], was[96] = "";
+    sl_q_fold(sl_tr(st->name), name, sizeof name);
+    snprintf(both, sizeof both, "%s %s", st->words, st->name);
+    sl_q_fold(both, rest, sizeof rest);
+    for (unsigned k = 0; k < ARRAYLEN(sq_was); k++)
+        if (!strcmp(sq_was[k].name, st->name)) sl_q_fold(sl_tr(sq_was[k].was), was, sizeof was);
+    return sl_q_score(words, nw, name, rest, was) > 0;
+}
+/* The label with these words on a page, as the page has them: Zule and a card's title write in capitals */
+static lv_obj_t *sq_find_label(lv_obj_t *o, const char *s, const char *caps)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(o, &lv_label_class))
+    {
+        const char *t = lv_label_get_text(o);
+        char kept[160];                  /* a row's name keeps its last word on the line (set_bind_tail) */
+        if (!strcasecmp(t, s) || !strcmp(t, caps) || !strcmp(t, set_bind_tail(s, kept, sizeof kept))) return o;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++)
+    {
+        lv_obj_t *l = sq_find_label(lv_obj_get_child(o, i), s, caps);
+        if (l) return l;
+    }
+    return NULL;
+}
+static void sq_lit_step(void *o, int32_t v) { lv_obj_set_style_bg_opa(o, (lv_opa_t)v, 0); }
+static void sq_lit_done(lv_anim_t *a)
+{
+    lv_obj_remove_local_style_prop(a->var, LV_STYLE_BG_OPA, 0);
+    lv_obj_remove_local_style_prop(a->var, LV_STYLE_BG_COLOR, 0);
+}
+/* a result opens its page at the choice itself, its row lit for a moment */
+static bool sq_point_at(const char *name)
+{
+    char caps[160];
+    lv_obj_t *body = lv_obj_get_child(pages[npages - 1], 1);
+    const char *s = sl_tr(name);
+    lv_obj_t *r = sq_find_label(body, s, set_caps(s, caps, sizeof caps));
+    if (!r) return false;
+    lv_obj_update_layout(body);
+    while (lv_obj_get_parent(r) != body && lv_obj_get_width(r) < SET_INNER) r = lv_obj_get_parent(r);
+    lv_obj_scroll_to_view_recursive(r, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(r, lv_color_hex(C_ACCENT), 0);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, r);
+    lv_anim_set_exec_cb(&a, sq_lit_step);
+    lv_anim_set_values(&a, LV_OPA_50, LV_OPA_TRANSP);
+    lv_anim_set_delay(&a, 500);
+    lv_anim_set_early_apply(&a, true);
+    lv_anim_set_duration(&a, 900);
+    lv_anim_set_completed_cb(&a, sq_lit_done);
+    lv_anim_start(&a);
+    return true;
+}
+static void sq_setting_cb(lv_event_t *e)
+{
+    const struct sq_setting *st = &sq_settings[(intptr_t)lv_event_get_user_data(e)];
+    int n = npages;
+    card_row_open(st->code);
+    if (!st->page && npages > n) sq_point_at(st->name);
+}
+/* a result wears the icon of the row it is under */
 static const struct set_entry *sq_setting_entry(const struct sq_setting *st)
 {
     for (unsigned k = 0; k < ARRAYLEN(set_entries); k++)
         if (set_entries[k].act == st->code) return &set_entries[k];
+    for (unsigned k = 0; k < ARRAYLEN(set_custom_entries); k++)
+        if (set_custom_entries[k].act == st->code) return &set_custom_entries[k];
     for (unsigned k = 0; k < ARRAYLEN(set_entries); k++)
-        if (!strcmp(set_entries[k].name, st->where)) return &set_entries[k];
-    return &set_entries[ARRAYLEN(set_entries) - 1];   /* Advanced's cog */
+        if (!strncmp(set_entries[k].name, st->where, strcspn(st->where, "/")) && !set_entries[k].name[strcspn(st->where, "/")]) return &set_entries[k];
+    return &set_entries[ARRAYLEN(set_entries) - 1];   /* System's cog */
 }
+/* "Sound/Tone" as it is read: Sound > Tone, each page by its own name */
+static const char *sq_setting_where(const char *where, char *b, size_t n)
+{
+    char part[48];
+    b[0] = '\0';
+    for (const char *s = where; *s; )
+    {
+        size_t l = strcspn(s, "/");
+        snprintf(part, sizeof part, "%.*s", (int)l, s);
+        if (b[0]) strlcat(b, " > ", n);
+        strlcat(b, sl_tr(part), n);
+        s += l + (s[l] == '/');
+    }
+    return b;
+}
+/* A screenful at once and the rest over the next ticks: all of them in one go held the screen long enough
+ * for a quick tap on the next letter to come and go unseen */
+#define SQ_SET_FIRST 12
+#define SQ_SET_MORE 5
+static int sq_set_next;                /* where the list goes on, 0: it is whole */
 static void sq_run_settings(char *words[], int nw)
 {
-    int shown = 0;
-    lv_obj_t *g = NULL;
-    char name[128], rest[192];
-    for (int i = 0; i < (int)ARRAYLEN(sq_settings); i++)
+    int shown = 0, from = sq_set_next;
+    lv_obj_t *g = from ? lv_obj_get_child(sq_body, 0) : NULL;
+    char both[160];
+    sq_set_next = 0;
+    for (int i = from; i < (int)ARRAYLEN(sq_settings); i++)
     {
         const struct sq_setting *st = &sq_settings[i];
-        sl_q_fold(sl_tr(st->name), name, sizeof name);
-        char both[160];
-        snprintf(both, sizeof both, "%s %s", st->words, st->name);
-        sl_q_fold(both, rest, sizeof rest);
-        if (nw && !sl_q_score(words, nw, name, rest, "")) continue;
+        if (nw && !sq_setting_hit(st, words, nw)) continue;
+        if (shown == (from ? SQ_SET_MORE : SQ_SET_FIRST)) { sq_set_next = i; break; }
         if (!g) g = set_group(sq_body, NULL);
         const struct set_entry *se = sq_setting_entry(st);
-        set_action_sub(g, se->sym, se->tint, st->name, sl_tr(st->where), sq_setting_cb, (void *)(intptr_t)i);
+        set_action_sub(g, se->sym, se->tint, st->name, sq_setting_where(st->where, both, sizeof both), sq_setting_cb, (void *)(intptr_t)i);
         shown++;
     }
-    if (!shown)
+    if (!shown && !from)
     {
         char b[64];
         snprintf(b, sizeof b, "Nothing matches \"%s\"", sq_text);
@@ -427,7 +582,7 @@ static void sq_run_playlists(char *words[], int nw)
 static void sq_run(void)
 {
     uint32_t started = sl_ms();
-    lv_obj_clean(sq_body);
+    if (!sq_set_next) lv_obj_clean(sq_body);
     char q[SL_Q_MAX], *words[6];
     sl_q_fold(sq_text, q, sizeof q);
     int nw = sl_q_words(q, words);
@@ -787,10 +942,11 @@ static void sq_tick(lv_timer_t *t)
     }
     if (sq_search_at)
     {
-        if ((int32_t)(now - sq_search_at) >= 0) { sq_search_at = 0; sq_run(); }
+        if ((int32_t)(now - sq_search_at) >= 0) { sq_search_at = sq_set_next = 0; sq_run(); }
         else waiting = true;
     }
-    if (!waiting) lv_timer_pause(t);
+    else if (sq_set_next) sq_run();
+    if (!waiting && !sq_set_next) lv_timer_pause(t);
 }
 
 static void sq_layout(void)
@@ -801,7 +957,7 @@ static void sq_layout(void)
     lv_obj_set_size(sq_body, W, bottom - top);
     lv_obj_set_style_pad_bottom(sq_body, sq_kb_shown ? 16 : 110, 0);
     lv_obj_update_flag(sq_kb, LV_OBJ_FLAG_HIDDEN, !sq_kb_shown);
-    if (sq_kb_shown && mini) lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN);
+    if (sq_kb_shown) mini_hide();
     if (!sq_kb_shown && mini && !np_open) mini_update();
 }
 
@@ -810,6 +966,9 @@ static void sq_show_kb(bool on)
     if (sq_kb_shown == on) return;
     sq_kb_shown = on;
     sq_layout();
+    if (on) return;
+    lv_obj_update_layout(sq_body);       /* the rows that were under the keys, before the next frame */
+    lv_obj_send_event(sq_body, LV_EVENT_SCROLL, NULL);
 }
 static void sq_bar_cb(lv_event_t *e) { (void)e; sq_show_kb(true); }
 static void sq_hide_cb(lv_event_t *e) { (void)e; sq_show_kb(false); }
@@ -968,7 +1127,9 @@ static void search_page_in(int scope)
         if (sq_pls_n < 0) sq_pls_n = pls_list_names(&sq_pls);
     }
     sq_layout();
+    sq_set_next = 0;
     sq_run();
+    if (sq_set_next) lv_timer_resume(sq_timer);
     page_push(p);
     if (sq_kbd)
     {
@@ -976,7 +1137,7 @@ static void search_page_in(int scope)
         kb_voc_begin(sq_kbd);                  /* the words now, not at the first glide */
         if (kb_voc_building(sq_kbd)) lv_timer_resume(sq_kbd->timer);
     }
-    if (mini) lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN);
+    mini_hide();
 }
 
 /* Settings' search bubble: only this one small object moves and resizes (no

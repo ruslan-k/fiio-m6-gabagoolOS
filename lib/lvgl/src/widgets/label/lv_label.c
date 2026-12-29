@@ -816,7 +816,8 @@ static void draw_main(lv_event_t * e)
 
     lv_area_t txt_clip;
     bool is_common = lv_area_intersect(&txt_clip, &txt_coords, &layer->_clip_area);
-    if(!is_common) {
+    /*GabagoolOS: a letter may reach past the label (LV_EVENT_REFR_EXT_DRAW_SIZE): it is drawn too when only that part is asked for*/
+    if(!is_common && (label->long_mode == LV_LABEL_LONG_SCROLL || label->long_mode == LV_LABEL_LONG_SCROLL_CIRCULAR)) {
         return;
     }
 

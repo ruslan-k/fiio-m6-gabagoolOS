@@ -112,7 +112,7 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
             }
 
             id3->vbr = true;   /* All FLAC files are VBR */
-            id3->filesize = filesize(fd);
+            id3->filesize = sl_meta_filesize(fd);
             id3->frequency = (buf[10] << 12) | (buf[11] << 4)
                 | ((buf[12] & 0xf0) >> 4);
             rc = true;  /* Got vital metadata */
@@ -170,20 +170,41 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
                 if (!parse_flac_album_art(buf, bytes_read, &pic_type, &picframe_pos))
                     pic_type = AA_TYPE_UNKNOWN;   /* costs the cover, not the track */
 
-                /* The cover must fit the block and the file, and the size field
-                 * must be in the buffer. A truncated or hostile cover goes
-                 * without art, never with a bad offset. */
-                int32_t pic_size = -1;
-                unsigned long header = (unsigned long)picframe_pos + 4;
-                if (picframe_pos > 0 && picframe_pos <= bytes_read - 4)
-                    pic_size = get_long_be(&buf[picframe_pos]);
-                if (pic_size == 0)              /* nothing to show: not a cover */
-                    pic_size = -1;
+                /* The picture's length follows its description. A long
+                 * description puts it past what was read: read it from the
+                 * file. (Its test was unsigned and always true, so the length
+                 * came from past the buffer, and a song's start read megabytes
+                 * of music as its picture, bug 0b.) */
+                uint32_t pic_size = 0;
+                bool have_size = false;
                 if (pic_type != AA_TYPE_UNKNOWN
-                    && pic_size > 0
-                    && header <= block_size
-                    && (unsigned long)pic_size <= block_size - header
-                    && (off_t)(id3->albumart.pos + header + (unsigned long)pic_size) <= filesize(fd))
+                    && picframe_pos > 0
+                    && (unsigned long)picframe_pos + 4 <= block_size)
+                {
+                    if (picframe_pos + 4 <= bytes_read)
+                    {
+                        pic_size = get_long_be(&buf[picframe_pos]);
+                        have_size = true;
+                    }
+                    else
+                    {
+                        unsigned char len4[4];
+                        off_t here = lseek(fd, 0, SEEK_CUR);
+                        if (lseek(fd, id3->albumart.pos + picframe_pos, SEEK_SET) >= 0
+                            && read(fd, len4, 4) == 4)
+                        {
+                            pic_size = get_long_be(len4);
+                            have_size = true;
+                        }
+                        if (lseek(fd, here, SEEK_SET) < 0)
+                            return rc;
+                    }
+                }
+                /* only a picture that lies inside its block, and inside
+                 * the file (one cut short claims more than it holds) */
+                if (have_size && pic_size > 0
+                    && pic_size <= block_size - ((unsigned long)picframe_pos + 4)
+                    && (off_t)(id3->albumart.pos + picframe_pos + 4 + pic_size) <= sl_meta_filesize(fd))
                 {
                     id3->albumart.type = pic_type;
                     id3->has_embedded_albumart = true;

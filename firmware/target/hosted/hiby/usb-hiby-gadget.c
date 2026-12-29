@@ -47,6 +47,9 @@
 #include "pcm_sampr.h"
 #include "usb_ch9.h"
 #include "usb-dac-hiby.h"
+#if defined(HIBY_R1) && !defined(BOOTLOADER)
+#include "usb-out-hiby.h"
+#endif
 
 #ifdef HAVE_GENERAL_PURPOSE_LED
 #include "led-general-purpose.h"
@@ -303,6 +306,13 @@ static void usb_probe_bind(bool on)
     if (on)
         sysfs_set_string(USB_GADGET_PATH "/functions/mass_storage.0/lun.0/file", "\n");
     sysfs_set_string(USB_GADGET_PATH "/UDC", on ? USB_UDC_NAME : "\n");
+}
+
+bool usb_dac_has_host(void)
+{
+    char state[32] = "";
+    return usb_audio_get_active() && sysfs_get_string(USB_UDC_STATE, state, sizeof state) &&
+           !strncmp(state, "configured", 10);
 }
 
 /* 1: a host has reset or addressed the bus, 0: not yet, -1: unknown */
@@ -676,6 +686,9 @@ const char *usb_after_sleep(void)
 {
     static char was[32];
     char udc[64] = "";
+#if defined(HIBY_R1) && !defined(BOOTLOADER)
+    if (!usb_out_owns_port())            /* else its role is usb-out-hiby.c's, a Sink through the sleep */
+#endif
     typec_sink("after sleep");
     snprintf(was, sizeof was, "%s", udc_state_now());
     if (!strcmp(was, "configured") || !strcmp(was, "not attached") ||   /* taken, or no cable */
@@ -696,6 +709,9 @@ bool usb_sleep_unbind(bool sleeping)
     char udc[64] = "";
     if (sleeping)
     {
+#if defined(HIBY_R1) && !defined(BOOTLOADER)
+        usb_out_sleep();
+#endif
         if (strcmp(udc_state_now(), "not attached") ||
             !sysfs_get_string(USB_GADGET_PATH "/UDC", udc, sizeof udc) || !udc[0])
             return false;
@@ -1065,8 +1081,8 @@ static void set_mass_storage_lun(void)
  * dual-role port either side may end up the power source, and as the
  * source the R1 powers the computer and is never a disk to it: USB mode
  * showed, the Mac saw nothing and drew a charge (a test R1, 4 Nov).
- * GabagoolOS never powers anything over the cable, so the port asks for
- * the sink side, as HiBy's own OS and Sonix do. A kernel without the
+ * For USB mode the port asks for the sink side, as HiBy's own OS does; it
+ * is dual role only while earphones may come (usb-out-port.h). A kernel without the
  * Type-C class leaves the role to the hardware, and the trace says so. */
 #define TYPEC_PORT "/sys/class/typec/port%d/%s"
 static int typec_port = -2;              /* -2: not looked for yet, -1: none */

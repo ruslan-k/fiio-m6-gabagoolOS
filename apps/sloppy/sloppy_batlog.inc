@@ -336,7 +336,7 @@ static void bl_report(lv_obj_t *body, const struct bl_pt *pt, int n)
     if (g) opt_note(body, "The last day off the charger, by what the player was doing. Each line of the log is a minute; sleeping writes none.");
 }
 
-/* Time and power's battery history: the graph, what it says, the switch */
+/* Battery and power's history: the graph, what it says, the switch */
 static void bl_card(lv_obj_t *body)
 {
     lv_obj_t *c = set_group(body, "Battery history");

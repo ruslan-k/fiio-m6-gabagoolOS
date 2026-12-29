@@ -61,6 +61,9 @@
 int pcm_alsa_switch_playback_device(const char *device);
 void pcm_alsa_close_device(const char *device);
 void hiby_pcm_set_bt_mac(const char *mac);
+bool hiby_pcm_on_usb(void);
+const char *usb_out_device(void);          /* usb-out-hiby.c */
+void usb_out_refused(void);
 const char *hiby_pcm_get_bt_mac(void);
 void hiby_pcm_set_bt_rate(unsigned rate);
 void hiby_bt_absvol_resync(void);
@@ -1079,15 +1082,41 @@ static void bt_kick_audio_if_playing(void)
     }
 }
 
+#if defined(HIBY_R1) && defined(HAVE_SLOPPY_UI)
+void sloppy_usbc_refused(void);          /* apps/sloppy/sloppy_bluetooth.inc */
+#endif
 void bt_route_to_local(void)
 {
     bool from_bt = hiby_pcm_get_bt_mac() != NULL;
-    bool jack = headphones_inserted();
-    hiby_debug_log("route: local output%s", from_bt && !jack ? ", nothing in the jack: pausing" : "");
+    const char *local = BT_LOCAL_PLAYBACK_DEVICE;
+    bool usb = false;
+#ifdef HIBY_R1
+    /* USB-C earphones or a DAC when one is in, the jack else. bt_playback_dev
+     * stays the jack's either way: here it only says "not Bluetooth" */
+    if (usb_out_device())
+    {
+        local = usb_out_device();
+        usb = true;
+    }
+    else if (hiby_pcm_on_usb())
+        from_bt = true;                  /* pulled out: as Bluetooth headphones gone */
+#endif
+    bool jack = usb || headphones_inserted();
+    hiby_debug_log("route: %s%s", usb ? "USB-C output" : "local output", from_bt && !jack ? ", nothing in the jack: pausing" : "");
     bt_playback_dev = BT_LOCAL_PLAYBACK_DEVICE;
     bt_active_codec[0] = '\0';
     hiby_pcm_set_bt_mac(NULL);
-    pcm_alsa_switch_playback_device(bt_playback_dev);
+    if (pcm_alsa_switch_playback_device(local) < 0 && usb)
+    {
+#ifdef HIBY_R1
+        usb_out_refused();
+#ifdef HAVE_SLOPPY_UI
+        sloppy_usbc_refused();           /* the jack's level before its sound */
+#endif
+#endif
+        jack = headphones_inserted();
+        pcm_alsa_switch_playback_device(bt_playback_dev);
+    }
     /* Off headphones with nothing in the jack, the song would play on to
      * nobody: pause, as unplugging wired headphones does. With wired ones
      * in, carry on through them. */
@@ -1799,6 +1828,19 @@ static void bt_connect_device(const struct bt_device *device)
     is_busy = false;
 }
 
+/* The sound leaves Bluetooth for good. From the classic menus, where the interface's own follow does not
+ * run, the jack gets its own level before it (apps/sloppy/sloppy_bluetooth.inc). Not for a route that only
+ * goes by the jack for a moment (another codec, BlueALSA started again), nor on the interface's worker
+ * thread: it follows by itself. */
+static void bt_route_home(void)
+{
+#ifdef HAVE_SLOPPY_UI
+    void sloppy_bt_lost(void);
+    if (!bt_embedded_ui) { sloppy_bt_lost(); return; }
+#endif
+    bt_route_to_local();
+}
+
 static void bt_disconnect(void)
 {
     hiby_debug_log("disconnect: routing to local output");
@@ -1808,7 +1850,7 @@ static void bt_disconnect(void)
 
     //bt_set_selected(NULL);
     bt_active_codec[0] = 0;
-    bt_route_to_local();
+    bt_route_home();
 
     char mac[18];
     char cmd[96];
@@ -2056,7 +2098,7 @@ static void bt_show_status(void)
             {
                 for (int i = BT_REMOTE_INPUT_IDX; i <= BT_REMOTE_INPUT_LAST; i++)
                     button_remove_input_device(i);
-                bt_route_to_local();
+                bt_route_home();
                 if (suspend)
                 {
                     bt_suspend();

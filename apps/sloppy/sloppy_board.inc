@@ -428,6 +428,7 @@ static void bd_stock_show(bool on)
         bd_stock_n = 0;
         if (bd) lv_obj_add_flag(bd, LV_OBJ_FLAG_HIDDEN);
         if (np_glow_owed) { np_glow_owed = false; np_glow_refresh(true); }   /* the glass, now it shows */
+        nps_track_changed();                 /* and the next cover, for a swipe */
         return;
     }
     if (!bd) return;
@@ -445,6 +446,7 @@ static void bd_stock_show(bool on)
 static void bd_board_free(void)
 {
     if (bd) { bd_stock_show(true); lv_obj_delete(bd); bd = NULL; }
+    memset(&bd_art_dsc, 0, sizeof bd_art_dsc);   /* a board made again puts its cover up */
     if (vnl_btn) lv_obj_set_style_transform_rotation(vnl_btn, 0, 0);
     bd_free();
     bd_path[0] = '\0';
@@ -632,8 +634,11 @@ static void bd_progress(unsigned long elapsed, long length)
     if (bd_art)
     {
         bool art = np_img.data && np_art_img && !lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN);
-        if (art && (bd_art_dsc.data != np_img.data || bd_art_dsc.header.w != np_img.header.w))
+        static unsigned gen;               /* the next song's cover comes in the same buffer */
+        if (art && (gen != np_art_gen || bd_art_dsc.data != np_img.data || bd_art_dsc.header.w != np_img.header.w ||
+                    bd_art_dsc.header.h != np_img.header.h))
         {
+            gen = np_art_gen;
             bd_art_dsc = np_img;
             lv_image_cache_drop(&bd_art_dsc);
             lv_image_set_src(bd_art, &bd_art_dsc);

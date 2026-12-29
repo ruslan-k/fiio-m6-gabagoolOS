@@ -450,7 +450,7 @@ static bool vz_showing(void);
 static bool sp_seen(void)
 {
     if (spa.active) return sp.canvas && !sl_power_hides_ui() && !po_is_open();
-    return mt.page && sp.canvas && npages == 1 && !overlay_visible() && !sl_power_hides_ui() &&
+    return mt.page && sp.canvas && home_shown() && !overlay_visible() && !sl_power_hides_ui() &&
            !gb_theater_open() && !po_is_open() && mt_on_screen(sp.canvas);
 }
 

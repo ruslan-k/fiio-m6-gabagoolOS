@@ -418,7 +418,7 @@ static bool aj_srv_save(void)
     char p[512], tmp[520];
     pj_mkdirs(SL_ABS_STATE);
     if (!pj_real(p, sizeof p, AJ_SERVER) || snprintf(tmp, sizeof tmp, "%s.new", p) >= (int)sizeof tmp) return false;
-    if (!aj.have_srv) { unlink(p); aj.st.server_seq++; aj.st.seq++; return true; }
+    if (!aj.have_srv) { unlink(p); pj_keys_gone(SL_KEYS_ABS); aj.st.server_seq++; aj.st.seq++; return true; }
     struct pj_buf o = { 0 };
     const struct aj_srv *v = &aj.srv;
     char a[3][200], h1[2 * AJ_TOK + 1], h2[2 * AJ_TOK + 1], h3[2 * sizeof v->secret + 1];
@@ -1294,6 +1294,16 @@ static void aj_dir_for(char *out, size_t n, const char *a, const char *b)
 {
     aj_dir_for_root(out, n, sl_abs_folder, a, b);
 }
+/* the card's whole size and the room left on it (About) */
+bool sl_abs_card_space(long long *total, long long *room)
+{
+    struct statvfs v;
+    const char *root = sl_net_card_root();
+    if (!root || statvfs(root[0] ? root : "/", &v) || !v.f_blocks) return false;
+    *total = (long long)v.f_blocks * (long long)v.f_frsize;
+    *room = (long long)v.f_bavail * (long long)v.f_frsize;
+    return true;
+}
 bool sl_abs_card_free(long long *bytes)
 {
     struct statvfs v;
@@ -1994,19 +2004,32 @@ bool sl_abs_server(struct sl_abs_server *out)
     pthread_mutex_unlock(&aj_lock);
     return have;
 }
+/* The certificate of a server taken off, unless another one saved here is on the same host */
+static void sj_tls_forget(const char *url)
+{
+    struct sl_sub_server s[SL_SUB_SERVERS];
+    struct sl_abs_server a;
+    int n = sl_sub_servers(s, SL_SUB_SERVERS);
+    for (int i = 0; i < n; i++) if (sl_net_same_host(s[i].url, url)) return;
+    if (sl_abs_server(&a) && sl_net_same_host(a.url, url)) return;
+    sl_net_tls_forget(url);
+}
 bool sl_abs_remove_server(void)
 {
+    char url[sizeof ((struct sl_abs_server *)0)->url] = "";
     pthread_mutex_lock(&aj_lock);
     aj_srv_load();
     bool ok = !aj.hold;
     if (ok)
     {
+        snprintf(url, sizeof url, "%s", aj.srv.pub.url);
         memset(&aj.srv, 0, sizeof aj.srv);
         aj.have_srv = false;
         aj_dl_stop(true);
         ok = aj_srv_save();
     }
     pthread_mutex_unlock(&aj_lock);
+    if (url[0]) sj_tls_forget(url);
     return ok;
 }
 bool sl_abs_signin(const char *url, const char *user, const char *secret, bool save)

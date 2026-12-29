@@ -65,6 +65,9 @@ toolsicon.130x130x16.bmp
  * or, picked in Customization, Rockbox's own plug in the middle. */
 usblogo.480x800x16.bmp
 usbclassic.176x48x16.bmp
+#elif defined(FIIO_M6_LINUX)
+usblogo.176x48x16.bmp
+usbclassic.176x48x16.bmp
 #elif defined(HAVE_LCD_COLOR)
 #if LCD_WIDTH > 176
 usblogo.176x48x16.bmp

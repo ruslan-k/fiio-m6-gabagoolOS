@@ -51,13 +51,17 @@ int main(void)
     put("gabagool/library.bin", "library cache");
     put("gabagool/sloppy.log", "log");
     put("gabagool/podcasts/art/x.bin", "art cache");
+    put("gabagool/addons/some.theme/wall.jpg", "an add-on");
+    put("gabagool/addon-data/some.app/score", "an app's");
+    put("gabagool/addon-preview.rgb565", "a preview");
     put("outside.txt", "not ours");
     sl_savebackup(root, "1.6.4", &r);
     assert(r.why == 0 && r.files == 3 && !strcmp(r.name, "0001-1.6.4"));
     assert(all(".gabagool-backups/0001-1.6.4/gabagool/plays.dat", "history") && all(".gabagool-backups/0001-1.6.4/gabagool/ratings.txt", "4\t/Music/a.flac\n"));
     assert(all(".gabagool-backups/0001-1.6.4/gabagool/podcasts/shows.tsv", "PODS1\nshow\n"));
     assert(!there(".gabagool-backups/0001-1.6.4/gabagool/thumbs") && !there(".gabagool-backups/0001-1.6.4/gabagool/library.bin") &&
-           !there(".gabagool-backups/0001-1.6.4/gabagool/sloppy.log") && !there(".gabagool-backups/0001-1.6.4/gabagool/podcasts/art"));
+           !there(".gabagool-backups/0001-1.6.4/gabagool/sloppy.log") && !there(".gabagool-backups/0001-1.6.4/gabagool/podcasts/art") &&
+           !there(".gabagool-backups/0001-1.6.4/gabagool/addons") && !there(".gabagool-backups/0001-1.6.4/gabagool/addon-data"));
     assert(all(".gabagool-backups/last-build", "1.6.4\n") && all("gabagool/plays.dat", "history") && all("outside.txt", "not ours"));
     /* the same build again: nothing made */
     sl_savebackup(root, "1.6.4", &r);
@@ -126,8 +130,44 @@ int main(void)
     snprintf(cmd, sizeof cmd, "rm -rf '%s'/*", root); assert(!system(cmd));
     assert(all(got, "1.6.1's history"));
 
+    /* a music server's covers, more than a copy may hold: none of them in it, and every save is */
+    {
+        static char big[52 * 1024];
+        char n[96], c[160];
+        memset(big, 'c', sizeof big - 1);
+        for (int i = 0; i < 400; i++) { snprintf(n, sizeof n, "gabagool/subsonic/art/%08x-216.bin", i); put(n, big); }
+        put("gabagool/abs/art/1-216.bin", "cover"); put("gabagool/books/art/1-216.bin", "cover");
+        put("gabagool/cast-0.flac", "a sent song"); put("gabagool/cast-1", "another");
+        put("gabagool/plays.dat", "history 3");
+        put("gabagool/cast-731245.flac", "a third"); put("gabagool/cast-731245.part", "half of one");
+        put("gabagool/cast-list.txt", "not one"); put("gabagool/cast-7x.txt", "not one"); put("gabagool/notes/cast-1.txt", "not one"); put("gabagool/abs/zz.tsv", "ABS\n"); put("gabagool/zz-last.tsv", "read last");
+        sl_savebackup(root, "9.9.1", &r);
+        assert(r.why == 0 && !r.skipped && r.bytes < 100000);
+        #define C(f) (snprintf(c, sizeof c, ".gabagool-backups/%s/gabagool/" f, r.name), c)
+        assert(!there(C("subsonic/art")) && !there(C("abs/art")) && !there(C("books/art")) && !there(C("cast-0.flac")) && !there(C("cast-1")) &&
+               !there(C("cast-731245.flac")) && !there(C("cast-731245.part")));
+        assert(there(C("cast-list.txt")) && there(C("cast-7x.txt")) && there(C("notes/cast-1.txt")) && there(C("abs/zz.tsv")) && there(C("zz-last.tsv")) && there(C("plays.dat")));
+        #undef C
+    }
+
     *strrchr(root, '/') = '\0';         /* the test's card, not just its .rockbox */
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); if (system(cmd)) {}
+    /* the themes' wallpaper pictures go in last: they can't push out a save; the small ones are made again */
+    put("gabagool/themes/0000abcd.small", "small");
+    for (int i = 0; i < 6; i++)
+    {
+        char name[60];
+        snprintf(name, sizeof name, "gabagool/themes/0000000%d.rgb565", i); put(name, "");
+        f = fopen(at(name), "w"); assert(f); for (long k = 0; k < 3L * 1024 * 1024; k++) fputc('p', f); fclose(f);
+    }
+    put("gabagool/zz-last.txt", "a save"); put("gabagool/plays.dat", "history 4");
+    sl_savebackup(root, "1.7.0", &r);
+    {
+        char in[3][160];
+        const char *const want[] = { "zz-last.txt", "plays.dat", "themes/0000abcd.small" };
+        for (int i = 0; i < 3; i++) snprintf(in[i], sizeof in[i], ".gabagool-backups/%s/gabagool/%s", r.name, want[i]);
+        assert(r.why == 0 && r.skipped >= 1 && !strncmp(r.first_skipped, "themes/", 7) && there(in[0]) && there(in[1]) && !there(in[2]));
+    }
     puts("PASS: save backup: made once a build before anything opens the saves, every save and no cache, a build gone back to gets its own, the newest three kept, a half-made one cleared, a big file left out and named, but never the history or a list, nothing outside backups/ touched; saves an old build left in .rockbox/sloppy copied too; the copies sit beside .rockbox, so a .rockbox replaced on a computer leaves them");
     return 0;
 }

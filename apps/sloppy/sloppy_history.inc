@@ -28,8 +28,9 @@ static uint32_t hist_clock(void)
 static void hist_append(const struct sl_play *p)
 {
     mkdir(ROCKBOX_DIR "/gabagool");
+    sl_net_history_lock(true);
     int fd = open(HIST_FILE, O_RDWR | O_CREAT, 0666);
-    if (fd < 0) return;
+    if (fd < 0) { sl_net_history_lock(false); return; }
     uint32_t magic = 0;
     off_t size = lseek(fd, 0, SEEK_END);
     bool ok = size >= 0;
@@ -50,6 +51,7 @@ static void hist_append(const struct sl_play *p)
     if (ok && lseek(fd, whole, SEEK_SET) == whole)
         write(fd, p, sizeof *p);
     close(fd);
+    sl_net_history_lock(false);
 }
 
 /* The songs heard last, newest first, as library tracks, each with when
@@ -218,6 +220,7 @@ static struct hist_view *hist_view_load(void)
     v->ms = calloc(n ? n : 1, sizeof *v->ms);
     if (!v->count || !v->last || !v->ms) { hist_view_free(v); return NULL; }
 
+    sl_net_history_lock(true);
     int fd = open(HIST_FILE, O_RDONLY);
     uint32_t magic = 0;
     off_t size = fd >= 0 ? lseek(fd, 0, SEEK_END) : -1;
@@ -249,6 +252,7 @@ static struct hist_view *hist_view_load(void)
         }
     }
     if (fd >= 0) close(fd);
+    sl_net_history_lock(false);
     /* a record torn by a power cut, or a clock gone wild,
      * must not add days of listening */
     for (int i = 0; i < v->n; i++)

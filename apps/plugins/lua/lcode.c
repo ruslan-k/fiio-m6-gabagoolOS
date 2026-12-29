@@ -624,6 +624,11 @@ void luaK_indexed (FuncState *fs, expdesc *t, expdesc *k) {
 }
 
 
+#ifdef LUAI_PLAINLIBS
+#define LUAI_NOFOLD(e) 0  /* left for the run: inf and nan are numbers there */
+#else
+#define LUAI_NOFOLD(e) (e)
+#endif
 static int constfolding (OpCode op, expdesc *e1, expdesc *e2) {
   lua_Number v1, v2, r;
   if (!isnumeral(e1) || !isnumeral(e2)) return 0;
@@ -634,17 +639,17 @@ static int constfolding (OpCode op, expdesc *e1, expdesc *e2) {
     case OP_SUB: r = luai_numsub(v1, v2); break;
     case OP_MUL: r = luai_nummul(v1, v2); break;
     case OP_DIV: /* ROCKLUA BUGFIX */
-      if (v2 == 0) return -1;  /* do not attempt to divide by 0 */
+      if (v2 == 0) return LUAI_NOFOLD(-1);  /* do not attempt to divide by 0 */
       r = luai_numdiv(v1, v2); break;
     case OP_MOD: /* ROCKLUA BUGFIX */
-      if (v2 == 0) return -1;  /* do not attempt to divide by 0 */
+      if (v2 == 0) return LUAI_NOFOLD(-1);  /* do not attempt to divide by 0 */
       r = luai_nummod(v1, v2); break;
     case OP_POW: r = luai_numpow(v1, v2); break;
     case OP_UNM: r = luai_numunm(v1); break;
     case OP_LEN: return 0;  /* no constant folding for 'len' */
     default: lua_assert(0); r = 0; break;
   }
-  if (luai_numisnan(r)) return -2;  /* do not attempt to produce NaN */
+  if (luai_numisnan(r)) return LUAI_NOFOLD(-2);  /* do not attempt to produce NaN */
   e1->u.nval = r;
   return 1;
 }

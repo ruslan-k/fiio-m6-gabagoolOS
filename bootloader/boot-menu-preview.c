@@ -30,6 +30,29 @@ static void save(const char *name)
 
 int main(int argc, char **argv)
 {
+    /* boot-menu-preview --start <fitted picture> <out.ppm>: the start picture as the boot menu holds it */
+    if (argc == 4 && !strcmp(argv[1], "--start"))
+    {
+        static unsigned char buf[8 + SB_W * SB_H * 2];
+        FILE *f = fopen(argv[2], "rb");
+        long n = f ? (long)fread(buf, 1, sizeof buf, f) : 0;
+        if (f) fclose(f);
+        for (int i = 0; i < SB_W * SB_H; i++) sb_frame[i] = 0x07e0;   /* green: what was on the screen before */
+        bool ok = sb_draw_start(buf, n);
+        save(argv[3]);
+        printf("%s\n", ok ? "drawn" : "not a fitted picture: the screen left as it was");
+        return 0;
+    }
+    /* boot-menu-preview --stamp "<stamp line>": how the boot menu reads GabagoolOS's note of the picture */
+    if (argc == 3 && !strcmp(argv[1], "--stamp"))
+    {
+        char st[1200];
+        long long size = 0, mtime = 0;
+        snprintf(st, sizeof st, "%s", argv[2]);
+        if (sb_start_stamp(st, &size, &mtime)) printf("path=%s size=%lld mtime=%lld\n", st, size, mtime);
+        else printf("not a stamp\n");
+        return 0;
+    }
     char name[40];
     const char *stand_in[3] = { "My first OS", "My second OS", "My third OS" };
     const char *const *names = argc > 2 ? (const char *const *)argv + 2 : stand_in;
