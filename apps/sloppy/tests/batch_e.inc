@@ -2,6 +2,24 @@
  * Included from ui_test.c after ui_audit.inc, whose helpers it uses. e_tests() in
  * the suite; SLOPPY_E_SHOTS=<dir> SLOPPY_AUDIT_TAG=before|after the screenshots. */
 
+/* a safety copy as 1.6.5 made it, a made-up key in it; signing out takes the key and leaves the rest */
+#define KEY_COPY SIM_ROOT "/.gabagool-backups/0001-1.6.5/gabagool/"
+static void key_copy_put(const char *name)
+{
+    char c[400];
+    snprintf(c, sizeof c, "f='" KEY_COPY "%s'; mkdir -p \"$(dirname \"$f\")\" && echo made-up > \"$f\" && echo kept > '" KEY_COPY "radio.txt'", name);
+    assert(!system(c));
+}
+static bool key_copy_gone(const char *name)
+{
+    char p[300];
+    snprintf(p, sizeof p, KEY_COPY "%s", name);
+    bool gone = access(p, F_OK) && !access(KEY_COPY "radio.txt", F_OK);
+    assert(!system("rm -rf '" SIM_ROOT "/.gabagool-backups'"));
+    return gone;
+}
+
+
 /* headphones on the line with codec, the volume on them or not */
 static void e_bt_connect(const char *codec, bool volume_on_bt) {
 #ifdef SL_BT_DEMO_CODEC
@@ -225,7 +243,8 @@ static bool e_note_has(const char *w) {
 static uint64_t e_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
 
 static void e_share_tests(void) {
-    char out[8192], hex[65];
+    char out[16384], hex[65];
+    global_settings.sloppy_receive_code = 0;   /* its own checks are further down */
     /* the pieces: names, paths, the checksum */
     e_sha("abc", 3, hex); assert(!strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
     static char big[200000]; for (size_t i = 0; i < sizeof big; i++) big[i] = (char)(i * 7 + (i >> 9));
@@ -247,9 +266,17 @@ static void e_share_tests(void) {
     wf_share_cb(NULL); for (int i = 0; i < 30 && (wf_busy || !wf_share_on); i++) frame(100);
     assert(wf_share_on && wf_share_page_obj && rx_card && lv_obj_has_flag(rx_card, LV_OBJ_FLAG_HIDDEN));
     int wp = sl_share_bound_port(false); assert(wp > 0);
-    assert(e_req(wp, "GET", "/", NULL, 0, out, sizeof out) == 200 && strstr(out, "Drop songs or folders here") && strstr(out, "webkitdirectory"));
+    assert(e_req(wp, "GET", "/", NULL, 0, out, sizeof out) == 200 && strstr(out, "Drop songs or folders here") && strstr(out, "webkitdirectory") && strstr(out, "at the address on its screen"));
     assert(e_req(wp, "GET", "/api/info", NULL, 0, out, sizeof out) == 200 && strstr(out, "\"free\":"));
     assert(e_req(wp, "POST", "/api/begin?files=4&bytes=400200", NULL, 0, out, sizeof out) == 200);
+    {   /* another site a computer here has open, or a name made to point at us: nothing is taken */
+        static const struct { const char *h; int want; } fs[] = {
+            { "Host: 127.0.0.1\r\nOrigin: http://evil.example\r\n", 403 }, { "Host: 127.0.0.1\r\nSec-Fetch-Site: cross-site\r\n", 403 },
+            { "Host: rebind.example\r\nOrigin: http://rebind.example\r\n", 403 }, { "Host: 127.0.0.1:4399\r\nOrigin: http://127.0.0.1:4399\r\nSec-Fetch-Site: same-origin\r\n", 404 } };
+        for (unsigned i = 0; i < sizeof fs / sizeof *fs; i++) {
+            char h[300]; int n = snprintf(h, sizeof h, "POST /api/nothing HTTP/1.1\r\n%sContent-Length: 0\r\n\r\n", fs[i].h);
+            int fd = e_connect(wp); e_sendall(fd, h, (size_t)n); assert(e_answer(fd, out, sizeof out) == fs[i].want); }
+    }
     db_update_state = DBU_IDLE;
     assert(e_req(wp, "POST", "/api/upload?path=Blue%20Hours%2F01%20Night%20Drive.flac&size=200000", big, 200000, out, sizeof out) == 200);
     assert(e_file_is("Blue Hours/01 Night Drive.flac", big, 200000));
@@ -261,7 +288,7 @@ static void e_share_tests(void) {
     /* chunked, as some clients send, and half of one on the R1's progress */
     {
         int fd = e_connect(wp);
-        const char *h = "POST /api/upload?path=02%20Harbor.mp3&size=100 HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n";
+        const char *h = "POST /api/upload?path=02%20Harbor.mp3&size=100 HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n";
         e_sendall(fd, h, strlen(h));
         e_sendall(fd, "32\r\n", 4); e_sendall(fd, big, 50); e_sendall(fd, "\r\n", 2);
         e_rx_frames(10);
@@ -286,13 +313,60 @@ static void e_share_tests(void) {
     }
     assert(e_req(wp, "POST", "/api/end", NULL, 0, out, sizeof out) == 200);
     e_rx_frames(10);
-    /* the end: said, the library updated, the result left on the page */
-    assert(rx_st.state == SL_RX_IDLE && db_update_state != DBU_IDLE && !lv_obj_has_flag(rx_card, LV_OBJ_FLAG_HIDDEN));
+    /* the end: said, the library updated (or, with this batch alone and no database up, its update waiting), the result left on the page */
+    assert(rx_st.state == SL_RX_IDLE && (db_update_state != DBU_IDLE || db_check_again) && !lv_obj_has_flag(rx_card, LV_OBJ_FLAG_HIDDEN));
     assert(!strcmp(lv_label_get_text(rx_title), "3 files received"));
     assert(e_note_has("3 files received"));
     while (npages > 1) { page_pop(); frame(300); }
     for (int i = 0; i < 40 && (wf_busy || wf_share_on); i++) frame(250);
     assert(!wf_share_on && !sl_share_bound_port(false));
+    {   /* the page's code: nothing is taken from a browser that has not given it; once is enough, a new page and code later too */
+        char code[7], cookie[80], q[200], pf[512]; const char *p;
+        snprintf(pf, sizeof pf, "%s/.rockbox/gabagool/transfer-devices", sim_root_dir); remove(pf);
+        global_settings.sloppy_receive_code = 1; sl_share_forget();
+        wf_share_cb(NULL); for (int i = 0; i < 30 && (wf_busy || !wf_share_on); i++) frame(100);
+        wp = sl_share_bound_port(false); assert(wp > 0 && rx_code && !lv_obj_has_flag(rx_code, LV_OBJ_FLAG_HIDDEN));
+        shot("wifi-transfer-code.ppm");
+        p = lv_label_get_text(rx_code); snprintf(code, sizeof code, "%s", p + strcspn(p, "0123456789")); assert(strspn(code, "0123456789") == 6);
+        #define E_RAW(want, ...) do { char h_[600]; int n_ = snprintf(h_, sizeof h_, __VA_ARGS__); int fd_ = e_connect(wp); e_sendall(fd_, h_, (size_t)n_); \
+            int st_ = e_answer(fd_, out, sizeof out); if (st_ != (want)) { printf("transfer code: %d, not %d, for %s\n", st_, (want), h_); assert(0); } } while (0)
+        assert(e_req(wp, "GET", "/", NULL, 0, out, sizeof out) == 200 && strstr(out, "Type the code shown on the player"));
+        assert(e_req(wp, "GET", "/api/info", NULL, 0, out, sizeof out) == 200 && strstr(out, "\"code\":true") && !strstr(out, code));
+        assert(e_req(wp, "POST", "/api/begin?files=1&bytes=100", NULL, 0, out, sizeof out) == 401);
+        assert(e_req(wp, "POST", "/api/upload?path=no.mp3&size=5", "hello", 5, out, sizeof out) == 401 && !e_exists("no.mp3"));
+        E_RAW(401, "POST /api/begin?files=1&bytes=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: gbsend=0123456789abcdef0123456789abcdef\r\nContent-Length: 0\r\n\r\n");
+        /* five wrong ones: then not even the right one, until the wait is over (a new page starts afresh) */
+        snprintf(q, sizeof q, "/api/pair?code=%06d", (atoi(code) + 1) % 1000000);
+        for (int i = 0; i < 5; i++) assert(e_req(wp, "POST", q, NULL, 0, out, sizeof out) == 403);
+        snprintf(q, sizeof q, "/api/pair?code=%s", code);
+        assert(e_req(wp, "POST", q, NULL, 0, out, sizeof out) == 429 && e_req(wp, "POST", "/api/pair", NULL, 0, out, sizeof out) == 429);
+        page_pop(); for (int i = 0; i < 30 && (wf_busy || wf_share_on); i++) frame(100);
+        wf_share_cb(NULL); for (int i = 0; i < 30 && (wf_busy || !wf_share_on); i++) frame(100);
+        wp = sl_share_bound_port(false); p = lv_label_get_text(rx_code); snprintf(code, sizeof code, "%s", p + strcspn(p, "0123456789"));
+        {   /* the head this time: the cookie is in it */
+            char h[300]; int n = snprintf(h, sizeof h, "POST /api/pair?code=%s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n", code);
+            int fd = e_connect(wp); e_sendall(fd, h, (size_t)n); size_t got = 0; ssize_t r;
+            while (got < sizeof out - 1 && (r = recv(fd, out + got, sizeof out - 1 - got, 0)) > 0) got += (size_t)r;
+            out[got] = '\0'; close(fd);
+            assert(!strncmp(out, "HTTP/1.1 200", 12) && strstr(out, "HttpOnly; SameSite=Strict") && strstr(out, "\r\n\r\n{\"ok\":true}"));
+            p = strstr(out, "Set-Cookie: gbsend="); assert(p); snprintf(cookie, sizeof cookie, "%.*s", 39, p + 12); assert(strlen(cookie) == 39);
+        }
+        E_RAW(200, "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: gbtok=ffff; %s\r\n\r\n", cookie); assert(strstr(out, "\"code\":false"));
+        E_RAW(401, "POST /api/end HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: x%s\r\nContent-Length: 0\r\n\r\n", cookie);
+        /* another page, another code, and the list read back from the card */
+        page_pop(); for (int i = 0; i < 30 && (wf_busy || wf_share_on); i++) frame(100);
+        wf_share_cb(NULL); for (int i = 0; i < 30 && (wf_busy || !wf_share_on); i++) frame(100);
+        wp = sl_share_bound_port(false); { struct stat ps; assert(!stat(pf, &ps) && ps.st_size == 33); }
+        E_RAW(200, "POST /api/end HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: %s\r\nContent-Length: 0\r\n\r\n", cookie);
+        /* off: anybody; on again: everybody is asked again */
+        rx_code_set(0); assert(lv_obj_has_flag(rx_code, LV_OBJ_FLAG_HIDDEN) && e_req(wp, "POST", "/api/end", NULL, 0, out, sizeof out) == 200);
+        rx_code_set(1); assert(!lv_obj_has_flag(rx_code, LV_OBJ_FLAG_HIDDEN));
+        E_RAW(401, "POST /api/end HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: %s\r\nContent-Length: 0\r\n\r\n", cookie);
+        page_pop(); for (int i = 0; i < 30 && (wf_busy || wf_share_on); i++) frame(100);
+        rx_code_set(0);
+        #undef E_RAW
+        printf("PASS: the transfer page asks each browser once for the code on the player; five wrong ones wait; off, anybody may send.\n");
+    }
 
     /* LocalSend: the switch, then discovery, an ask, the files */
     db_update_state = DBU_IDLE;
@@ -315,14 +389,14 @@ static void e_share_tests(void) {
     assert(e_req(lp, "GET", "/api/localsend/v2/info", NULL, 0, out, sizeof out) == 200 && strstr(out, "\"fingerprint\":"));
     {   /* a prepare nested 200,000 deep, from anyone on the network: refused, the
          * connection thread's stack intact (it ran out, and the player went down) */
-        static char deep[400100]; size_t n = (size_t)sprintf(deep, "{\"info\":{\"a\":");
-        for (int i = 0; i < 200000; i++) deep[n++] = '[';
-        for (int i = 0; i < 200000; i++) deep[n++] = ']';
+        static char deep[400100]; for (int big_one = 0; big_one < 2; big_one++) { int dn = big_one ? 190000 : 100000; size_t n = (size_t)sprintf(deep, "{\"info\":{\"a\":");
+        for (int i = 0; i < dn; i++) deep[n++] = '[';
+        for (int i = 0; i < dn; i++) deep[n++] = ']';
         n += (size_t)sprintf(deep + n, "}}");
         int st = e_req(lp, "POST", "/api/localsend/v2/prepare-upload", deep, n, out, sizeof out);
-        assert(st >= 400 && !rx_sheet);
+        assert(st == (big_one ? 413 : 400) && !rx_sheet);   /* past 256 KB not even read into memory */
         assert(e_req(lp, "GET", "/api/localsend/v2/info", NULL, 0, out, sizeof out) == 200);
-        printf("receive: a prepare nested 200,000 deep: %d\n", st);
+        printf("receive: a prepare nested %d deep: %d\n", dn, st); }
     }
     /* prepare: two songs (one with its checksum) and a text file */
     char sha[65]; e_sha(big, 150000, sha);
@@ -362,7 +436,7 @@ static void e_share_tests(void) {
     snprintf(q, sizeof q, "/api/localsend/v2/upload?sessionId=%s&fileId=b2&token=%s", sid, tok2);
     assert(e_req(lp, "POST", q, big, 1000, out, sizeof out) == 200 && e_file_is("04 Tide.m4a", big, 1000));
     e_rx_frames(6);
-    assert(rx_st.state == SL_RX_IDLE && db_update_state != DBU_IDLE && e_note_has("2 files received") && e_note_has("Sam\xe2\x80\x99s Phone"));
+    assert(rx_st.state == SL_RX_IDLE && (db_update_state != DBU_IDLE || db_check_again) && e_note_has("2 files received") && e_note_has("Sam\xe2\x80\x99s Phone"));
     db_update_state = DBU_IDLE;
     /* a checksum that does not match: refused, removed */
     bg.len = (size_t)snprintf(bg.body, sizeof bg.body, "{\"info\":{\"alias\":\"Laptop\"},\"files\":{\"z\":{\"id\":\"z\",\"fileName\":\"05 Wrong.flac\",\"size\":100,"
@@ -499,12 +573,12 @@ static int lff(const char *url, const char *auth, const char *body, char *out, s
     if (!strcmp(lff_method, "auth.getToken")) { snprintf(out, cap, "{\"token\":\"tok0123456789abcdefTOKEN\"}"); return 200; }
     if (!strcmp(lff_method, "auth.getSession")) {
         if (++lff_polls <= lff_approve_after) { snprintf(out, cap, "{\"error\":14,\"message\":\"Unauthorized Token - This token has not been issued\"}"); return 403; }
-        snprintf(out, cap, "{\"session\":{\"name\":\"tai\",\"key\":\"sk0123456789secretSESSION\",\"subscriber\":0}}"); return 200;
+        snprintf(out, cap, "{\"session\":{\"name\":\"zoe\",\"key\":\"sk0123456789secretSESSION\",\"subscriber\":0}}"); return 200;
     }
     if (!strcmp(lff_method, "auth.getMobileSession")) {
         lff_param(body, "password", v, sizeof v);
         if (strcmp(v, "right pass")) { snprintf(out, cap, "{\"error\":4,\"message\":\"Authentication Failed\"}"); return 403; }
-        snprintf(out, cap, "{\"session\":{\"name\":\"tai\",\"key\":\"sk0123456789secretSESSION\",\"subscriber\":0}}"); return 200;
+        snprintf(out, cap, "{\"session\":{\"name\":\"zoe\",\"key\":\"sk0123456789secretSESSION\",\"subscriber\":0}}"); return 200;
     }
     lff_param(body, "sk", v, sizeof v);
     if (lff_lost || strcmp(v, "sk0123456789secretSESSION")) { snprintf(out, cap, "{\"error\":9,\"message\":\"Invalid session key - Please re-authenticate\"}"); return 403; }
@@ -558,17 +632,17 @@ static void e_lastfm_tests(void) {
     for (int i = 0; i < 2; i++) { scr_poll(); frame(100); }
     assert(scr_st.lfm_auth == SL_LFM_AUTH_WAIT && lff_polls == 2);   /* not allowed yet: asked again, nothing else */
     scr_poll(); frame(300);
-    assert(scr_st.lfm == SL_LFM_IN && scr_st.lfm_auth == SL_LFM_AUTH_OK && !strcmp(scr_st.lfm_user, "tai"));
+    assert(scr_st.lfm == SL_LFM_IN && scr_st.lfm_auth == SL_LFM_AUTH_OK && !strcmp(scr_st.lfm_user, "zoe"));
     assert(has_text(lfm_page_obj, "Signed in to Last.fm") && e_note_has("Signed in to Last.fm"));
     scr_poll(); frame(100);
     assert(lff_scrobbled == 1 && strstr(lff_last, "track%5B0%5D=Harbor%20Lights") && strstr(lff_last, "trackNumber%5B0%5D=4") && !lff_bad_sig);
     assert(scr_st.lfm_queued == 0);
     {   FILE *f = fopen(SIM_ROOT "/.rockbox/gabagool/lastfm.session", "r"); char b[128] = ""; assert(f && fgets(b, sizeof b, f)); fclose(f);
-        assert(!strcmp(b, "tai\tsk0123456789secretSESSION\n"));
+        assert(!strcmp(b, "zoe\tsk0123456789secretSESSION\n"));
         struct stat sb; assert(!stat(SIM_ROOT "/.rockbox/gabagool/lastfm.session", &sb) && (sb.st_mode & 077) == 0);
         assert(access(SIM_ROOT "/.rockbox/gabagool/lastfm.session.tmp", F_OK)); }   /* written aside and renamed: none left */
     page_pop(); frame(400);
-    assert(has_text(scr_page_obj, "tai") && !lv_obj_has_flag(scr_lfm_out_row, LV_OBJ_FLAG_HIDDEN));
+    assert(has_text(scr_page_obj, "zoe") && !lv_obj_has_flag(scr_lfm_out_row, LV_OBJ_FLAG_HIDDEN));
     /* what plays now goes as it starts, then as it counts */
     int now0 = lff_now;
     e_lfm_play("/Music/lfm-c.flac", "Lighthouse", 0);
@@ -591,19 +665,21 @@ static void e_lastfm_tests(void) {
     lv_obj_send_event(scr_lfm_row, LV_EVENT_CLICKED, NULL); frame(300); scr_poll(); frame(300);
     lv_obj_send_event(lv_obj_get_parent(find_label(lfm_page_obj, "Sign in with a password instead")), LV_EVENT_CLICKED, NULL); frame(400);
     assert(lfm_pw_page && pages[npages - 1] == lfm_pw_page && lfm_user_ta && lfm_pass_ta);
-    lv_textarea_set_text(lfm_user_ta, "tai"); lv_textarea_set_text(lfm_pass_ta, "wrong");
+    lv_textarea_set_text(lfm_user_ta, "zoe"); lv_textarea_set_text(lfm_pass_ta, "wrong");
     lfm_pw_go_cb(NULL); scr_poll(); frame(300);
     assert(scr_st.lfm_auth == SL_LFM_AUTH_FAILED && !strcmp(scr_st.lfm_error, "Last.fm did not accept that name and password"));
     assert(pages[npages - 1] == lfm_page_obj && has_text(lfm_page_obj, "Last.fm did not accept that name and password"));
     lfm_pw_page_open(NULL); frame(400);
-    lv_textarea_set_text(lfm_user_ta, "tai"); lv_textarea_set_text(lfm_pass_ta, "right pass");
+    lv_textarea_set_text(lfm_user_ta, "zoe"); lv_textarea_set_text(lfm_pass_ta, "right pass");
     lff_long = 1;                         /* an answer past 4 KB: plays must still go */
     lfm_pw_go_cb(NULL); scr_poll(); frame(300); scr_poll(); frame(300);
     lff_long = 0;
     assert(scr_st.lfm == SL_LFM_IN && scr_st.lfm_queued == 0 && lff_scrobbled == 5 && !lff_bad_sig && !scr_st.lfm_error[0]);
     while (npages > 1 && pages[npages - 1] != scr_page_obj) { page_pop(); frame(300); }
     /* signed out: the file goes */
+    key_copy_put("lastfm.session"); key_copy_put("listenbrainz.token");
     lv_obj_send_event(scr_lfm_out_row, LV_EVENT_CLICKED, NULL); scr_poll(); frame(300);
+    assert(!access(KEY_COPY "listenbrainz.token", F_OK) && key_copy_gone("lastfm.session"));
     assert(scr_st.lfm == SL_LFM_OUT && access(SIM_ROOT "/.rockbox/gabagool/lastfm.session", F_OK) != 0);
     assert(has_text(scr_page_obj, "Not signed in") && lv_obj_has_flag(scr_lfm_out_row, LV_OBJ_FLAG_HIDDEN));
     /* never in the log, never on screen */
@@ -1102,6 +1178,7 @@ static void e_au_radio(int which) {
 /* the transfer page in the middle of a folder and after it, and
  * LocalSend's ask, as the state says them (no server needed) */
 static void e_au_receive(int which) {
+    global_settings.sloppy_receive_code = 1;
     if (!e_au_dirty) e_au_conn0 = wf_st.connected;
     e_au_dirty = true;
     e_wifi(true);
@@ -1249,7 +1326,7 @@ static void e_shots(const char *dir, const char *tag) {
                 assert(e_req(wp, "POST", q, big, sizeof big, out, sizeof out) == 200);
             }
             int fd = e_connect(wp);
-            const char *h = "POST /api/upload?path=Blue%20Hours%2F03%20Lighthouse%20Keeper.flac&size=15000000 HTTP/1.1\r\nHost: x\r\nContent-Length: 15000000\r\n\r\n";
+            const char *h = "POST /api/upload?path=Blue%20Hours%2F03%20Lighthouse%20Keeper.flac&size=15000000 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 15000000\r\n\r\n";
             e_sendall(fd, h, strlen(h)); for (int k = 0; k < 28; k++) e_sendall(fd, big, sizeof big);
             e_rx_frames(10); au_settle(); e_rx_frames(2);
             e_shot(dir, "transfer-receiving", lk, tag);

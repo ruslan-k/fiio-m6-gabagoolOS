@@ -226,7 +226,7 @@ static int skip_unsynched(int fd, int len)
     int rc;
     int remaining = len;
     int rlen;
-    char buf[32];
+    char buf[1024];   /* a cover skipped 32 bytes at a time was 100000 reads for 3 MB */
 
     while(remaining) {
         rlen = MIN(sizeof(buf), (unsigned int)remaining);

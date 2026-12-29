@@ -7,11 +7,11 @@ e_opus_r in batch_e.inc) is encoded by macOS's own Opus encoder
 pages here: OpusHead with the encoder's priming as the pre-skip, OpusTags,
 then the audio, the end trimmed by the last page's granule position.
 
-usage: make_opus_vector.py <out.ogg>
+usage: make_opus_vector.py <out.ogg> [seconds]
 """
 import math, os, struct, subprocess, sys, tempfile, wave
 
-RATE, SECS = 48000, 1.5
+RATE, SECS = 48000, float(sys.argv[2]) if len(sys.argv) > 2 else 1.5
 
 
 def tone():

@@ -127,6 +127,9 @@ void panicf( const char *fmt, ...)
     logf_panic_dump(&y);
 #endif
 
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    lcd_start_take();                    /* to be seen, whatever still plays */
+#endif
     lcd_update();
     DEBUGF("%s", panic_buf);
 

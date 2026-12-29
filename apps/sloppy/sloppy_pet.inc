@@ -1258,8 +1258,8 @@ static uint16_t mt_pet_pixels[MT_PET_SIZE * MT_PET_SIZE];
 
 static void mt_pet_tick(lv_timer_t *timer)
 {
-    (void)timer;
-    if (!mt.page || !mt.pet_canvas || npages > 1 || overlay_visible() || mt.edit) return;
+    if (timer && mt_gliding()) return;     /* the page moves: it stands still */
+    if (!mt.page || !mt.pet_canvas || !home_shown() || overlay_visible() || mt.edit) return;
     int i = mt_find(TL_PET);
     if (i < 0) return;
     int right = mt_px(mt_span_w(mt.slot[i].size)) - MT_PET_SIZE - 12;

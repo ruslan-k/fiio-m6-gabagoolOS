@@ -10,7 +10,7 @@ static bool rx_ls_up;                     /* LocalSend serving, as its last job 
 static bool rx_sheet;                     /* the ask is on screen */
 static unsigned rx_sheet_gen;             /* the sheet's use it is (acts_gen): another sheet over it puts it away */
 static bool rx_reask;                     /* asked again once that sheet is gone */
-static lv_obj_t *rx_card, *rx_title, *rx_bar, *rx_line;   /* the transfer page's progress */
+static lv_obj_t *rx_card, *rx_title, *rx_bar, *rx_line, *rx_code;   /* the transfer page's progress, and its code */
 
 /* a QR code */
 /* drawn, not stored as pixels: a dark square for each run of dark modules */
@@ -96,23 +96,37 @@ static void rx_page_update(const struct sl_rx_status *s)
 static void rx_page_deleted(lv_event_t *e)
 {
     (void)e;                              /* the page's own (wf_share_deleted has let go of it first) */
-    rx_card = rx_title = rx_bar = rx_line = NULL;
+    rx_card = rx_title = rx_bar = rx_line = rx_code = NULL;
 }
 static void rx_ls_set(int on);
 static void rx_any_set(int on) { global_settings.sloppy_receive_any = on; sl_share_allow_any(on); }
+static void rx_code_set(int on)
+{
+    global_settings.sloppy_receive_code = on;
+    settings_save();
+    if (on) sl_share_forget();                /* off and on again: everybody is asked again */
+    sl_share_want_code(on);
+    if (rx_code) hidden_if_changed(rx_code, !on);
+}
 /* the page: the code to scan, the address under it, the progress, LocalSend */
 static void rx_page_build(lv_obj_t *p, lv_obj_t *body)
 {
-    char url[48];
+    char url[48], scan[64], code[7], cl[64];
     snprintf(url, sizeof url, "http://%s:%d", wf_st.ip, RX_WEB_PORT);
+    sl_share_want_code(global_settings.sloppy_receive_code);
+    sl_share_new_code(code);
+    snprintf(scan, sizeof scan, "%s/#%s", url, code);   /* what is after the # never leaves the phone's browser as such */
     lv_obj_add_event_cb(p, rx_page_deleted, LV_EVENT_DELETE, NULL);
     lv_obj_t *g = set_group(body, NULL);
     lv_obj_set_style_pad_all(g, SL_INSET, 0);
     lv_obj_set_flex_align(g, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(g, SL_SP_S, 0);
-    qr_tile(g, url, 216);
+    qr_tile(g, scan, 216);
     wf_share_label = text(g, url, &ss_bold_28, C_ACCENT_TXT);
     lv_obj_set_style_margin_top(wf_share_label, SL_SP_XS, 0);
+    snprintf(cl, sizeof cl, sl_tr("Code: %s"), code);
+    rx_code = text(g, cl, &ss_semibold_23, C_TEXT);
+    if (!global_settings.sloppy_receive_code) lv_obj_add_flag(rx_code, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *n = text(g, "Scan with a phone, or open this address in a browser on the same Wi-Fi. Drop songs or whole folders on the page.",
                        &ss_regular_16, C_SUB);
     lv_obj_set_width(n, lv_pct(100));
@@ -140,6 +154,8 @@ static void rx_page_build(lv_obj_t *p, lv_obj_t *body)
     label_lines(rx_line, 1);
     set_align(rx_line);
     lv_obj_add_flag(rx_card, LV_OBJ_FLAG_HIDDEN);
+    set_switch(set_group(body, NULL), "Ask for a code", "Each phone or computer types it once. Scanning fills it in.",
+               global_settings.sloppy_receive_code, rx_code_set);
     /* LocalSend, and what is taken */
     g = set_group(body, "LOCALSEND");
     char note[160];

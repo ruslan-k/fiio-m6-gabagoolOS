@@ -32,7 +32,7 @@ extern char sl_sub_folder[64];
 /* what went wrong, in a word the pages turn into a sentence */
 enum { SL_SUB_OK, SL_SUB_E_NET, SL_SUB_E_AUTH, SL_SUB_E_NOTSUB, SL_SUB_E_TOKEN, SL_SUB_E_SERVER,
        SL_SUB_E_NOTFOUND, SL_SUB_E_NOMEM, SL_SUB_E_OFFLINE, SL_SUB_E_HOLD, SL_SUB_E_NOSERVER, SL_SUB_E_FULL,
-       SL_SUB_E_ADDRESS, SL_SUB_E_UNPROVEN };
+       SL_SUB_E_ADDRESS, SL_SUB_E_CARD, SL_SUB_E_UNPROVEN };
 
 enum { SL_SUB_SUBSONIC, SL_SUB_JELLYFIN, SL_SUB_EMBY };
 struct sl_sub_server {
@@ -137,6 +137,9 @@ bool sl_sub_prefs_set(const struct sl_sub_prefs *p);
 unsigned sl_sub_session_new(void);        /* a new play: what an old one was fetching is dropped */
 int  sl_sub_fetch(const struct sl_sub_list *l, const int *idx, int n, unsigned session);   /* queued in that order */
 bool sl_sub_cached(uint32_t server, const char *id, char *path, size_t n);   /* its Rockbox path */
+/* the same for a song on its way, once enough of it is here to start (sloppy_stream.h) */
+bool sl_sub_playable(uint32_t server, const char *id, char *path, size_t n);
+void sl_sub_hurry(uint32_t server, const char *id);   /* wanted now: ahead of what is coming down */
 bool sl_sub_which(const char *path, uint32_t *server, char *id, size_t n);
 bool sl_sub_is_cached_path(const char *path);                /* under the songs' folder */
 void sl_sub_touch(const char *path);      /* played: the last the cache gives up */

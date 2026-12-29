@@ -40,6 +40,11 @@ void sl_share_status(struct sl_rx_status *s);
 void sl_share_answer(bool accept);          /* to the ASK */
 void sl_share_seen(void);                   /* DONE or ENDED read: back to IDLE */
 void sl_share_allow_any(bool any);          /* take files that are not songs too */
+/* The transfer page's code: six digits, new each time the page opens on the player. A browser gives them once
+ * and gets a cookie, kept on the card; wanted off, anybody on the network may send. */
+void sl_share_want_code(bool want);
+void sl_share_new_code(char out[7]);
+void sl_share_forget(void);                 /* every browser is asked again */
 void sl_share_hold(bool hold);              /* USB mode: what is coming in stops and is removed */
 
 /* a file this name could be a song or what goes with one (cover, cue, lyrics) */

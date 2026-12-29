@@ -1,5 +1,6 @@
 #!/bin/sh
 # Bluetooth backend and Bluetooth volume against fake BlueZ/BlueALSA tools.
+# BT_SLOW=8 gives its pretend tools longer to answer, on a very busy Mac.
 set -eu
 test_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$test_dir/../../.." && pwd)
@@ -219,7 +220,7 @@ chmod +x "$work/bin/"*
 
 ${CC:-cc} -std=gnu99 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \
     -Wno-deprecated-declarations -g -fsanitize=${SANITIZERS:-address,undefined} \
-    -DBT_NO_ANSWER_MS=300 -DBT_READ_TIMEOUT_MS=400 -DROCKBOX_DIR="\"$work\"" -DBT_SCRIPT_DIR="\"$work/bin/\"" -DHIBY_SYS_SERVER_SOCKET="\"sys.sock\"" \
+    -DBT_NO_ANSWER_MS=$((300 * ${BT_SLOW:-1})) -DBT_READ_TIMEOUT_MS=$((400 * ${BT_SLOW:-1})) -DROCKBOX_DIR="\"$work\"" -DBT_SCRIPT_DIR="\"$work/bin/\"" -DHIBY_SYS_SERVER_SOCKET="\"sys.sock\"" \
     -I"$work/src" -I"$test_dir/bt_stubs" "$test_dir/bt_test.c" -o "$work/bt-test" -lpthread
 cd "$work"   # the socket path is relative: temp paths outgrow sun_path
 PATH="$work/bin:$PATH" BT_BIN="$work/bin" BT_STATE="$work/state" ASAN_OPTIONS=detect_leaks=0 "$work/bt-test" ||
@@ -228,7 +229,8 @@ echo "bluetooth.log:"; sed 's/^/  /' "$work/sloppy/bluetooth.log" | tail -${BT_L
 
 # The ALSA output on a pretend Bluetooth PCM: pause, resume, seek, delay
 ${CC:-cc} -std=gnu99 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-pointer-sign \
-    -g -fsanitize=${SANITIZERS:-address,undefined} -DHIBY_LINUX \
-    -I"$test_dir/pcm_stubs" -I"$repo/firmware/target/hosted" -I"$repo/firmware/target/hosted/hiby" \
-    "$test_dir/pcm_bt_test.c" -o "$work/pcm-bt-test" -lpthread
-ASAN_OPTIONS=detect_leaks=0 "$work/pcm-bt-test" | grep -v '^  log:'
+    -g -fsanitize=${SANITIZERS:-address,undefined} -DHIBY_LINUX -DHAVE_PCM_LOW_BITS \
+    -I"$test_dir/pcm_stubs" -I"$repo/firmware/target/hosted" -I"$repo/firmware/target/hosted/hiby" -idirafter "$repo/firmware/export" \
+    "$test_dir/pcm_bt_test.c" -o "$work/pcm-bt-test" -lpthread -lm
+ASAN_OPTIONS=detect_leaks=0 "$work/pcm-bt-test" > "$work/pcm.log" 2>&1 || { rc=$?; cat "$work/pcm.log"; exit $rc; }
+grep -v '^  log:' "$work/pcm.log"

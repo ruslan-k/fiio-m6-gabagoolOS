@@ -39,6 +39,9 @@ extern "C" {
  */
 lv_result_t lv_obj_scroll_by_raw(lv_obj_t * obj, int32_t x, int32_t y);
 
+/*GabagoolOS: called on every scroll step with the children moved; true: it has moved the pixels and invalidated the rest*/
+extern bool (*lv_obj_scroll_move_cb)(lv_obj_t * obj, int32_t x, int32_t y);
+
 /**********************
  *      MACROS
  **********************/

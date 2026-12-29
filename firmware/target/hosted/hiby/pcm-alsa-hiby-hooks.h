@@ -56,6 +56,152 @@ static bool hiby_pcm_bt_active(void)
     return hiby_pcm_is_bluealsa_device(device);
 }
 
+/* ---------------------------------------------- sound out over USB-C */
+/* The CS43131 sets the jack's volume itself. A USB card may have no volume
+ * at all, so there it is set here, on samples widened to 32 bits: nothing of
+ * a 16-bit song is lost however low it is turned, and at 0 dB every sample
+ * goes out as it was. */
+#define HIBY_USB_UNITY (1 << 30)
+#define HIBY_USB_RAMP  7                 /* a change glides in over some 128 frames: no zip, no click */
+static int32_t *usb_wide;                /* a period of what goes out */
+static uint16_t *frames_low;             /* beside frames: the bits under its 16 (pcm_low.h) */
+static int usb_bits = 32;
+static volatile int32_t usb_gain[2];     /* the level asked for, HIBY_USB_UNITY for 0 dB */
+static int32_t usb_gain_now[2];
+static uint32_t usb_dither;
+
+static bool hiby_pcm_usb_active(void)
+{
+    return hiby_pcm_is_usb_device(current_alsa_device);
+}
+
+/* The player as a computer's DAC (usb-dac-hiby.c) has the jack take more than
+ * 16 bits too, when its card says it can. The CS43131 sets the level. */
+static volatile bool jack_wide;
+static int jack_bits;                    /* 0: not asked yet */
+
+static bool hiby_pcm_jack_wide(void)
+{
+    return jack_wide && jack_bits > 16 && !hiby_pcm_usb_active() && !hiby_pcm_bt_active();
+}
+
+/* samples go out in 32 bits, from usb_wide */
+static bool hiby_pcm_wide(void)
+{
+    return hiby_pcm_usb_active() || hiby_pcm_jack_wide();
+}
+
+/* sound goes, or once opened will go, to a USB card */
+bool hiby_pcm_on_usb(void)
+{
+    return hiby_pcm_is_usb_device(handle ? current_alsa_device : playback_dev);
+}
+
+static int32_t hiby_usb_gain_of(int vol)
+{
+    int64_t g = HIBY_USB_UNITY;
+    if (vol >= 0)
+        return HIBY_USB_UNITY;
+    if (vol <= -1200)
+        return 0;
+    for (; vol <= -10; vol += 10)
+        g = (g * 956973408 + (1 << 29)) >> 30;    /* -1 dB */
+    for (; vol < 0; vol++)
+        g = (g * 1061450803 + (1 << 29)) >> 30;   /* -0.1 dB */
+    return (int32_t)g;
+}
+
+void pcm_alsa_usb_width(int bits)
+{
+    usb_bits = bits;
+    usb_gain[0] = usb_gain[1] = 0;
+    usb_gain_now[0] = usb_gain_now[1] = 0;
+}
+
+void pcm_alsa_usb_volume(int vol_l, int vol_r)
+{
+    usb_gain[0] = hiby_usb_gain_of(vol_l);
+    usb_gain[1] = hiby_usb_gain_of(vol_r);
+}
+
+/* n frames for a USB card, in usb_wide. A card of 16 bits gets the low
+ * ones as dither once the level has made any: ALSA cuts them off after. */
+static void hiby_usb_widen(const sample_t *in, const uint16_t *low, long n)
+{
+    for (int c = 0; c < 2; c++)
+    {
+        const int32_t want = usb_gain[c];
+        int32_t g = usb_gain_now[c];
+        for (long i = 0; i < n; i++)
+        {
+            int64_t s = (int64_t)in[2 * i + c] * 65536 + (low ? low[2 * i + c] : 0);
+            if (g != want)
+            {
+                int32_t step = (want - g) / (1 << HIBY_USB_RAMP);
+                g = step ? g + step : want;
+            }
+            if (g != HIBY_USB_UNITY)
+            {
+                s = (s * g) >> 30;
+                if (usb_bits <= 16 && g)
+                {
+                    uint32_t was = usb_dither;
+                    usb_dither = usb_dither * 1664525u + 1013904223u;
+                    s += (int32_t)((usb_dither >> 16) - (was >> 16)) + 32768;
+                    s = s > INT32_MAX ? INT32_MAX : s < INT32_MIN ? INT32_MIN : s;
+                }
+            }
+            usb_wide[2 * i + c] = (int32_t)s;
+        }
+        usb_gain_now[c] = g;
+    }
+}
+
+#ifdef HAVE_PCM_LOW_BITS
+#include "pcm_low.h"
+void dsp_sample_output_low(bool on);
+
+/* Under pcm_mtx, as an output is set up: more than 16 bits, from the DSP on,
+ * for a card that takes them. Without the memory it plays 16. */
+static void hiby_pcm_low_setup(void)
+{
+    bool on = hiby_pcm_wide() && (usb_bits > 16 || !hiby_pcm_usb_active());
+    free(frames_low);
+    frames_low = on ? calloc(period_size * channels, sizeof *frames_low) : NULL;
+    on = frames_low != NULL;
+    if (on == pcm_low_on)
+        return;
+    pcm_low_set(on);
+    dsp_sample_output_low(on);
+}
+
+/* n frames have been taken from pcm_data to frame at */
+static void hiby_pcm_low_copy(const void *from, long at, long n)
+{
+    if (!frames_low)
+        return;
+    const uint16_t *low = pcm_low_of(from);
+    if (low)
+        memcpy(frames_low + at * channels, low, n * channels * sizeof *low);
+    else
+        memset(frames_low + at * channels, 0, n * channels * sizeof *low);
+}
+#endif
+
+/* snd_pcm_writei for whichever output is open */
+static snd_pcm_sframes_t hiby_pcm_writei(snd_pcm_t *pcm, const sample_t *from, long n)
+{
+    const uint16_t *low = frames_low ? frames_low + (from - frames) : NULL;
+    if (!hiby_pcm_wide())
+        return snd_pcm_writei(pcm, from, n);
+    if (hiby_pcm_usb_active())
+        hiby_usb_widen(from, low, n);
+    else
+        for (long i = 0; i < 2 * n; i++)
+            usb_wide[i] = from[i] * 65536 + (low ? low[i] : 0);
+    return snd_pcm_writei(pcm, usb_wide, n);
+}
+
 static bool hiby_pcm_params_ready(void)
 {
     return period_size > 0 && buffer_size > 0 && frames != NULL;
@@ -304,6 +450,61 @@ int pcm_alsa_switch_playback_device(const char *device)
     pthread_mutex_unlock(&pcm_mtx);
     hiby_pcm_poll_kick();
     return rc;
+}
+
+/* What the jack's card takes itself: its plughw name takes anything, and
+ * cuts it to that. Only while the card is closed. */
+static int hiby_pcm_ask_jack_bits(void)
+{
+    static const struct { snd_pcm_format_t f; int bits; } widths[] = {
+        { SND_PCM_FORMAT_S32_LE, 32 }, { SND_PCM_FORMAT_S24_LE, 24 }, { SND_PCM_FORMAT_S24_3LE, 24 },
+    };
+    snd_pcm_t *pcm;
+    snd_pcm_hw_params_t *params;
+    int bits = 16;
+    if (snd_pcm_open(&pcm, &DEFAULT_PLAYBACK_DEVICE[sizeof "plug" - 1], SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0)
+        return 0;
+    snd_pcm_hw_params_malloc(&params);
+    if (snd_pcm_hw_params_any(pcm, params) >= 0)
+        for (unsigned i = 0; i < sizeof widths / sizeof widths[0]; i++)
+            if (snd_pcm_hw_params_test_format(pcm, params, widths[i].f) == 0 && widths[i].bits > bits)
+                bits = widths[i].bits;
+    snd_pcm_hw_params_free(params);
+    snd_pcm_close(pcm);
+    hiby_debug_log("pcm: the jack's card takes %d bits", bits);
+    return bits;
+}
+
+/* More than 16 bits to the jack, or no more of it. True: it plays them */
+bool pcm_alsa_jack_wide(bool on)
+{
+    bool wide;
+    hiby_pcm_mutex_init_once();
+    pthread_mutex_lock(&pcm_mtx);
+    jack_wide = on;
+    if (handle && !hiby_pcm_usb_active() && !hiby_pcm_bt_active())
+    {
+        snd_pcm_drop(handle);
+        if (on && !jack_bits)
+        {
+            close_hwdev();
+            jack_bits = hiby_pcm_ask_jack_bits();
+            open_hwdev(playback_dev, SND_PCM_STREAM_PLAYBACK);
+        }
+        last_sample_rate = 0;            /* set up afresh, at the new width */
+        pcm_dma_apply_settings_nolock();
+        if (on && snd_pcm_state(handle) == SND_PCM_STATE_OPEN && jack_bits > 16)
+        {
+            hiby_debug_log("pcm: the jack refused %d bits, 16 again", jack_bits);
+            jack_bits = 16;
+            last_sample_rate = 0;
+            pcm_dma_apply_settings_nolock();
+        }
+    }
+    wide = handle && hiby_pcm_jack_wide();
+    pthread_mutex_unlock(&pcm_mtx);
+    hiby_pcm_poll_kick();
+    return wide;
 }
 
 void pcm_alsa_close_device(const char *device)

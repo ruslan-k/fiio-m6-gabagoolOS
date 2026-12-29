@@ -4,7 +4,7 @@
 #define FLASH_RUN_SRC   "/tmp/rockbox.r1"            /* where the boot menu puts and starts it */
 #define FLASH_RUN_DIR   "/usr/data/gabagool"
 #define FLASH_RUN_FILE  "rockbox.r1"
-enum { FLASH_RUN_OFF, FLASH_RUN_FLASH, FLASH_RUN_NO_COPY, FLASH_RUN_GAVE_UP, FLASH_RUN_BAD, FLASH_RUN_EXEC };
+enum { FLASH_RUN_OFF, FLASH_RUN_FLASH, FLASH_RUN_NO_COPY, FLASH_RUN_GAVE_UP, FLASH_RUN_BAD, FLASH_RUN_EXEC, FLASH_RUN_CUT };
 void flash_run_boot(const char *src, const char *dir);
 void flash_run_ok(const char *src, const char *dir);
 int flash_run_copy(const char *src, const char *dir);

@@ -31,6 +31,10 @@ void pcmbuf_write_complete(int count, unsigned long elapsed, off_t offset);
 /* Init */
 size_t pcmbuf_size_reqd(void);
 size_t pcmbuf_init(void *bufend);
+#ifdef HAVE_PCM_LOW_BITS
+size_t pcmbuf_low_size(void);
+void pcmbuf_low_buffer(void *low);
+#endif
 
 /* Playback */
 void pcmbuf_play_start(void);

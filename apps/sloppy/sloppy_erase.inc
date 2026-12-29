@@ -1,10 +1,23 @@
 /* GabagoolOS: erase GabagoolOS's own data. GPLv2+. At start, before anything
- * of ours is read, .rockbox/gabagool is set aside in one rename (font packs and
- * the Gabagool clip moved back) and deleted on its own thread. */
+ * of ours is read, .rockbox/gabagool is set aside in one rename (font packs,
+ * the Gabagool clip and the list of start GIFs given moved back) and deleted on its own thread, and with it every
+ * other place the same data is in: the copies made at each update
+ * (.gabagool-backups on the card's top, sloppy_savebackup.h; sign-ins are in them
+ * too) and what an older build left in .rockbox/sloppy. */
 
 static const char *er_root = ROCKBOX_DIR;   /* the tests point it at their own card */
-static const char *const er_keep[] = { "fonts", "gabagool.wav", "gabagool.vid" };
+#define ER_COPIES ".gabagool-backups"       /* sloppy_savebackup.h's SL_SAVEBACKUP_DIR */
+static const char *const er_keep[] = { "fonts", "gabagool.wav", "gabagool.vid", "start-gifs.txt" };
 
+/* One more folder of the same data into what was set aside; none there is as good. */
+static bool er_aside(const char *from, const char *to, const char *name)
+{
+    char b[MAX_PATH];
+    if (!dir_exists(from)) return true;
+    if (!dir_exists(to)) mkdir(to);
+    snprintf(b, sizeof b, "%s/%s", to, name);
+    return rename(from, b) == 0;
+}
 /* At the start: the marked card's folder set aside and the settings reset.
  * True when it was done. */
 static bool er_apply(void)
@@ -12,6 +25,12 @@ static bool er_apply(void)
     char mark[MAX_PATH], from[MAX_PATH], to[MAX_PATH], a[MAX_PATH], b[MAX_PATH];
     snprintf(mark, sizeof mark, "%s/gabagool-erase", er_root);
     if (!file_exists(mark)) return false;
+    /* "2": the folder went and the settings are reset, and only the other places are left to try again. The
+     * folder is a new one since: setting that aside too would erase again, start after start. */
+    char stage = '1';
+    int fd = open(mark, O_RDONLY);
+    if (fd >= 0) { if (read(fd, &stage, 1) != 1) stage = '1'; close(fd); }
+    bool rest = stage == '2';
     snprintf(from, sizeof from, "%s/gabagool", er_root);
     int i;
     for (i = 0; i < 10; i++)
@@ -19,8 +38,20 @@ static bool er_apply(void)
         snprintf(to, sizeof to, "%s/gabagool-erased%d", er_root, i);
         if (!dir_exists(to)) break;
     }
-    if (i == 10 || (dir_exists(from) && rename(from, to) != 0))
+    if (i == 10 || (!rest && dir_exists(from) && rename(from, to) != 0))
         return false;                    /* nothing erased: the mark stays, to try again */
+    /* the copies too: they hold everything the page says is gone */
+    snprintf(a, sizeof a, "%s", er_root);
+    char *top = strrchr(a, '/');         /* the card's top: .rockbox is right under it */
+    if (top) snprintf(top, sizeof a - (size_t)(top - a), "/" ER_COPIES);
+    bool gone = er_aside(a, to, "copies");
+    snprintf(a, sizeof a, "%s/sloppy", er_root);
+    gone = er_aside(a, to, "sloppy") && gone;
+    if (rest)
+    {
+        if (gone) remove(mark);
+        return false;
+    }
     mkdir(from);
     for (unsigned k = 0; k < ARRAYLEN(er_keep); k++)
     {
@@ -30,8 +61,16 @@ static bool er_apply(void)
     }
     settings_reset();
     global_settings.sloppy_looks_kept = 1;   /* Theme 1, not the look kept from before */
+    global_settings.sloppy_recall_asked = 1;   /* the plays went on purpose */
+    global_settings.sloppy_pics_kept = 1;
     settings_save();
     settings_apply(true);
+    if (!gone && (fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0666)) >= 0)
+    {
+        bool ok = write(fd, "2", 1) == 1;
+        if (close(fd) != 0) ok = false;
+        if (ok) return true;             /* the next start tries the rest again */
+    }
     remove(mark);
     return true;
 }
@@ -42,6 +81,7 @@ static void er_boot(void)
     if (erased && log_fd >= 0) { close(log_fd); log_fd = -1; }   /* the log begins again in the new folder */
     bool deleting = sl_net_erase_start();
     if (erased) sl_log("erase: GabagoolOS data erased; the settings are as they came");
+    if (file_exists(ROCKBOX_DIR "/gabagool-erase")) sl_log("erase: a folder of old copies would not move; tried again at the next start");
     if (deleting) sl_log("erase: deleting what was set aside, on a thread of its own");
 }
 
@@ -118,6 +158,7 @@ static void er_page(void)
     er_row(g, LV_SYMBOL_UPLOAD, 0xb8743a, "Sign-ins", "Last.fm, ListenBrainz and Spotify");
     er_row(g, LV_SYMBOL_VOLUME_MAX, 0xf0602f, "Sound", "EQ presets and the headphone profile");
     er_row(g, LV_SYMBOL_EDIT, 0xe89a1c, "Logs", "The player's log and the battery history");
+    er_row(g, LV_SYMBOL_COPY, 0x3a62d8, "Safety copies", "The copies of your saves made at each update");
     g = set_group(body, "Kept");
     er_row(g, LV_SYMBOL_DIRECTORY, 0xe89a1c, "Your files", "Music, playlists, pictures, books, games and everything else on the card");
     er_row(g, LV_SYMBOL_WIFI, 0x0aa9c7, "Wi-Fi and Bluetooth", "Saved networks and paired devices, which HiBy's own firmware shares");

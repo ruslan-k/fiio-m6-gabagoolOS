@@ -21,9 +21,9 @@ enum { TL_MUSIC, TL_CLOCK, TL_PLAYLISTS, TL_PLAYROOM, TL_BLUETOOTH, TL_UPNEXT, T
        TL_QUIZ, TL_RAGDOLL, TL_SPOON, TL_COIN, TL_MAGIC,
        /* added later: new ids go last so saved layouts keep their meaning */
        TL_NOWPLAYING, TL_FILES, TL_LIBRARY, TL_EQ, TL_PLAYBACK, TL_CUSTOMIZE, TL_LOCK,
-       TL_GABAGOOL, TL_SPECTRUM, TL_CLICKER, TL_COUNT };
+       TL_GABAGOOL, TL_SPECTRUM, TL_CLICKER, TL_THEMES, TL_COUNT };
 /* tile actions that are pages rather than ACT_ codes */
-enum { MT_OPEN_NP = 0x30001, MT_OPEN_LOCK, MT_OPEN_EQ, MT_OPEN_PLAYBACK, MT_OPEN_CUSTOMIZE };
+enum { MT_OPEN_NP = 0x30001, MT_OPEN_LOCK, MT_OPEN_EQ, MT_OPEN_PLAYBACK, MT_OPEN_CUSTOMIZE, MT_OPEN_THEMES };
 static void spa_open(void);
 static const struct { const char *name, *sym; int action; bool live; uint8_t icon; } mt_defs[TL_COUNT] = {
     [TL_MUSIC]     = { "Music", LV_SYMBOL_AUDIO, ACT_MUSIC, true, IC_NONE },
@@ -57,6 +57,7 @@ static const struct { const char *name, *sym; int action; bool live; uint8_t ico
     [TL_GABAGOOL]  = { "Gabagool", LV_SYMBOL_PLAY, 0, false, IC_GABAGOOL },
     [TL_SPECTRUM]  = { "Spectrum", LV_SYMBOL_BARS, ACT_SPECTRUM, true, IC_SPECTRUM },
     [TL_CLICKER]   = { "Clicker", LV_SYMBOL_PLUS, ACT_CLICKER, true, IC_CLICKER },
+    [TL_THEMES]    = { "Themes", LV_SYMBOL_IMAGE, MT_OPEN_THEMES, false, IC_THEMES },
 };
 /* Playroom is "Apps" while the apps are in one folder (Home layout) */
 static const char *mt_name(int id) { return id == TL_PLAYROOM && global_settings.sloppy_apps_folder ? "Apps" : mt_defs[id].name; }
@@ -66,23 +67,25 @@ static const uint8_t mt_group_music[] = { TL_MUSIC, TL_NOWPLAYING, TL_UPNEXT, TL
 static const uint8_t mt_group_apps[] = { TL_PLAYROOM, TL_PET, TL_CHESS, TL_COIN, TL_SPOON, TL_MAGIC,
     TL_QUIZ, TL_RAGDOLL, TL_SNAKE, TL_RADIO, TL_CLICKER, TL_GABAGOOL };
 static const uint8_t mt_group_system[] = { TL_CLOCK, TL_BLUETOOTH, TL_SETTINGS, TL_EQ, TL_PLAYBACK,
-    TL_CUSTOMIZE, TL_LOCK };
+    TL_CUSTOMIZE, TL_THEMES, TL_LOCK };
 
+static void themes_page(void);
+static bool np_load_last(void);
 static void mt_open(int act)
 {
     switch (act)
     {
         case MT_OPEN_NP:
         {
-            const char *t, *a;
-            if (!something_playing() && sl_saved_song(&t, &a)) toggle_play();   /* after a restart: carries on */
-            if (something_playing()) np_show(); else toast("Nothing is playing");
+            if (np_load_last()) np_show();   /* after a restart: the last song, held where it stopped */
+            else toast("Nothing is playing");
             break;
         }
         case MT_OPEN_LOCK: sl_power_lock("the Lock tile"); break;
         case MT_OPEN_EQ: eq_page(); break;
         case MT_OPEN_PLAYBACK: play_settings_page(); break;
         case MT_OPEN_CUSTOMIZE: appearance_page(); break;
+        case MT_OPEN_THEMES: themes_page(); break;
         default: action(act); break;
     }
 }
@@ -98,6 +101,7 @@ static struct
     lv_obj_t *page, *body, *grid, *music_front;
     lv_obj_t *clock_time, *clock_day, *clock_date, *clock_batt, *play_back;
     lv_obj_t *queue_badge, *lib_count, *lib_line, *pet_canvas;
+    lv_obj_t *np_glyph;                   /* the Now playing tile's sign, NULL with no song on it */
     lv_obj_t *add_tile, *ctl_unpin, *ctl_size, *ctl_live, *done;
     lv_timer_t *timer, *pet_timer;
     struct mt_slot slot[TL_COUNT];
@@ -115,7 +119,10 @@ static struct
     uint32_t seed;
     bool had_albums;                      /* the library had loaded when the tiles were filled */
     bool music_state;                     /* something was playing at the last build */
-    int np_state;                         /* Now playing tile: 0 idle, 1 playing, 2 paused */
+    int np_cue;                           /* the track of a cue sheet it names, -1 none */
+    int np_state;                         /* Now playing tile: 0 idle, 1 playing, 2 paused, 3 the last song, not loaded */
+    lv_obj_t *np_vol, *np_fill, *np_knob;  /* its volume, on the wide one */
+    int np_pct, np_volw;
     int pet_x, pet_dir;
     unsigned pet_frame;
     uint32_t ink;                         /* type colour on a tile */
@@ -194,6 +201,7 @@ static void mt_text(lv_obj_t *o, const char *value)
 }
 
 /* geometry */
+static int mt_radius(void) { return !sl_zune() && global_settings.sloppy_tile_round ? SL_R_TILE : 0; }
 static int mt_span_w(int size) { return size == SZ_WIDE ? 4 : size == SZ_MED ? 2 : 1; }
 static int mt_span_h(int size) { return size == SZ_SMALL ? 1 : 2; }
 static int mt_px(int units) { return units * MT_PITCH4 / 4 - MT_G; }   /* 104, 219, 448 */
@@ -426,8 +434,8 @@ static int mt_pick_album(const int *avoid, int n_avoid)
          * start screen for seconds as a big library came in */
         int known = sl_art_state(a);
         if (known == 1) break;
-        if (known == 0 || looked >= 2) continue;
-        looked++;
+        if (known == 0 || looked) continue;
+        looked = 1;
         if (sl_art_src(a, SL_ART_PAGE)) break;
     }
     return a;
@@ -808,8 +816,17 @@ static int mt_cf_start(void)
 static bool mt_cf_back(struct mt_slot *s)
 {
     if (!sl_lib.n_albums) return false;
-    int step = 1;
-    while (step < 6 && !sl_art_src(mt_cf_album(mt.cf_pos + step), SL_ART_PAGE)) step++;
+    /* the next album with a cover: what is known of the covers first, the card asked about one at most
+     * (each asking held the idle start screen; five in a row, over 100 ms) */
+    int step, looked = 0;
+    for (step = 1; step < 6; step++)
+    {
+        int next = mt_cf_album(mt.cf_pos + step), known = sl_art_state(next);
+        if (known == 1) break;
+        if (known == 0 || looked) continue;
+        looked = 1;
+        if (sl_art_src(next, SL_ART_PAGE)) break;
+    }
     if (step == 6) step = 1;
     mt.cf_pos += step;
     int a = mt_cf_album(mt.cf_pos);
@@ -1061,12 +1078,175 @@ static void mt_forget(int id)
         case TL_PLAYROOM: mt.play_back = NULL; break;
         case TL_UPNEXT: mt.queue_badge = NULL; break;
         case TL_PET: mt.pet_canvas = NULL; break;
+        case TL_NOWPLAYING: mt.np_glyph = mt.np_vol = mt.np_fill = mt.np_knob = NULL; break;
         case TL_SPECTRUM: sp_forget(); break;
         case TL_GABAGOOL: gb_forget(); break;
         case TL_SETTINGS: home_settings_icon = NULL; home_icon_small = false; break;
     }
 }
 
+/* The Now playing tile: the cover, the song, and Previous, Play and Next that work on the tile;
+ * the wide one has the volume along its foot. A tap anywhere else opens Now Playing, a hold
+ * arranges the tiles as on any other, and while they are arranged its buttons are off. */
+static int mt_np_now(struct mp3entry *id3)
+{
+    const char *t, *a;
+    return id3 ? (is_playing() ? 1 : 2) : sl_saved_song(&t, &a) ? 3 : 0;
+}
+static void mt_tick(lv_timer_t *t);
+static void mt_np_soon(lv_timer_t *t) { (void)t; mt_tick(mt.timer); }     /* as the tick itself: not under a finger */
+static void mt_np_btn_cb(lv_event_t *e)
+{
+    if (mt.edit) return;                 /* the tile's: picks it */
+    lv_event_stop_bubbling(e);
+    if (g_dragged || mt.dragging || mt.press.x == LV_COORD_MIN) return;
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (k == 1) toggle_play();
+    else if (!something_playing()) { if (!np_load_last()) return; }   /* the last song first: it is what they step from */
+    if (k == 0) sl_prev(); else if (k == 2) sl_next();
+    lv_timer_t *t = lv_timer_create(mt_np_soon, 300, NULL);
+    lv_timer_set_repeat_count(t, 1);
+}
+static void mt_np_vol_show(int pct)
+{
+    if (!mt.np_vol) return;
+    mt.np_pct = pct;
+    int x = mt.np_volw * pct / 100;
+    lv_obj_set_width(mt.np_fill, x);
+    lv_obj_set_x(mt.np_knob, lv_obj_get_x(mt.np_fill) + x - 10);
+}
+/* The volume moves only once the finger is clearly going sideways, and from where it is, so a
+ * scroll that starts on it is a scroll and a touch never jumps it. */
+static void mt_np_vol_cb(lv_event_t *e)
+{
+    static bool on;
+    static int x0, v0;
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *o = lv_event_get_current_target(e);
+    lv_point_t pt = { 0, 0 };
+    lv_indev_t *in = lv_indev_active();
+    if (in) lv_indev_get_point(in, &pt);
+    if (mt.edit && !on) return;
+    if (code == LV_EVENT_PRESSED) on = false;
+    else if (code == LV_EVENT_PRESSING)
+    {
+        int dx = pt.x - mt.press.x, dy = pt.y - mt.press.y;
+        if (!on && abs(dx) > 12 && abs(dx) > 2 * abs(dy) && !sl_line_out_held())
+        {
+            on = true;
+            x0 = pt.x; v0 = volume_pct();
+            lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLL_CHAIN);   /* its own from here on */
+            lv_obj_set_style_transform_scale(mt.np_knob, 300, 0);
+        }
+        if (!on) return;
+        int p = LV_CLAMP(0, v0 + (pt.x - x0) * 100 / mt.np_volw, 100);
+        if (p == mt.np_pct) return;
+        global_status.volume = volume_from_pct(p);
+        setvol();
+        statusbar_update();
+        mt_np_vol_show(p);
+    }
+    else if (code == LV_EVENT_LONG_PRESSED || code == LV_EVENT_LONG_PRESSED_REPEAT) { if (on) lv_event_stop_bubbling(e); }
+    else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
+    {
+        if (!on) return;
+        on = false;
+        lv_obj_add_flag(o, LV_OBJ_FLAG_SCROLL_CHAIN);
+        lv_obj_set_style_transform_scale(mt.np_knob, 256, 0);
+    }
+    else if (code == LV_EVENT_CLICKED) lv_event_stop_bubbling(e);   /* neither a slide nor a tap on it opens the song */
+}
+static lv_obj_t *mt_np_btn(lv_obj_t *t, int k, const char *sym, const lv_font_t *f, int size, int cx, int cy, uint32_t ink)
+{
+    lv_obj_t *b = box(t);
+    lv_obj_set_size(b, size, size);
+    lv_obj_set_pos(b, cx - size / 2, cy - size / 2);
+    lv_obj_set_style_radius(b, SL_R_FULL, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(ink), 0);
+    lv_obj_set_style_bg_opa(b, k == 1 ? 50 : 0, 0);
+    lv_obj_set_style_bg_opa(b, 110, LV_STATE_PRESSED);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_ext_click_area(b, 6);
+    lv_obj_add_event_cb(b, mt_np_btn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+    lv_obj_t *g = mt_label(b, sym, f, LV_OPA_COVER);
+    lv_obj_set_style_text_color(g, lv_color_hex(ink), 0);
+    lv_obj_center(g);
+    return g;
+}
+static void mt_np_fill(lv_obj_t *t, int size, struct mp3entry *id3)
+{
+    int w = mt_px(mt_span_w(size)), h = mt_px(mt_span_h(size));
+    char name[64];
+    const char *title = "", *artist = "";
+    if (id3) { title = track_title(id3, name, sizeof name); artist = track_artist(id3); }
+    else sl_saved_song(&title, &artist);
+    mt.np_cue = id3 ? cue_now(id3, NULL, NULL) : -1;
+    const char *path = id3 ? id3->path : saved_path;
+    int track = sl_lib_find_path(path), album = track >= 0 ? sl_lib.tracks[track].album : -1;
+    bool wide = size == SZ_WIDE;
+    uint32_t ink = wide ? mt.ink : 0xffffff;
+    mt_art(t, album, id3 && id3->album ? id3->album : path, MT_MED);
+    int x = wide ? MT_MED + 14 : 12, tw = w - x - 12;
+    int h1 = lv_font_get_line_height(&ss_semibold_21), h2 = lv_font_get_line_height(&ss_regular_18);
+    int cy = wide ? 118 : h - 36, ty = wide ? 12 : h - 70 - h1 - h2;
+    if (wide && ty + h1 + h2 + 34 > cy) cy = ty + h1 + h2 + 34;
+    if (!wide)
+    {
+        /* white on the cover's own dark, deeper towards the foot, the same over any cover */
+        lv_obj_t *band = box(t);
+        int bh = h - ty + 46;
+        lv_obj_set_size(band, w, bh);
+        lv_obj_set_y(band, h - bh);
+        lv_obj_set_style_bg_color(band, lv_color_black(), 0);
+        lv_obj_set_style_bg_grad_color(band, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_main_opa(band, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_grad_opa(band, 215, 0);
+        lv_obj_set_style_bg_main_stop(band, 0, 0);
+        lv_obj_set_style_bg_grad_stop(band, 120, 0);
+        lv_obj_set_style_bg_grad_dir(band, LV_GRAD_DIR_VER, 0);
+        lv_obj_remove_flag(band, LV_OBJ_FLAG_CLICKABLE);
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        lv_obj_t *l = mt_label(t, i ? artist : title, i ? &ss_regular_18 : &ss_semibold_21, i ? 215 : LV_OPA_COVER);
+        lv_obj_set_style_text_color(l, lv_color_hex(ink), 0);
+        lv_obj_set_pos(l, x, ty + (i ? h1 : 0));
+        lv_obj_set_width(l, tw);
+        label_lines(l, 1);
+    }
+    int mid = x + tw / 2, step = wide ? 66 : 64;
+    mt_np_btn(t, 0, LV_SYMBOL_PREV, &sl_sym_24, 52, mid - step, cy, ink);
+    mt.np_glyph = mt_np_btn(t, 1, mt.np_state == 1 ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY, &sl_sym_28, 56, mid, cy, ink);
+    mt_np_btn(t, 2, LV_SYMBOL_NEXT, &sl_sym_24, 52, mid + step, cy, ink);
+    if (!wide) return;
+    lv_obj_t *v = mt.np_vol = box(t);
+    lv_obj_set_size(v, w - MT_MED, 52);
+    lv_obj_set_pos(v, MT_MED, h - 54);
+    lv_obj_add_flag(v, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_USER_1);   /* no swipe of the screen's from here */
+    lv_obj_add_event_cb(v, mt_np_vol_cb, LV_EVENT_ALL, NULL);
+    lv_obj_t *sp = mt_label(v, LV_SYMBOL_VOLUME_MAX, &sl_sym_18, 215);
+    lv_obj_align(sp, LV_ALIGN_LEFT_MID, 14, 0);
+    int vx = 50;
+    mt.np_volw = w - MT_MED - vx - 24;
+    for (int i = 0; i < 3; i++)          /* the track, what is on, the knob */
+    {
+        lv_obj_t *b = box(v);
+        lv_obj_set_size(b, i == 2 ? 20 : mt.np_volw, i == 2 ? 20 : 6);
+        lv_obj_set_pos(b, vx, i == 2 ? 16 : 23);
+        lv_obj_set_style_radius(b, SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(mt.ink), 0);
+        lv_obj_set_style_bg_opa(b, i ? LV_OPA_COVER : 70, 0);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        if (i == 2) { lv_obj_set_style_transform_pivot_x(b, 10, 0); lv_obj_set_style_transform_pivot_y(b, 10, 0); mt.np_knob = b; }
+        else if (i) mt.np_fill = b;
+    }
+    if (sl_line_out_held()) lv_obj_set_style_opa(v, LV_OPA_40, 0);
+    lv_obj_update_layout(v);
+    mt_np_vol_show(volume_pct());
+}
+
+static void th_tile(lv_obj_t *t, int size, int w, int h);
 static void mt_fill(struct mt_slot *s)
 {
     lv_obj_t *t = s->obj, *front, *back;
@@ -1121,7 +1301,7 @@ static void mt_fill(struct mt_slot *s)
                 lv_obj_set_pos(mt.clock_batt, bx, 6);
                 lv_obj_set_pos(mt_label(bface, sl_tr("battery"), &ss_regular_18, 215), bx + 2, 96);
             }
-            mt_title(s->faces ? back : t, "Notification Center");
+            mt_title(s->faces ? back : t, "Control Center");
         }
         mt.last_min = -1;
         mt_clock_update();
@@ -1148,26 +1328,17 @@ static void mt_fill(struct mt_slot *s)
     {
         /* the song and whether it is playing, live */
         struct mp3entry *id3 = live && something_playing() ? audio_current_track() : NULL;
-        mt.np_state = !id3 ? 0 : is_playing() ? 1 : 2;
-        if (!id3) { mt_glyph(t, LV_SYMBOL_PLAY, s->size); if (big) mt_title(t, name); return; }
+        mt.np_state = live ? mt_np_now(id3) : 0;
+        if (!mt.np_state) { mt_glyph(t, LV_SYMBOL_PLAY, s->size); if (big) mt_title(t, name); return; }
         const char *state = mt.np_state == 1 ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY;
-        if (!big) { mt_glyph(t, state, s->size); return; }
-        lv_obj_t *g = mt_label(t, state, &sl_sym_28, LV_OPA_COVER);
-        lv_obj_set_pos(g, 14, 14);
-        char name[64];
-        lv_obj_t *tl = mt_label(t, track_title(id3, name, sizeof name), &ss_semibold_23, LV_OPA_COVER);
-        lv_obj_set_pos(tl, 14, 58);
-        lv_obj_set_width(tl, w - 28);
-        lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
-        label_lines(tl, 2);
-        lv_obj_t *ar = mt_label(t, id3->albumartist ? id3->albumartist : id3->artist ? id3->artist : "",
-                                &ss_regular_18, 215);
-        lv_obj_set_pos(ar, 14, 58 + 2 * lv_font_get_line_height(&ss_semibold_23) + 4);
-        lv_obj_set_width(ar, w - 28);
-        label_lines(ar, 1);
-        mt_title(t, mt.np_state == 1 ? "Now playing" : "Paused");
+        if (!big) { mt.np_glyph = mt_glyph(t, state, s->size); return; }
+        mt_np_fill(t, s->size, id3);
         return;
     }
+    case TL_THEMES:
+        if (big) th_tile(t, s->size, w, h);
+        else mt_icon(t, s->id, s->size);
+        return;
     case TL_SETTINGS:
     {
         lv_obj_t *ic = box(t);
@@ -1327,6 +1498,85 @@ static void mt_veil(lv_obj_t *t, bool on)
     if (!on) lv_anim_set_completed_cb(&a, mt_veil_done);
     lv_anim_start(&a);
 }
+/* at once and on the screen, before the screen's picture is taken */
+static void mt_veil_off(void)
+{
+    if (!mt_veil_obj) return;
+    lv_obj_delete(mt_veil_obj);
+    if (!disp->rendering_in_progress) lv_refr_now(disp);
+}
+/* Round tiles, cheaply: a tile is drawn square, covers and all, and the page is painted back over its
+ * four corners. Clipping them (clip_corner) draws each tile's top and foot through a layer, three times
+ * the cost of a scroll. In edit mode tiles pass over each other, so there they are clipped. */
+#define MT_R_MAX 40
+static const uint16_t *home_photo_px(lv_obj_t *page, uint16_t *flat);   /* sloppy_scrollmove.inc */
+static void mt_round(lv_obj_t *t)
+{
+    bool clip = mt.edit && mt_radius();
+    lv_obj_set_style_radius(t, clip ? mt_radius() : 0, 0);
+    lv_obj_set_style_clip_corner(t, clip, 0);
+}
+static void mt_corners_draw(lv_event_t *e)
+{
+    /* the colours, then how much of the page shows: RGB565A8, one a corner */
+    static uint8_t px[4][MT_R_MAX * MT_R_MAX * 3] __attribute__((aligned(4)));
+    static lv_image_dsc_t dsc[4];
+    static int made;
+    int r = mt_radius();
+    lv_obj_t *t = lv_event_get_current_target(e);
+    if (!r || lv_obj_get_style_radius(t, 0)) return;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a, pg;
+    lv_obj_get_coords(t, &a);
+    lv_obj_get_coords(mt.page, &pg);
+    uint16_t flat;
+    const uint16_t *photo = home_photo_px(mt.page, &flat);
+    if (made != r)
+    {
+        made = r;
+        for (int k = 0; k < 4; k++)
+        {
+            for (int y = 0; y < r; y++)
+                for (int x = 0; x < r; x++)
+                {
+                    /* the share of the pixel outside the circle, 4 x 4 samples, as the screen's own corners */
+                    int out = 0, cx = k & 1 ? x : r - 1 - x, cy = k & 2 ? y : r - 1 - y;
+                    for (int s = 0; s < 16; s++)
+                    {
+                        int dx = cx * 8 + (s & 3) * 2 + 1, dy = cy * 8 + (s >> 2) * 2 + 1;
+                        out += dx * dx + dy * dy > r * r * 64;
+                    }
+                    px[k][r * r * 2 + y * r + x] = (uint8_t)(out * 255 / 16);
+                }
+            dsc[k].header.magic = LV_IMAGE_HEADER_MAGIC;
+            dsc[k].header.cf = LV_COLOR_FORMAT_RGB565A8;
+            dsc[k].header.w = dsc[k].header.h = r;
+            dsc[k].header.stride = r * 2;
+            dsc[k].data = px[k];
+            dsc[k].data_size = r * r * 3;
+        }
+    }
+    for (int k = 0; k < 4; k++)
+    {
+        lv_area_t c = { k & 1 ? a.x2 - r + 1 : a.x1, k & 2 ? a.y2 - r + 1 : a.y1, 0, 0 }, x;
+        c.x2 = c.x1 + r - 1;
+        c.y2 = c.y1 + r - 1;
+        if (!lv_area_intersect(&x, &c, &layer->_clip_area)) continue;
+        uint16_t *to = (uint16_t *)px[k];
+        for (int y = 0; y < r; y++, to += r)
+        {
+            int py = c.y1 + y - pg.y1, pxl = c.x1 - pg.x1;
+            if (photo && py >= 0 && py < H && pxl >= 0 && pxl + r <= W) memcpy(to, photo + py * W + pxl, (size_t)r * 2);
+            else for (int i = 0; i < r; i++) to[i] = flat;
+        }
+        lv_draw_image_dsc_t d;
+        lv_draw_image_dsc_init(&d);
+        d.src = &dsc[k];
+        lv_draw_image(layer, &d, &c);
+        wallpaper_layer_finish(layer);     /* drawn now: the next tile's corners use the same pictures */
+    }
+}
+static void mt_round_all(void) { for (int i = 0; i < mt.n; i++) if (mt.slot[i].obj) mt_round(mt.slot[i].obj); }
 static void mt_tile_event(lv_event_t *e);
 static void mt_make_tile(int i, unsigned delay)
 {
@@ -1335,6 +1585,8 @@ static void mt_make_tile(int i, unsigned delay)
     s->obj = t;
     lv_obj_set_style_bg_color(t, lv_color_hex(mt_tile_color()), 0);
     lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    mt_round(t);
+    lv_obj_add_event_cb(t, mt_corners_draw, LV_EVENT_DRAW_POST_END, NULL);
     lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(t, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(t, mt_tile_event, LV_EVENT_ALL, NULL);
@@ -1615,6 +1867,7 @@ static void mt_edit_enter(int i)
 {
     if (mt.edit) { mt_select(i); return; }
     mt.edit = true;
+    mt_round_all();
     sfx_play(SFX_UI_PICKUP);
     if (!mt.ctl_unpin)
     {
@@ -1653,6 +1906,7 @@ static void mt_edit_exit(void)
     if (!mt.edit) return;
     mt_drop();
     mt.edit = false;
+    mt_round_all();
     if (mt.done) lv_obj_add_flag(mt.done, LV_OBJ_FLAG_HIDDEN);
     mt_select(-1);
     mt_layout(true);
@@ -1752,7 +2006,7 @@ static void mt_tile_event(lv_event_t *e)
         mt_drop();                    /* one left in the air by a lost release */
         mt.press = pt;
         i = mt_index_of(o);
-        if (!mt.edit) mt_veil(o, true);
+        if (!mt.edit && lv_event_get_target(e) == o) mt_veil(o, true);   /* a button on it shows its own press */
     }
     else if (code == LV_EVENT_PRESSING && mt.edit && i == mt.sel)
     {
@@ -1804,7 +2058,7 @@ static void mt_tile_event(lv_event_t *e)
             lv_obj_set_style_translate_y(o, vy - mt_y(s->r), 0);
         }
     }
-    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) mt_veil(o, false);
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_INDEV_RESET) mt_veil(o, false);   /* reset: a swipe took the finger over */
     if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && mt.dragging)
     {
         mt_drop();
@@ -1852,6 +2106,55 @@ static bool mt_on_screen(lv_obj_t *o)
     lv_obj_get_coords(o, &a);
     return a.y2 > SB_H && a.y1 < H;
 }
+/* c taken out of left[i]: the pieces round it, no more than max areas in all */
+static int mt_wall_cut(lv_area_t *left, int n, int max, const lv_area_t *c)
+{
+    for (int i = n - 1; i >= 0; i--)
+    {
+        lv_area_t p = left[i], x;
+        /* a small overlap is cheaper drawn than cut round; with no room left, more is drawn, never less */
+        if (!lv_area_intersect(&x, &p, c) || lv_area_get_size(&x) < 2000 || n + 3 > max) continue;
+        const lv_area_t part[4] = { { p.x1, p.y1, p.x2, x.y1 - 1 }, { p.x1, x.y2 + 1, p.x2, p.y2 },
+                                    { p.x1, x.y1, x.x1 - 1, x.y2 }, { x.x2 + 1, x.y1, p.x2, x.y2 } };
+        left[i] = left[--n];
+        for (int k = 0; k < 4; k++)
+            if (part[k].x2 >= part[k].x1 && part[k].y2 >= part[k].y1) left[n++] = part[k];
+    }
+    return n;
+}
+/* What the tiles leave of the page's picture: they are opaque and drawn square (mt_corners_draw), so nothing under one is seen */
+static int mt_wall_left(lv_obj_t *page, lv_area_t *left, int n, int max)
+{
+    if (page != mt.page || !mt.grid || !mt.body || lv_obj_has_flag(mt.grid, LV_OBJ_FLAG_HIDDEN) ||
+        lv_obj_has_flag(mt.body, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_layer_type(mt.grid) != LV_LAYER_TYPE_NONE ||
+        lv_obj_get_layer_type(mt.body) != LV_LAYER_TYPE_NONE) return n;
+    lv_area_t view, c, t;
+    lv_obj_get_coords(mt.body, &view);
+    lv_obj_get_coords(mt.grid, &c);
+    if (!lv_area_intersect(&view, &view, &c)) return n;
+    lv_area_t all = left[0];
+    if (n == 1 && all.x1 < view.x1 + MT_M && all.x2 > view.x2 - MT_M)
+    {
+        /* the margins first: two long strips */
+        left[0] = (lv_area_t){ all.x1, all.y1, view.x1 + MT_M - 1, all.y2 };
+        left[1] = (lv_area_t){ view.x2 - MT_M + 1, all.y1, all.x2, all.y2 };
+        left[2] = (lv_area_t){ view.x1 + MT_M, all.y1, view.x2 - MT_M, all.y2 };
+        n = 3;
+    }
+    for (int i = 0; i < mt.n; i++)
+    {
+        lv_obj_t *o = mt.slot[i].obj;
+        if (!o) continue;
+        lv_obj_get_coords(o, &t);
+        if (!lv_area_intersect(&c, &t, &view) || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) ||
+            lv_obj_get_style_radius(o, 0) || lv_obj_get_style_bg_opa(o, 0) < LV_OPA_MAX ||
+            lv_obj_get_style_bg_grad_dir(o, 0) != LV_GRAD_DIR_NONE || lv_obj_get_style_opa_recursive(o, 0) < LV_OPA_MAX ||
+            lv_obj_get_layer_type(o) != LV_LAYER_TYPE_NONE)
+            continue;
+        n = mt_wall_cut(left, n, max, &c);
+    }
+    return n;
+}
 /* A step of the tick that held the UI on the idle start screen: named in the log,
  * at most once a minute, to find which. */
 static uint32_t mt_step_at;
@@ -1865,12 +2168,19 @@ static void mt_step(const char *what, int id)
     if (id >= 0) sl_log("start: %s of tile %d took %u ms", what, id, (unsigned)took);
     else sl_log("start: %s took %u ms", what, (unsigned)took);
 }
+/* The page is moving under the finger, glides, or settles back from its end */
+static bool mt_gliding(void)
+{
+    return (touch && lv_indev_get_scroll_obj(touch)) || (mt.body && lv_anim_get(mt.body, NULL));
+}
 static void mt_tick(lv_timer_t *t)
 {
-    (void)t;
     mt_step_at = sl_ms();
     if (mt.dragging && !(touch && lv_indev_get_state(touch) == LV_INDEV_STATE_PRESSED)) mt_drop();
-    if (!mt.page || npages > 1 || overlay_visible() || sl_power_hides_ui()) return;   /* only while seen */
+    if (t) lv_timer_set_period(t, 1000);
+    if (!mt.page || !home_shown() || overlay_visible() || sl_power_hides_ui()) return;   /* only while seen */
+    /* nothing is built or turned while a finger is down or the page moves: it waits till just after */
+    if (t && (touch_down_since || mt_gliding())) { lv_timer_set_period(t, 250); return; }
     mt.ticks++;
     struct tm *tm = get_time();
     if (tm->tm_min != mt.last_min) { mt_clock_update(); mt_step("the clock", -1); }
@@ -1878,8 +2188,18 @@ static void mt_tick(lv_timer_t *t)
     bool changed = (id3 != NULL) != mt.music_state || (id3 && strcmp(id3->path, mt.music_path));
     if (changed) mt_music_front();
     int np = mt_find(TL_NOWPLAYING);
-    if (np >= 0 && (changed || mt.np_state != (!id3 ? 0 : is_playing() ? 1 : 2)))
-        mt_fill(&mt.slot[np]);
+    if (np >= 0 && (mt.slot[np].live & 1))   /* still, it shows no song */
+    {
+        int st = mt_np_now(id3), cue = id3 ? cue_now(id3, NULL, NULL) : -1, was = mt.np_cue;
+        mt.np_cue = cue;
+        if (changed || cue != was || (st % 3 == 0) != (mt.np_state % 3 == 0) || !st != !mt.np_state) mt_fill(&mt.slot[np]);
+        else if (st != mt.np_state)
+        {
+            mt.np_state = st;
+            mt_text(mt.np_glyph, st == 1 ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+        }
+        if (mt.np_vol && volume_pct() != mt.np_pct) mt_np_vol_show(volume_pct());
+    }
     mt.music_state = id3 != NULL;           /* remembered even with no Music tile */
     strlcpy(mt.music_path, id3 ? id3->path : "", sizeof mt.music_path);
     mt_step("the music tiles", -1);
@@ -1896,7 +2216,7 @@ static void mt_tick(lv_timer_t *t)
         mt.had_albums = true;
         mt.cf_pos = mt_cf_start();
         for (int k = 0; k < mt.n; k++)
-            if (mt.slot[k].id == TL_ALBUMS || mt.slot[k].id == TL_COVERFLOW) mt_fill(&mt.slot[k]);
+            if (mt.slot[k].id == TL_ALBUMS || mt.slot[k].id == TL_COVERFLOW || mt.slot[k].id == TL_NOWPLAYING) mt_fill(&mt.slot[k]);
         mt_step("the album tiles, the library in", -1);
     }
     if (mt.cf_flow_at && mt.ticks >= mt.cf_flow_at)
@@ -2058,6 +2378,7 @@ static void metro_home_page(void)
     lv_obj_set_style_bg_color(p, lv_color_hex(C_BG), 0);
     lv_obj_set_size(p, W, H);
     lv_obj_add_event_cb(p, sl_wallpaper_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(p, sl_wallpaper_first, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
     lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(p, wallpaper_nexus_tap_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_t *body = lv_obj_create(p);

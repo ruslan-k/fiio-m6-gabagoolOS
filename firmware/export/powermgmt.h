@@ -189,6 +189,7 @@ void lineout_set(bool);
 void set_charge_limit_voltage(int value);
 void set_poweron_delay(void);
 void set_charge_current(int value);
+void hold_charging(bool on);
 #endif
 #if ((CONFIG_BATTERY_MEASURE & VOLTAGE_MEASURE))
 void set_shutoff_percent(int percent);

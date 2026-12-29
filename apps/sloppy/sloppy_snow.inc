@@ -267,7 +267,7 @@ static void snow_detach(void)
 /* home in front, lit, nothing over it, and battery to spare */
 static bool snow_may_fall(void)
 {
-    return npages == 1 && !lv_obj_has_flag(pages[0], LV_OBJ_FLAG_HIDDEN) && !wallpaper_screen_dark &&
+    return home_shown() && !lv_obj_has_flag(pages[0], LV_OBJ_FLAG_HIDDEN) && !wallpaper_screen_dark &&
            !sl_power_hides_ui() && !overlay_visible() && !qp_is_visible() && !cf_is_open() && battery_level() > 15 && !sl_lowbat();
 }
 static void snow_tick(lv_timer_t *t)

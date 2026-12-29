@@ -3277,7 +3277,7 @@ static void eq_page(void)
     lv_obj_t *bands = set_group(body, "Bands");
     eq_graph = box(bands);
     lv_obj_set_size(eq_graph, lv_pct(100), 340);
-    lv_obj_add_flag(eq_graph, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(eq_graph, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_USER_1);   /* no page swipe from it */
     lv_obj_remove_flag(eq_graph, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN);
     lv_obj_add_event_cb(eq_graph, eq_graph_draw, LV_EVENT_DRAW_MAIN, NULL);
     lv_obj_add_event_cb(eq_graph, eq_graph_touch, LV_EVENT_PRESSED, NULL);
@@ -3752,12 +3752,12 @@ static void play_settings_page(void)
     opt_note(body, "Gapless is always on: an album made to flow, live or mixed, plays with no gap between songs, "
                    "MP3 too when the encoder noted its padding (LAME or iTunes). Crossfade overlaps songs instead.");
 
-    lv_obj_t *g = set_group(body, "Equalizer");
-    set_row(g, SL_SYM_EQ, 0x1fb39a, "Equalizer", global_settings.eq_enabled ? "On" : "Off", 0x20001);
     play_order_card(body);
-    g = set_group(body, "Audiobooks and podcasts");
+    speed_card(body);
+    lv_obj_t *g = set_group(body, "Audiobooks and podcasts");
     set_switch(g, "Rewind after a pause", "3 seconds back after a short pause, 10 after a minute, 30 after an hour",
                global_settings.sloppy_book_rewind, play_book_rewind);
+    set_link(set_group(body, NULL), LV_SYMBOL_POWER, 0x6c63ff, "Sleep timer", NULL, card_row_cb, (void *)(intptr_t)0x2003d);
     page_push(p);
 }
 
@@ -3837,8 +3837,17 @@ static lv_obj_t *qp_scroll;              /* everything on the panel but its hand
 #define QX_ROW  114                     /* a row of tiles (QP_TILE_H) */
 #define QX_DOTS 18                      /* the band the page dots sit in */
 #define QX_DOT  6                       /* a dot, and the gap between two is 8 */
-#define QX_TP_H 236                     /* the shortcuts card, folded */
-#define QX_PUSH 300                     /* Now Playing and the notes: off the bottom */
+/* Where the folded panel's cards stand (Customization > Control Center): two rows of shortcuts and a slim
+ * player, or one row and the player with the song's cover. */
+struct qp_lay { int tp_y, rows, sp_y, np_y, np_h, notes_y; };
+static const struct qp_lay qp_lays[] = {
+    { 108, 2, 356, 508, 104, 626 },       /* Compact */
+    { 108, 1, 242, 394, 190, 598 },       /* Cover */
+};
+static bool qp_cover_on(void) { return global_settings.sloppy_panel != 0; }
+#define QPL (&qp_lays[qp_cover_on()])
+#define QX_TP_H (8 + QPL->rows * QX_ROW)   /* the shortcuts card, folded */
+#define QX_PUSH 500                     /* Now Playing and the notes: off the bottom */
 static lv_obj_t *qp_tp, *qp_sp, *qp_np_card, *qx_edit, *qx_power, *qp_head, *qp_cap[2], *qx_dots;
 static int qx_px, qx_px0;               /* how far it has grown; at the grab */
 static int qx_grow;                     /* how far it grows: 2 * QX_ROW for a full page, 0 for one card's worth */
@@ -4105,6 +4114,9 @@ static uint32_t qp_glass_capture_ms;
 static void qp_notes_build_rows(void);
 static void qp_notes_ages(void);
 static void qp_notes_seen(void);
+static lv_obj_t *qp_cv, *qp_cv_line;      /* the Cover player's own; none in Compact */
+static void qp_cover_words(int idle);
+static void qp_cover_refresh(const char *path, const struct mp3entry *id3);
 static void qp_refresh(void)
 {
     if (!qp) return;
@@ -4148,8 +4160,9 @@ static void qp_refresh(void)
     if (qp_np_idle != (!id3 && !saved) + (!id3 && global_status.resume_index == -1))
     {
         qp_np_idle = (!id3 && !saved) + (!id3 && global_status.resume_index == -1);
-        lv_obj_set_y(qp_np_t, qp_np_idle ? 52 - lv_obj_get_style_height(qp_np_t, 0) / 2 : 22);
-        sl_align(qp_np_pp, LV_ALIGN_RIGHT_MID, qp_np_idle ? -20 : -72, 0);   /* alone: at the card's inset, as the words are */
+        if (qp_cv) qp_cover_words(qp_np_idle);
+        else lv_obj_set_y(qp_np_t, qp_np_idle ? 52 - lv_obj_get_style_height(qp_np_t, 0) / 2 : 22);
+        if (!qp_cv) sl_align(qp_np_pp, LV_ALIGN_RIGHT_MID, qp_np_idle ? -20 : -72, 0);   /* alone: at the card's inset, as the words are */
         for (int i = 0; i < 3; i++)
         {
             lv_obj_t *b = qp_np_btn[i];
@@ -4157,6 +4170,7 @@ static void qp_refresh(void)
             else lv_obj_remove_flag(b, LV_OBJ_FLAG_HIDDEN);
         }
     }
+    qp_cover_refresh(id3 ? id3->path : saved ? saved_path : NULL, id3);
     label_if_changed(lv_obj_get_child(qp_np_pp, 0), is_playing() ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     if (!lv_slider_is_dragged(qp_vol)) lv_slider_set_value(qp_vol, volume_pct(), LV_ANIM_OFF);
     if (lv_obj_has_state(qp_vol, LV_STATE_DISABLED) != sl_line_out_held())
@@ -4306,39 +4320,22 @@ static void qp_display_bright_cb(lv_event_t *e)
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) settings_save();
 }
 static void qp_lock_now_cb(lv_event_t *e) { (void)e; sl_power_lock("Lock now"); }
-static void qp_display_page(void)
-{
-    lv_obj_t *p, *body = page_new("Display & lock", &p);
-    lv_obj_t *g = set_group(body, NULL);
-    lv_obj_t *r = set_slider_row(g, "Brightness", "", C_ACCENT_TXT);
-    lv_obj_add_flag(lv_obj_get_child(r, 1), LV_OBJ_FLAG_HIDDEN);   /* the screen itself shows how bright */
-    lv_obj_t *slider = lv_obj_get_child(r, 2);
-    lv_slider_set_range(slider, MIN_BRIGHTNESS_SETTING - SL_NIGHT_STEPS, MAX_BRIGHTNESS_SETTING);
-    lv_slider_set_value(slider, sl_bright_value(), LV_ANIM_OFF);
-    lv_obj_add_event_cb(slider, qp_display_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_event_cb(slider, qp_display_bright_cb, LV_EVENT_RELEASED, NULL);
-    opt_steps_add(r);
-    opt_note(body, "The last steps at the dark end go below the lowest backlight, for reading in bed.");
-    g = set_group(body, "LOCK BEHAVIOR");
-    set_action_sub(g, LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Lock now", "Turn off the screen and lock", qp_lock_now_cb, NULL);
-    opt_note(body, "The screen gently dims after 60 seconds, then locks. Touch to wake and swipe up to unlock.");
-    page_push(p);
-}
 static void qp_tile_long(lv_event_t *e)
 {
     int k = (int)(intptr_t)lv_event_get_user_data(e);
     qp_long_consumed = true;
     qp_settings_from_home();
-    if (k <= 2) play_settings_page();
+    if (k <= 2 || k == 10) play_settings_page();
     else if (k == 3) eq_page();
     else if (k == 4) qp_sleep_page();
-    else if (k == 5) qp_display_page();
+    else if (k == 5) screen_page();
     else if (k == 7) sl_library_page();
-    else if (k == 8 || k == 10) sound_page();
+    else if (k == 8) rg_page();
     else if (k == 9) { if (sl_btrx_on) sl_btrx_page(); else sl_bt_page(); }
     else if (k == 11) buttons_page();
     else if (k == 12) sl_wifi_page();
-    else if (k == 13) time_power_page();
+    else if (k == 13) usb_car_page();
+    else if (k == 18) battery_page();
     else if (k == 14) theme_page();
     else if (k == 15 || k == 16) shortcuts_page();
     else if (k == 17) sl_wifi_page();
@@ -4401,9 +4398,9 @@ static void qp_tile_press(lv_event_t *e)
         case 10: speed_next(); break;
         case 11: global_settings.sloppy_remote_keys = !global_settings.sloppy_remote_keys; break;
         case 12: qp_wifi_toggle(); break;
-        case 13:                             /* its choices are on Time and power */
+        case 13:                             /* its choices are on USB and car */
             qp_settings_from_home();
-            time_power_page();
+            usb_car_page();
             return;
         case 14: qp_close_then(qp_dark_mode_toggle); return;
         case 15: notes_switch(!notes_on()); break;
@@ -4434,7 +4431,13 @@ static void qp_np_cb(lv_event_t *e)
 {
     int k = (int)(intptr_t)lv_event_get_user_data(e);
     if (k == 1) sl_prev(); else if (k == 2) toggle_play(); else if (k == 3) sl_next();
-    else if (k == 0 && something_playing()) { qp_close(); np_show(); }
+    else if (k == 0)                     /* the last song when nothing is loaded; Music when there never was one */
+    {
+        bool song = np_load_last();
+        qp_close();
+        if (song) np_show();
+        else if (!sl_sound_elsewhere()) action(ACT_MUSIC);
+    }
     lv_timer_t *t = lv_timer_create(qp_refresh_timer, 300, NULL);
     lv_timer_set_repeat_count(t, 1);
 }
@@ -4540,7 +4543,7 @@ static void qx_set(int px)
     lv_obj_update_layout(qp);
     lv_display_enable_invalidation(disp, true);
     lv_obj_get_coords(qp_tp, &band);
-    band.y1 = LV_MIN(was, band.y2) - 28;
+    band.y1 = LV_MIN(was, band.y2) - lv_obj_get_style_radius(qp_tp, 0) - 8;
     band.y2 = LV_MAX(was, band.y2) + 1;
     lv_obj_invalidate_area(qp_scroll, &band);
     set_ty(qp_sp, px);
@@ -4557,7 +4560,7 @@ static void qx_set(int px)
     if (qx_dots)                         /* the dots ride the card's foot */
     {
         lv_obj_update_flag(qx_dots, LV_OBJ_FLAG_HIDDEN, !grown);
-        lv_obj_set_y(qx_dots, 108 + QX_TP_H + px - (QX_DOTS + QX_DOT) / 2);
+        lv_obj_set_y(qx_dots, QPL->tp_y + QX_TP_H + px - (QX_DOTS + QX_DOT) / 2);
         lv_obj_set_style_opa(qx_dots, (lv_opa_t)(px * 255 / qx_grow), 0);
     }
 }
@@ -4816,8 +4819,9 @@ static void qp_glass_capture(void)
      * (it stayed clear from the last pull and the page's text showed
      * through it, unblurred) */
     if (qp) lv_obj_set_style_bg_opa(qp, LV_OPA_COVER, 0);
+    sm_finish();
     const uint16_t *screen = SL_SCREEN_PIXELS();
-    if (!screen) return;
+    if (!screen || ((uintptr_t)screen & 3)) return;
     uint32_t t0 = sl_ms();
     /* let go when memory ran short: taking 1.5 MB back on the next pull
      * pushed the music and the code out and the pull took seconds. The panel's own backdrop stands in until there
@@ -4833,15 +4837,20 @@ static void qp_glass_capture(void)
     for (int y = 0; y < QG_H; y++)
         for (int x = 0; x < QG_W; x++)
         {
-            int r = 0, g = 0, b = 0;
+            /* two pixels a read, the three colours added side by side: green over red over blue,
+             * sixteen of each fit their fields */
+            uint32_t sum = 0;
             for (int j = 0; j < QG_S; j++)
             {
                 const uint16_t *s = &screen[(y * QG_S + j) * SL_SCREEN_STRIDE + x * QG_S];
-                for (int i = 0; i < QG_S; i++)
+                for (int i = 0; i < QG_S; i += 2)
                 {
-                    r += (s[i] >> 11) & 31; g += (s[i] >> 5) & 63; b += s[i] & 31;
+                    uint32_t two;
+                    memcpy(&two, __builtin_assume_aligned(&s[i], 4), 4);
+                    sum += (two & 0x07e0f81fu) + ((two >> 16 | two << 16) & 0x07e0f81fu);
                 }
             }
+            int r = sum >> 11 & 0x3ff, g = sum >> 21, b = sum & 0x7ff;
             /* x 255/496 and 255/1008 in 16.16: no divide per pixel on MIPS */
             ch[0][y * QG_W + x] = (uint8_t)((r * 33693 + 32768) >> 16);
             ch[1][y * QG_W + x] = (uint8_t)((g * 16579 + 32768) >> 16);
@@ -5065,6 +5074,7 @@ static void note_open(int where)
     switch (where)
     {
         case NA_NOW_PLAYING: np_show(); break;
+        case NA_AIRPLAY: ap_page(); break;
         case NA_MUSIC: action(ACT_MUSIC); break;
         case NA_PLAYLISTS: sl_saved_playlists_page(0); break;
         case NA_PET: if (!page_bring_back(pet_page_obj)) pet_page(); break;
@@ -5274,6 +5284,86 @@ static const lv_font_t *qp_font_fit(int i, int h)
         if (lv_font_get_line_height(sl_fonts[step][i]) <= h) return sl_fonts[step][i];
     return sl_fonts[0][i];
 }
+/* The Cover player: the song's cover, its words and keys beside it, and how far it has played */
+#define QP_CV 158                         /* the cover's side, 16 in from the card's edges */
+static int qp_cv_album;                   /* the cover it shows; -1 none, -2 not looked yet */
+static unsigned qp_cv_epoch;              /* the library it was looked up in */
+static void qp_cover_words(int idle)
+{
+    /* between the card's top and the keys; alone, in the middle beside the cover */
+    int h = lv_font_get_line_height(lv_obj_get_style_text_font(qp_np_t, 0));
+    int all = h + (idle ? 0 : 2 + lv_font_get_line_height(lv_obj_get_style_text_font(qp_np_a, 0)));
+    int y = idle > 1 ? (QPL->np_h - h) / 2 : LV_MAX(6, 14 + (78 - all) / 2);
+    lv_obj_set_y(qp_np_t, y);
+    lv_obj_set_y(qp_np_a, y + h + 2);
+    lv_obj_update_flag(lv_obj_get_parent(qp_cv_line), LV_OBJ_FLAG_HIDDEN, idle);
+}
+static void qp_cover_build(lv_obj_t *c, bool rtl)
+{
+    qp_cv = qp_cv_line = NULL;
+    qp_cv_album = -2;
+    if (!qp_cover_on()) return;
+    int x = 16 + QP_CV + 18, w = W - 28 - x - 16;
+    qp_cv = box(c);
+    lv_obj_set_size(qp_cv, QP_CV, QP_CV);
+    sl_place(qp_cv, 16, 16);
+    lv_obj_set_style_radius(qp_cv, sl_zune() ? 0 : SL_R_MD, 0);
+    lv_obj_set_style_clip_corner(qp_cv, !sl_zune(), 0);   /* an image is not cut by its own radius */
+    lv_obj_remove_flag(qp_cv, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *l[2] = { qp_np_t, qp_np_a };
+    for (int i = 0; i < 2; i++)
+    {
+        lv_obj_set_width(l[i], w);
+        sl_place(l[i], x, 0);
+    }
+    /* the keys, previous on the left in every language */
+    for (int i = 0; i < 3; i++)
+    {
+        int kw = i == 1 ? 60 : 52;
+        lv_obj_align(qp_np_btn[i], LV_ALIGN_TOP_LEFT, (rtl ? 16 : x) + w / 2 + (i - 1) * 78 - kw / 2, 96 + (60 - kw) / 2);
+    }
+    lv_obj_t *t = box(c);
+    lv_obj_set_size(t, w, 4);
+    sl_place(t, x, 168);
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICKABLE);
+    qp_cv_line = box(t);
+    lv_obj_set_size(qp_cv_line, 0, 4);
+    for (int i = 0; i < 2; i++)
+    {
+        lv_obj_t *o = i ? qp_cv_line : t;
+        lv_obj_set_style_radius(o, sl_zune() ? 0 : SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(o, lv_color_hex(sl_theme() == 1 ? 0x182735 : 0xffffff), 0);
+        lv_obj_set_style_bg_opa(o, i ? LV_OPA_COVER : sl_theme() == 1 ? 40 : 70, 0);   /* as the sliders' */
+    }
+}
+static void qp_cover_refresh(const char *path, const struct mp3entry *id3)
+{
+    if (!qp_cv) return;
+    int track = path ? sl_lib_find_path(path) : -1, album = track >= 0 ? sl_lib.tracks[track].album : -1;
+    if (album != qp_cv_album || qp_cv_epoch != lib_epoch)
+    {
+        qp_cv_album = album;
+        qp_cv_epoch = lib_epoch;
+        lv_obj_clean(qp_cv);
+        lv_obj_set_style_bg_color(qp_cv, lv_color_hex(sl_theme() == 1 ? 0x182735 : 0xffffff), 0);
+        lv_obj_set_style_bg_opa(qp_cv, album >= 0 ? LV_OPA_TRANSP : sl_theme() == 1 ? 20 : 30, 0);
+        if (album < 0) lv_obj_center(text(qp_cv, LV_SYMBOL_AUDIO, &sl_sym_48, C_SUB));
+        else
+        {
+            lv_obj_t *a = cover(qp_cv, album, SL_ART_PAGE, true);
+            lv_obj_set_size(a, QP_CV, QP_CV);
+            lv_obj_set_style_radius(a, 0, 0);
+            lv_obj_remove_flag(a, LV_OBJ_FLAG_CLICKABLE);
+        }
+    }
+    long cs = 0, cl = 0;
+    if (id3) cue_now(id3, &cs, &cl);
+    unsigned long at = id3 ? visible_elapsed(id3) : 0;
+    at = at > (unsigned long)cs ? at - cs : 0;
+    int full = lv_obj_get_style_width(lv_obj_get_parent(qp_cv_line), 0);
+    int w = cl > 0 ? (int)LV_MIN((uint64_t)full, (uint64_t)full * at / cl) : 0;
+    if (lv_obj_get_style_width(qp_cv_line, 0) != w) lv_obj_set_width(qp_cv_line, w);
+}
 static void qp_build(void)
 {
     memset(qp_tile_state, -1, sizeof qp_tile_state);
@@ -5337,7 +5427,7 @@ static void qp_build(void)
 
     lv_obj_t *tp = qp_tp = box(qp_scroll);
     lv_obj_set_size(tp, W - 28, QX_TP_H);
-    lv_obj_set_pos(tp, 0, 108);
+    lv_obj_set_pos(tp, 0, QPL->tp_y);
     qp_glass(tp);
     const char *const *syms = qp_fn_syms;
     qx_px = 0;
@@ -5346,7 +5436,7 @@ static void qp_build(void)
      * dots' band when there is more than a page */
     qx_pages = (qp_total + QP_PAGE - 1) / QP_PAGE;
     qx_page = 0;
-    qx_grow = (LV_CLAMP(2, (qp_total + 3) / 4, QP_PAGE / 4) - 2) * QX_ROW + (qx_pages > 1 ? QX_DOTS : 0);
+    qx_grow = (LV_CLAMP(QPL->rows, (qp_total + 3) / 4, QP_PAGE / 4) - QPL->rows) * QX_ROW + (qx_pages > 1 ? QX_DOTS : 0);
     qx_dots = NULL;
     for (int k = 0; k < qp_total; k++)
     {
@@ -5394,7 +5484,7 @@ static void qp_build(void)
 
     lv_obj_t *sp = qp_sp = box(qp_scroll);
     lv_obj_set_size(sp, W - 28, 140);
-    lv_obj_set_pos(sp, 0, 356);
+    lv_obj_set_pos(sp, 0, QPL->sp_y);
     qp_glass(sp);
     lv_obj_t *sun = sl_icon(sp, IC_SUN, 28, 0xffffff, 0x000000);
     sl_place(sun, 18, 24);
@@ -5422,8 +5512,8 @@ static void qp_build(void)
     lv_obj_set_style_opa(qp_vol, LV_OPA_40, LV_STATE_DISABLED);   /* Line out holds it */
 
     lv_obj_t *np_c = qp_np_card = box(qp_scroll);
-    lv_obj_set_size(np_c, W - 28, 104);
-    lv_obj_set_pos(np_c, 0, 508);
+    lv_obj_set_size(np_c, W - 28, QPL->np_h);
+    lv_obj_set_pos(np_c, 0, QPL->np_y);
     qp_glass(np_c);
     on_click(np_c, qp_np_cb, (void *)0);
     lv_obj_remove_flag(np_c, LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -5447,13 +5537,14 @@ static void qp_build(void)
     lv_obj_align(pv, rtl ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, rtl ? 12 : -140, 0);
     qp_np_btn[0] = pv; qp_np_btn[1] = qp_np_pp; qp_np_btn[2] = nx;
     qp_np_idle = -1;
+    qp_cover_build(np_c, rtl);
 
     /* Notifications, from here down, as long as the list is: your pet's
      * first, when you have one, then the history, newest first. They
      * scroll with the rest of the panel. */
     qp_notes = box(qp_scroll);
     lv_obj_set_size(qp_notes, W - 28, LV_SIZE_CONTENT);
-    lv_obj_set_pos(qp_notes, 0, 626);
+    lv_obj_set_pos(qp_notes, 0, QPL->notes_y);
     lv_obj_set_flex_flow(qp_notes, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(qp_notes, 8, 0);
     lv_obj_set_style_pad_bottom(qp_notes, 12, 0);
@@ -5583,9 +5674,13 @@ static void qp_warmup(lv_timer_t *timer)
 /* A touch at the top edge may become a pull: the capture (47 ms) is taken while the finger travels
  * the 12 px before the pull is decided, so the panel moves on the next frame. Not while something
  * animates: that frame would hitch. */
+static bool qp_glass_fresh(void)
+{
+    return qp_glass_ok && sl_flushed_px - qp_glass_flushed <= W * H / 20 && sl_ms() - qp_glass_at <= 1000;
+}
 static void qp_glass_early(void)
 {
-    if (qp_open || (qp && !lv_obj_has_flag(qp, LV_OBJ_FLAG_HIDDEN)) || lv_anim_count_running() ||
+    if (qp_open || (qp && !lv_obj_has_flag(qp, LV_OBJ_FLAG_HIDDEN)) || anims_moving() || qp_glass_fresh() ||
         lv_display_get_rotation(disp) != LV_DISPLAY_ROTATION_0)
         return;
     qp_glass_capture();
@@ -5596,21 +5691,25 @@ static void qp_drag_to(int dy)
     if (!qp_open && lv_obj_has_flag(qp, LV_OBJ_FLAG_HIDDEN))
     {
         sl_perf_begin("panel pull");
+        uint64_t m0 = gp.on ? sl_perf_now_us() : 0, m1, m2;
         qp_long_consumed = false;
         /* Before the panel is drawn: the glass from touch-down will do unless much was drawn since
          * (a progress bar or the clock vanish in the blur). The sharp copy below the panel is
          * always taken now. */
         unsigned long since = sl_flushed_px - qp_glass_flushed;
-        if (!qp_glass_ok || since > W * H / 20 || sl_ms() - qp_glass_at > 1000)
+        if (!qp_glass_fresh())
             qp_glass_capture();
         else if (since)
         {
+            sm_finish();
             const uint16_t *screen = SL_SCREEN_PIXELS();
             if (screen) qp_sharp_copy(screen); else qp_glass_capture();
         }
+        m1 = gp.on ? sl_perf_now_us() : 0;
         nbanner_hide_now();                 /* its notifications are listed here */
         notes_unseen();
         qp_refresh();
+        m2 = gp.on ? sl_perf_now_us() : 0;
         /* Shown where the finger is: LVGL would first invalidate it where it
          * last stood (the whole screen, a hidden object keeps old coordinates)
          * and redraw all of it in the first frame of the pull. */
@@ -5633,6 +5732,8 @@ static void qp_drag_to(int dy)
             lv_obj_move_foreground(qp);
             if (dev_hud.bar) lv_obj_move_foreground(dev_hud.bar);
         }
+        if (gp.on) sl_log("panel shown: glass %lu us, filled %lu us, laid out %lu us", (unsigned long)(m1 - m0),
+                          (unsigned long)(m2 - m1), (unsigned long)(sl_perf_now_us() - m2));
         /* Slide the live controls without adding a full-panel snapshot to
          * the first finger-driven frame. */
     }
@@ -5660,13 +5761,14 @@ static void qp_release(int dy, int vy)
 }
 
 static int sl_overlay_place(lv_obj_t *o, int top);   /* sloppy_search.inc: the rule for toasts and banners */
-static bool overlay_visible(void)
+static bool overlay_over_np(void)
 {
-    return np_open || uq_open || acts_open_now || qp_open || pl_visible() || dbu_showing() ||
+    return uq_open || acts_open_now || qp_open || pl_visible() || dbu_showing() ||
            (qp && !lv_obj_has_flag(qp, LV_OBJ_FLAG_HIDDEN)) ||
            (uq && !lv_obj_has_flag(uq, LV_OBJ_FLAG_HIDDEN)) ||
            (acts && !lv_obj_has_flag(acts, LV_OBJ_FLAG_HIDDEN));
 }
+static bool overlay_visible(void) { return np_open || overlay_over_np(); }
 
 /* picking songs */
 /* Hold a song in a list to pick it, then tap more; a bar at the foot plays, queues or loves them

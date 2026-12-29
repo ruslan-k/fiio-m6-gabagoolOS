@@ -7,6 +7,7 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <time.h>
 #include "config.h"
 #include "metadata.h"
 #include "kernel.h"
@@ -28,6 +29,7 @@ static unsigned char *slurp(const char *p, size_t *n)
     fclose(f); return b;
 }
 static char cur[64]; static size_t cur_seed;
+static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static void on_alarm(int s) { (void)s; fprintf(stderr, "HANG in %s (seed iteration %zu)\n", cur, cur_seed); _exit(3); }
 int main(int argc, char **argv)
 {
@@ -41,6 +43,7 @@ int main(int argc, char **argv)
         const char *ext = strrchr(argv[a], '.');
         snprintf(cur, sizeof cur, "fz%s", ext ? ext : "");
         unsigned char *m = malloc(n + 64);
+        double worst = 0; int worst_at = 0;
         for (int it = 0; it < (iters <= 0 ? 1 : iters); it++)
         {
             rs = (unsigned)(a * 1000003 + it); cur_seed = it;
@@ -68,8 +71,11 @@ int main(int argc, char **argv)
             static struct mp3entry id3;
             memset(&id3, 0, sizeof id3);
             alarm(5);
+            double t0 = ms_now();
             get_metadata(&id3, fd, path);
+            t0 = ms_now() - t0;
             alarm(0);
+            if (t0 > worst) { worst = t0; worst_at = it; }
             close(fd);
             /* a FLAC's picture lies inside the file: one past its end had the
              * start of a song read megabytes of music as a picture, the
@@ -85,7 +91,7 @@ int main(int argc, char **argv)
                 printf("%s: picture at %ld, %ld bytes\n", argv[a], (long)id3.albumart.pos, (long)id3.albumart.size);
             if (!iters) printf("%s: year %d original %d\n", argv[a], id3.year, id3.original_year);
         }
-        printf("%s: %d mutants read\n", argv[a], iters);
+        printf("%s: %d mutants read, the slowest %.1f ms (%d)\n", argv[a], iters, worst, worst_at);
         free(m); free(seed);
     }
     return 0;

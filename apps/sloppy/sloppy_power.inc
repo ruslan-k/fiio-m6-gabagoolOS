@@ -64,11 +64,10 @@ static void sl_power_overlay_drag(int dy)
 }
 
 static bool wallpaper_dark(int id);      /* sloppy_appearance.inc */
+static int wallpaper_id(bool lock);
 static bool sl_power_image_wallpaper(void)
 {
-    return (global_settings.sloppy_lock_wallpaper >= 5 &&
-            global_settings.sloppy_lock_wallpaper <= 9) ||   /* the photos and your picture */
-           (global_settings.sloppy_lock_wallpaper == 10 && wallpaper_dark(10));   /* a dark Colour */
+    return wallpaper_dark(wallpaper_id(true));   /* the photos, your picture, a dark Colour */
 }
 
 /* the Now Playing card (sloppy_lockplayer.inc) and its controls */
@@ -285,7 +284,8 @@ static void santa_wake(const char *by);   /* sloppy_santa.inc */
 static const char *sl_power_by = "something";
 /* Low Battery Mode is on (what it does: lowbat_tick in sloppy.c) */
 static bool sl_lowbat(void) { return global_settings.sloppy_lowbat != 0; }
-static uint32_t sl_power_dark_ms;
+static uint32_t sl_power_dark_ms;        /* dark and silent since: music playing in the dark puts it on (sl_sleep_tick) */
+static uint32_t sl_power_went_dark_ms;   /* the screen went dark: for the log */
 static void sl_power_apply(void)
 {
     if (!sl_power_running || sl_power_suspended)
@@ -312,10 +312,10 @@ static void sl_power_apply(void)
         bool was_dark = sl_power_applied_mode == SL_POWER_DARK;
         if (was_dark)
             sl_log("power: dark -> %s, woken by %s after %u s dark", names[sl_power.mode], sl_power_by,
-                   (unsigned)((sl_ms() - sl_power_dark_ms) / 1000));
+                   (unsigned)((sl_ms() - sl_power_went_dark_ms) / 1000));
         else if (sl_power_applied_mode >= 0)
             sl_log("power: %s -> %s", names[sl_power_applied_mode], names[sl_power.mode]);
-        if (sl_power.mode == SL_POWER_DARK) sl_power_dark_ms = sl_ms();
+        if (sl_power.mode == SL_POWER_DARK) sl_power_dark_ms = sl_power_went_dark_ms = sl_ms();
         const char *woken_by = sl_power_by;
         sl_power_by = "something";
         bool was_locked = sl_power_applied_mode >= SL_POWER_LOCKED;
@@ -443,6 +443,8 @@ static void sl_power_resume(void)
 /* Power off after the shutdown chime, so it is heard before the audio
  * system goes down; the goodbye screen plays over it (sloppy.c). */
 static void bye_play(bool chime);
+static void bye_restart(void);
+static void bye_shine(void);
 static void notes_flush(void);
 static void sl_poweroff(void)
 {
@@ -454,6 +456,30 @@ static void sl_poweroff(void)
     bye_play(sfx_play(SFX_SYS_SHUTDOWN));
     sys_poweroff();
 }
+/* Restart, asked for on the power off sheet: what is kept is written first, as before any restart, and
+ * the song's place with it (only a stop or a pause writes that, so a long mix began again) */
+static void sl_log_flush(void);
+static void start_copy_leave(void);      /* a picture just chosen: its copy done first (sloppy.c) */
+static volatile uint32_t sl_beat_ms;      /* sloppy.c */
+static void sl_restart(void)
+{
+    bye_restart();
+    start_copy_leave();
+    audio_stop();
+    status_save(true);
+    playlist_shutdown();
+    radio_flush();
+    hist_flush();
+    notes_flush();
+    clicker_flush();
+    rd_flush();
+    settings_save();
+    sl_log("power: restarting, asked on the power off sheet");   /* a clean end: no crash report for it */
+    sl_log_flush();
+    sl_beat_ms = 0;                      /* the picture plays in here, up to 2.5 s: not a freeze */
+    bye_shine();
+    system_reboot();
+}
 
 /* Slide to power off (sloppy_poweroff.inc). */
 static void po_offer(void);
@@ -461,12 +487,23 @@ static bool po_is_open(void);
 static void po_close(void);
 static void po_close_now(void);
 static bool po_power_off;               /* slid all the way: off, from the main loop */
+static bool po_restart;                 /* Restart tapped on that sheet: from the main loop too */
+static bool po_screen_off;              /* and Screen off */
 
 static uint32_t sl_power_sleep_ms(void)
 {
-    static const uint32_t choices[] = { 30000u, 60000u, 120000u };
+    /* in the order the setting was given its choices: the first three are the old ones. Never: no idle
+     * time reaches it (the power key still darkens the screen) */
+    static const uint32_t choices[] = { 30000u, 60000u, 120000u, 15000u, 300000u, 600000u, UINT32_MAX };
     int i = global_settings.sloppy_sleep;
-    return sl_lowbat() ? choices[0] : choices[i >= 0 && i < 3 ? i : 1];
+    uint32_t ms = choices[i >= 0 && i < (int)ARRAYLEN(choices) ? i : 1];
+    return sl_lowbat() && ms > 30000u ? 30000u : ms;
+}
+/* the USB screen, where nothing is touched: dark within 30 s to 2 min whatever was chosen */
+static uint32_t sl_power_usb_sleep_s(void)
+{
+    uint32_t ms = sl_power_sleep_ms();
+    return (ms < 30000u ? 30000u : ms > 120000u ? 120000u : ms) / 1000;
 }
 
 static bool sl_keys_locked;               /* Volume down + Power: sl_keys_lock_toggle */
@@ -479,6 +516,19 @@ static void sl_power_tick(void)
         po_close_now();                  /* the goodbye screen plays without it */
         sl_poweroff();
         return;
+    }
+    if (po_restart)
+    {
+        po_restart = false;
+        po_close_now();
+        sl_restart();
+        return;
+    }
+    if (po_screen_off)
+    {
+        po_screen_off = false;
+        po_close_now();
+        sl_power_lock("the power sheet");
     }
     if (!sl_power_running || sl_power_suspended) return;
     sl_power.sleep_ms = sl_power_sleep_ms();
@@ -507,7 +557,6 @@ static void sl_power_tick(void)
     sl_power_apply();
 }
 
-static int wallpaper_id(bool lock);
 static void wallpaper_nexus_tap_at(int x, int y);
 /* The Nexus wallpaper on the lock screen, which takes every contact before LVGL:
  * a burst where the finger lands and each little way a drag goes, in overlay coordinates. */
@@ -559,7 +608,7 @@ static bool sl_power_filter_touch(bool down, int x, int y)
                     !sl_power.swallow_touch;
     /* the screensaver is lit, so a touch on it always wakes */
     sl_power.no_tap_wake = !global_settings.sloppy_tap_wake && !sv_shown();
-    if (down && !sl_power.touch_down && sv_shown()) sv_touch_down();   /* a touch puts the screensaver away */
+    if (down && !sl_power.touch_down && sl_power.saver && sv_shown()) sv_touch_down();   /* a touch puts the screensaver away */
     sl_power_by = "a tap";
     bool consume = sl_power_state_touch(&sl_power, down, last_x, last_y, sl_ms());
     bool live = sl_power.mode == SL_POWER_LOCKED && !sl_power.swallow_touch;

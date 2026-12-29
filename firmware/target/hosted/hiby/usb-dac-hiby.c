@@ -22,7 +22,8 @@
  *
  * The vendor kernel's UAC gadget function "uac_sa" exposes the char device
  * /dev/uac_sa, which delivers the host's PCM: the isochronous OUT frames are
- * converted to left-justified S16-in-S32 stereo and queued in a kernel ring,
+ * converted to left-justified S32 stereo, whichever of its 16, 24 and
+ * 32-bit settings the host has picked, and queued in a kernel ring,
  * drained with read(). read() is non-blocking and returns -1 until at least
  * the requested count (which must be <= the kernel ring/2) is buffered.
  *
@@ -50,23 +51,33 @@
 #include "thread.h"
 #include "usb.h"
 #include "usb-dac-hiby.h"
+#ifdef HAVE_PCM_LOW_BITS
+#include "pcm_low.h"
+#include "pcm-alsa-hiby.h"
+#endif
 
 /*#define LOGF_ENABLE*/
 #include "logf.h"
 
+#ifndef UAC_SA_DEV
 #define UAC_SA_DEV        "/dev/uac_sa"
-/* ioctl: fills int[3] = { fmt, rate_hz, bits } */
+#endif
+/* ioctl: fills int[3] = { fmt, rate_hz, bits }; bits is always 32 */
 #define UAC_SA_GET_STATUS 1
 /* uac_sa delivers S32 stereo: 8 bytes per frame */
 #define UAC_SA_FRAME_SIZE 8
 
-/* Ring of S16 stereo frames. A power of two so head/tail wrap cleanly. */
+/* Ring of stereo frames, the upper 16 bits and the lower apart (pcm_low.h).
+ * A power of two so head/tail wrap cleanly. */
 #define DAC_RING_FRAMES   8192  /* ~186 ms at 44.1 kHz */
 #define DAC_CHUNK_FRAMES  512   /* mixer buffer granularity */
 /* one read()'s worth. Must stay <= the kernel ring/2 */
 #define DAC_READ_BYTES    (DAC_CHUNK_FRAMES * UAC_SA_FRAME_SIZE)
 
 static int16_t dac_ring[DAC_RING_FRAMES * 2];
+#ifdef HAVE_PCM_LOW_BITS
+static uint16_t dac_ring_low[DAC_RING_FRAMES * 2];
+#endif
 static volatile unsigned int dac_head;  /* frames produced; pump only */
 static volatile unsigned int dac_tail;  /* frames consumed; mixer only */
 static pthread_t dac_thread;
@@ -81,6 +92,11 @@ static int dac_fd = -1;
 static volatile int dac_host_rate;      /* 0 = not known; pump writes */
 static int dac_rate;                    /* the mixer's rate; UI thread */
 
+/* The gadget offers 352.8 and 384 kHz too: every second frame of them is
+ * played, behind a half-band filter (15 taps, 0.03 dB down at 40 kHz; what
+ * would fold back to 20 kHz is 95 dB down, to 24 kHz 83) */
+static bool dac_halve;                  /* pump only, once it runs */
+
 /* The host's rate, when the output can play it; else 0 */
 static int dac_read_rate(void)
 {
@@ -89,8 +105,42 @@ static int dac_read_rate(void)
         return 0;
     for (int i = 0; i < HW_NUM_FREQ; i++)
         if ((unsigned long)st[1] == hw_freq_sampr[i])
+        {
+            dac_halve = false;
             return st[1];
+        }
+    if (st[1] == 2 * SAMPR_176 || st[1] == 2 * SAMPR_192)
+    {
+        dac_halve = true;
+        return st[1] / 2;
+    }
     return 0;
+}
+
+/* frames of buf halved in place; how many are left */
+static int dac_halve_frames(int32_t *buf, int frames)
+{
+    static int32_t last[2][16];         /* the newest frames, a ring */
+    static unsigned at;
+    int out = 0;
+
+    for (int i = 0; i < frames; i++, at++)
+    {
+        for (int c = 0; c < 2; c++)
+            last[c][at & 15] = buf[2 * i + c];
+        if (!(at & 1))
+            continue;
+        for (int c = 0; c < 2; c++)
+        {
+#define PAIR(n) ((int64_t)last[c][(at - 7 + (n)) & 15] + last[c][(at - 7 - (n)) & 15])
+            int64_t s = (2048 * (int64_t)last[c][(at - 7) & 15] + 1225 * PAIR(1) -
+                         245 * PAIR(3) + 49 * PAIR(5) - 5 * PAIR(7) + 2048) >> 12;
+#undef PAIR
+            buf[2 * out + c] = s > INT32_MAX ? INT32_MAX : s < INT32_MIN ? INT32_MIN : s;
+        }
+        out++;
+    }
+    return out;
 }
 
 /* Mixer callback (PCM feed context). Returns the next chunk from the ring,
@@ -99,6 +149,10 @@ static int dac_read_rate(void)
 static void dac_get_more(const void **start, size_t *size)
 {
     static int16_t out[2][DAC_CHUNK_FRAMES * 2];
+#ifdef HAVE_PCM_LOW_BITS
+    static uint16_t out_low[2][DAC_CHUNK_FRAMES * 2];
+    pcm_low_planes[PCM_LOW_USB_DAC] = (struct pcm_low_plane){ (const char *)out, sizeof out, out_low[0] };
+#endif
     static int which;
     int16_t *buf;
 
@@ -114,9 +168,17 @@ static void dac_get_more(const void **start, size_t *size)
         unsigned int idx = (tail + i) & (DAC_RING_FRAMES - 1);
         buf[2 * i]     = dac_ring[2 * idx];
         buf[2 * i + 1] = dac_ring[2 * idx + 1];
+#ifdef HAVE_PCM_LOW_BITS
+        out_low[which][2 * i]     = dac_ring_low[2 * idx];
+        out_low[which][2 * i + 1] = dac_ring_low[2 * idx + 1];
+#endif
     }
     memset(&buf[2 * avail], 0,
            (DAC_CHUNK_FRAMES - avail) * 2 * sizeof(int16_t));
+#ifdef HAVE_PCM_LOW_BITS
+    memset(&out_low[which][2 * avail], 0,
+           (DAC_CHUNK_FRAMES - avail) * 2 * sizeof(uint16_t));
+#endif
     dac_tail = tail + avail;
 
     *start = buf;
@@ -163,11 +225,17 @@ static void *dac_pump_thread(void *arg)
         }
 
         int frames = n / UAC_SA_FRAME_SIZE;
+        if (dac_halve)
+            frames = dac_halve_frames(rbuf, frames);
         for (int i = 0; i < frames; i++)
         {
             unsigned int idx = (head + i) & (DAC_RING_FRAMES - 1);
             dac_ring[2 * idx]     = (int16_t)(rbuf[2 * i]     >> 16);
             dac_ring[2 * idx + 1] = (int16_t)(rbuf[2 * i + 1] >> 16);
+#ifdef HAVE_PCM_LOW_BITS
+            dac_ring_low[2 * idx]     = (uint16_t)rbuf[2 * i];
+            dac_ring_low[2 * idx + 1] = (uint16_t)rbuf[2 * i + 1];
+#endif
         }
         dac_head = head + frames;
     }
@@ -202,12 +270,18 @@ bool usb_dac_start(void)
     dac_host_rate = rate;
     dac_rate = rate;
     mixer_set_frequency(rate);
+#ifdef HAVE_PCM_LOW_BITS
+    pcm_alsa_jack_wide(true);
+#endif
 
     dac_head = dac_tail = 0;
     dac_running = true;
     if (pthread_create(&dac_thread, NULL, dac_pump_thread, NULL) != 0)
     {
         logf("uac_sa pump thread failed");
+#ifdef HAVE_PCM_LOW_BITS
+        pcm_alsa_jack_wide(false);
+#endif
         dac_running = false;
         close(dac_fd);
         dac_fd = -1;
@@ -227,6 +301,9 @@ void usb_dac_stop(void)
     dac_running = false;
     pthread_join(dac_thread, NULL);
     mixer_channel_stop(PCM_MIXER_CHAN_USBAUDIO);
+#ifdef HAVE_PCM_LOW_BITS
+    pcm_alsa_jack_wide(false);
+#endif
 
     if (dac_fd >= 0)
     {

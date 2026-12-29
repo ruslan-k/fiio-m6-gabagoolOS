@@ -102,6 +102,18 @@ void luaD_throw (lua_State *L, int errcode) {
   }
   else {
     L->status = cast_byte(errcode);
+#ifdef LUAI_PLAINLIBS
+    lua_State *M = G(L)->mainthread;
+    if (M != L && M->errorJmp) {  /* a coroutine not running yet: its resumer's error, as Lua 5.2 has it */
+      unfixedstack(M);
+      if (errcode != LUA_ERRMEM && errcode != LUA_ERRERR) {
+        setobjs2s(M, M->top, L->top - 1);
+        incr_top(M);
+      }
+      M->errorJmp->status = errcode;
+      LUAI_THROW(M, M->errorJmp);
+    }
+#endif
     if (G(L)->panic) {
       resetstack(L, errcode);
       lua_unlock(L);
@@ -287,7 +299,7 @@ int luaD_precall (lua_State *L, StkId func, int nresults) {
     CallInfo *ci;
     StkId st, base;
     Proto *p = cl->p;
-    luaD_checkstack(L, p->maxstacksize);
+    luaD_checkstack(L, p->maxstacksize + p->numparams);  /* a vararg one's are copied (CVE-2014-5461) */
     func = restorestack(L, funcr);
     if (!p->is_vararg) {  /* no varargs? */
       base = func + 1;

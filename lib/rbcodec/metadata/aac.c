@@ -72,7 +72,7 @@ bool get_aac_metadata(int fd, struct mp3entry *entry)
     entry->id3v1len = 0;
     entry->id3v2len = getid3v2len(fd);
     entry->first_frame_offset = entry->id3v2len;
-    entry->filesize = filesize(fd) - entry->first_frame_offset;
+    entry->filesize = sl_meta_filesize(fd) - entry->first_frame_offset;
     entry->needs_upsampling_correction = false;
 
     if (entry->id3v2len)
@@ -135,6 +135,8 @@ bool get_aac_metadata(int fd, struct mp3entry *entry)
         return get_mp4_metadata(fd, entry);
     }
 
+    if (!entry->bitrate)                 /* a damaged header: no length to work out */
+        return false;
     entry->length = (unsigned long)((entry->filesize * 8LL + (entry->bitrate >> 1)) / entry->bitrate);
 
     return true;

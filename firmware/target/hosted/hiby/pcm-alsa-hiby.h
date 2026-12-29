@@ -14,6 +14,14 @@ void hiby_pcm_set_bt_mac(const char *mac);
 const char *hiby_pcm_get_bt_mac(void);
 
 bool hiby_pcm_is_bluealsa_device(const char *device);
+bool hiby_pcm_is_usb_device(const char *device);
+bool pcm_alsa_jack_wide(bool on);        /* more than 16 bits to the jack: true when it takes them */
+bool hiby_pcm_on_usb(void);
+/* Sound out over USB-C, where the volume is set on the samples: the widest
+ * samples the card takes, said before the switch to it (it starts silent),
+ * and the level in tenths of a dB, 0 leaving the samples as they are. */
+void pcm_alsa_usb_width(int bits);
+void pcm_alsa_usb_volume(int vol_l, int vol_r);
 void hiby_pcm_set_bt_output_lost(bool lost);
 bool hiby_pcm_bt_output_lost(void);
 

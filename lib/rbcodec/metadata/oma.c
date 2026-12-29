@@ -145,6 +145,8 @@ static int oma_read_header(int fd, struct mp3entry* id3)
 
             id3->bytesperframe = (codec_params & 0x3FF) * 8;
             id3->codectype = AFMT_OMA_ATRAC3;
+            if (!id3->bytesperframe)     /* damaged: the length is worked out from it */
+                return -1;
             jsflag = (codec_params >> 17) & 1; /* get stereo coding mode, 1 for joint-stereo */
 
             id3->bitrate = id3->frequency * id3->bytesperframe * 8 / (1024 * 1000);

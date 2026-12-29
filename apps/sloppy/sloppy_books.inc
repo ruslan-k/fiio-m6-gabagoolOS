@@ -4,6 +4,7 @@
  * helpers. */
 #include "audiobooks/abdb.h"
 #include "audiobooks/audiobooks.h"
+#include "sloppy_chapters.h"
 #define BK_PER_PAGE 40
 /* the Settings components (sloppy_settings.inc), for the book page's own settings */
 static lv_obj_t *set_header(lv_obj_t *body, const char *label);
@@ -278,15 +279,15 @@ static void bk_card(lv_obj_t *body, int book, const char *label)
     bk_card_bar = label ? NULL : bar;
     bk_card_state = label ? NULL : s;
     lv_obj_t *row = box(c);
-    lv_obj_set_size(row, iw, 2 * SL_R_PILL);
+    lv_obj_set_size(row, iw, SL_PILL_H);
     lv_obj_align(row, LV_ALIGN_TOP_LEFT, 0, LV_MAX(BK_COVER, sy + sh + 18) + 18);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     if (rtl) lv_obj_set_style_base_dir(row, LV_BASE_DIR_RTL, 0);
     lv_obj_set_style_pad_column(row, 12, 0);
     lv_obj_t *go = mn_pill(row, p && p->position && !p->finished ? LV_SYMBOL_PLAY "  Resume" : LV_SYMBOL_PLAY "  Play",
-                           10, 2 * SL_R_PILL, true, bk_row_cb, (void *)(intptr_t)book);
+                           10, SL_PILL_H, true, bk_row_cb, (void *)(intptr_t)book);
     lv_obj_set_flex_grow(go, 2);
-    lv_obj_t *over = mn_pill(row, "Start over", 10, 2 * SL_R_PILL, false, bk_over_cb, (void *)(intptr_t)book);
+    lv_obj_t *over = mn_pill(row, "Start over", 10, SL_PILL_H, false, bk_over_cb, (void *)(intptr_t)book);
     lv_obj_set_flex_grow(over, 1);
     lv_obj_set_style_transform_pivot_x(go, lv_pct(50), 0);    /* they stretch: sink about their own middles */
     lv_obj_set_style_transform_pivot_x(over, lv_pct(50), 0);
@@ -299,6 +300,15 @@ static void bk_chapter_cb(lv_event_t *e)
 {
     int f = (int)(intptr_t)lv_event_get_user_data(e);
     if (audiobooks_play_at(bk_shown, f, 0)) np_show_auto();
+    else toast_warn("Could not play this book");
+}
+/* a book that is one file: the chapters marked inside it (sloppy_chapters.h), each a place in that file */
+#define BK_MARKS 200                    /* shown; a book with more says "200+" */
+static uint32_t bk_mark_ms[BK_MARKS];
+static void bk_mark_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i >= 0 && i < BK_MARKS && audiobooks_play_at(bk_shown, 0, bk_mark_ms[i])) np_show_auto();
     else toast_warn("Could not play this book");
 }
 
@@ -709,6 +719,42 @@ static void bk_book_page(int book)
             lv_obj_t *r = set_action_sub(cg, NULL, 0, nm, here ? b : d, bk_chapter_cb, (void *)(intptr_t)f);
             if (here) lv_obj_set_style_text_color(lv_obj_get_child(r, 0), lv_color_hex(C_ACCENT_TXT), 0);
         }
+    }
+    else if (n == 1)
+    {
+        struct sl_chapter *ch = malloc((BK_MARKS + 1) * sizeof *ch);
+        int fd = ch ? open(names[0], O_RDONLY) : -1;
+        int nc = fd >= 0 ? sl_chapters_read(fd, ch, BK_MARKS + 1) : 0;
+        bool more = nc > BK_MARKS;
+        if (more) nc = BK_MARKS;
+        if (fd >= 0) close(fd);
+        if (nc > 1)
+        {
+            snprintf(b, sizeof b, "%d%s %s", nc, more ? "+" : "", sl_tr("CHAPTERS"));
+            lv_obj_t *cg = set_group(body, b);
+            uint32_t whole = len && bk->nfiles > 0 ? len[0] : 0, at = pr && !pr->finished && pr->file == 0 ? pr->elapsed : 0;
+            for (int i = 0; i < nc; i++)
+            {
+                char nm[SL_CHAPTER_TITLE], d[48] = "";
+                bk_mark_ms[i] = ch[i].start_ms;
+                if (ch[i].title[0]) strlcpy(nm, ch[i].title, sizeof nm);
+                else snprintf(nm, sizeof nm, sl_tr("Chapter %d"), i + 1);
+                uint32_t end = i + 1 < nc + more ? ch[i + 1].start_ms : whole;
+                if (end > ch[i].start_ms) bk_dur(d, sizeof d, end - ch[i].start_ms);
+                bool here = pr && !pr->finished && pr->file == 0 && at >= ch[i].start_ms && (i + 1 == nc + more || at < ch[i + 1].start_ms);
+                /* under the name: where in the book it starts, then how long it is */
+                char t2[sizeof b];
+                uint32_t sec = ch[i].start_ms / 1000;
+                int k = here ? snprintf(t2, sizeof t2, "%s \xc2\xb7 ", sl_tr("You are here")) : 0;
+                if (k < 0 || k >= (int)sizeof t2) k = 0;
+                if (sec >= 3600) k += snprintf(t2 + k, sizeof t2 - k, "%lu:%02lu:%02lu", (unsigned long)(sec / 3600), (unsigned long)(sec / 60 % 60), (unsigned long)(sec % 60));
+                else k += snprintf(t2 + k, sizeof t2 - k, "%lu:%02lu", (unsigned long)(sec / 60), (unsigned long)(sec % 60));
+                if (d[0] && k < (int)sizeof t2) snprintf(t2 + k, sizeof t2 - k, " \xc2\xb7 %s", d);
+                lv_obj_t *r = set_action_sub(cg, NULL, 0, nm, t2, bk_mark_cb, (void *)(intptr_t)i);
+                if (here) lv_obj_set_style_text_color(lv_obj_get_child(r, 0), lv_color_hex(C_ACCENT_TXT), 0);
+            }
+        }
+        free(ch);
     }
     page_push(p);
 }

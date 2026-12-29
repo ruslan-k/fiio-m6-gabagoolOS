@@ -80,12 +80,11 @@ static void *wf_worker(void *unused)
             r.ok = wf_get_len > 0;
             break;
         case WF_JOB_SHARE:
-            /* ours, with its progress; HiBy's page only if ours cannot have the port */
+            /* ours or none: the stock page asks nobody for the code */
             if (wf_arg_on)
             {
                 r.ok = sl_share_web_start();
                 if (!r.ok) { sl_net_share_stop(); r.ok = sl_share_web_start(); }
-                if (!r.ok) r.ok = sl_net_share_start();
             }
             else { sl_share_web_stop(); sl_net_share_stop(); r.ok = true; }
             break;
@@ -292,6 +291,11 @@ static int16_t ap_out[AP_OUT * 2], ap_in[AP_OUT * 2 * 5];
 static int16_t ap_prev[2], ap_next[2];
 static uint32_t ap_pos, ap_step;
 static bool ap_active, ap_held_off;
+static struct sl_airplay_song ap_now;    /* the song, as far as the phone says */
+static void ap_page_song(void);
+static void ap_title(char *b, size_t n);
+static const char *ap_byline(char *b, size_t n);
+static void ap_page_cb(lv_event_t *e);
 
 static void ap_get_more(const void **start, size_t *size)
 {
@@ -318,6 +322,13 @@ static void ap_get_more(const void **start, size_t *size)
 
 static void ap_poll(void)
 {
+    static bool shown;
+    if ((wf_airplay_on && sl_net_airplay_song(&ap_now)) || shown != ap_active)
+    {
+        shown = ap_active;
+        if (wf_page_obj) wf_rebuild();
+        ap_page_song();
+    }
     if (!wf_airplay_on) { if (ap_active) { mixer_channel_stop(PCM_MIXER_CHAN_VOICE); ap_active = false; } return; }
     uint32_t idle = sl_net_airplay_idle_ms();
     if (!ap_active && idle < 500 && !ap_held_off && !sl_btrx_active)   /* a phone over Bluetooth has the channel */
@@ -335,7 +346,7 @@ static void ap_poll(void)
         mixer_channel_play_data(PCM_MIXER_CHAN_VOICE, ap_get_more, start, size);
         ap_active = true;
         sl_log("airplay: stream started at %lu Hz", (unsigned long)fs);
-        notify_ex(NS_MUSIC, NOTE_INFO, 0, NA_NOW_PLAYING, "cast", "Playing from AirPlay");
+        notify_ex(NS_MUSIC, NOTE_INFO, 0, NA_AIRPLAY, "cast", "Playing from AirPlay");
     }
     else if (ap_active && (idle > 3000 || is_playing()))
     {
@@ -350,34 +361,50 @@ static void ap_poll(void)
 }
 
 /* DLNA */
-static char dl_cast_path[128];
-
-static bool dl_is_current(void)
+/* the number of a phone's song in its name, 0 when the player plays something else */
+static unsigned dl_playing(void)
 {
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
-    return id3 && dl_cast_path[0] && strstr(id3->path, dl_cast_path + 1);   /* allow a root prefix */
+    const char *n = id3 ? strstr(id3->path, &SL_CAST_DIR "/cast-"[1]) : NULL;   /* allow a root prefix */
+    return n ? (unsigned)strtoul(n + strlen(SL_CAST_DIR "/cast-") - 1, NULL, 10) : 0;
+}
+static bool dl_is_current(void) { return dl_playing() != 0; }
+
+/* Repeat would play a phone's song again instead of ending it, and the phone waits for its end */
+static int dl_repeat = -1;
+static void dl_repeat_back(void)
+{
+    if (dl_repeat >= 0 && global_settings.repeat_mode == REPEAT_OFF) global_settings.repeat_mode = dl_repeat;
+    dl_repeat = -1;
 }
 
 static void dl_poll(void)
 {
-    if (!wf_dlna_on) return;
+    if (!wf_dlna_on) { if (dl_repeat >= 0) dl_repeat_back(); return; }
     struct sl_dlna_cmd c;
     while (sl_net_dlna_poll(&c))
     {
         switch (c.type)
         {
             case SL_DLNA_LOAD:
-                strlcpy(dl_cast_path, c.path, sizeof dl_cast_path);
-                if (sl_new_list(NULL) < 0)
+                if (!c.path[0] && c.value)
+                { toast_warn("The card is full. Make some room on it and play this again."); break; }
+                if (!c.path[0] || sl_new_list(NULL) < 0)
                 { toast_warn("Could not play what was sent"); break; }
                 if (playlist_insert_track(NULL, c.path, PLAYLIST_INSERT_LAST, false, true) < 0)
                 { sl_abort_list(); toast_warn("Could not play what was sent"); break; }
                 playlist_sync(NULL);
-                sl_start_list(0);
-                if (!c.value) audio_pause();
+                sl_start_list_at(0, (unsigned long)c.value);
+                if (dl_repeat < 0 && global_settings.repeat_mode != REPEAT_OFF) { dl_repeat = global_settings.repeat_mode; global_settings.repeat_mode = REPEAT_OFF; }
                 sl_log("dlna: playing %s", c.path);
                 notify_ex(NS_MUSIC, NOTE_INFO, NOTE_PRIVATE, NA_NOW_PLAYING, "cast",   /* a song sent from elsewhere: not kept on the card */
                           c.title[0] ? c.title : "Playing from DLNA");
+                break;
+            case SL_DLNA_NEXT:
+                if (!dl_is_current()) break;   /* it ended meanwhile: this one is sent as the first */
+                while (playlist_amount() > playlist_get_display_index() && playlist_delete(NULL, playlist_amount() - 1) >= 0) ;
+                if (c.path[0] && playlist_insert_track(NULL, c.path, PLAYLIST_INSERT_LAST, false, true) >= 0)
+                    audio_flush_and_reload_tracks();
                 break;
             case SL_DLNA_PLAY: if (dl_is_current() && (audio_status() & AUDIO_STATUS_PAUSE)) audio_resume(); break;
             case SL_DLNA_PAUSE: if (dl_is_current() && is_playing()) audio_pause(); break;
@@ -397,14 +424,16 @@ static void dl_poll(void)
                 break;
         }
     }
-    struct sl_dlna_state st = { 0, 0, 0, volume_pct() };
-    if (dl_is_current())
+    struct sl_dlna_state st = { .volume = volume_pct(), .no = dl_playing() };
+    struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
+    st.other = id3 && id3->path[0] && !st.no;
+    if (st.no && id3)
     {
-        struct mp3entry *id3 = audio_current_track();
         st.playing = (audio_status() & AUDIO_STATUS_PAUSE) ? 2 : 1;
         st.elapsed_ms = (long)visible_elapsed(id3);
         st.length_ms = (long)id3->length;
     }
+    if (dl_repeat >= 0 && !st.no && !sl_net_dlna_busy()) dl_repeat_back();
     sl_net_dlna_report(&st);
 }
 
@@ -696,6 +725,12 @@ static void wf_rebuild(void)
         lv_obj_t *c = opt_card(wf_body, "WIRELESS MUSIC", "Shows up as " WF_NAME ".");
         opt_switch(c, "AirPlay", global_settings.sloppy_airplay, wf_airplay_set);
         opt_switch(c, "DLNA", global_settings.sloppy_dlna, wf_dlna_set);
+        if (ap_active)
+        {
+            char t[168], b[340];
+            ap_title(t, sizeof t);
+            set_link(set_group(wf_body, "NOW PLAYING"), LV_SYMBOL_AUDIO, 0x8b6fd6, t, ap_byline(b, sizeof b), ap_page_cb, NULL);
+        }
         /* the phone remote: a web page, so any phone works and nothing is installed */
         char note[96];
         snprintf(note, sizeof note, "%s http://%s:%d", sl_tr("On a phone on this Wi-Fi, open"), wf_st.ip, SL_REMOTE_PORT);
@@ -714,6 +749,143 @@ static void wf_rebuild(void)
     lv_obj_update_layout(wf_body);
     lv_obj_scroll_to_y(wf_body, scroll, LV_ANIM_OFF);
 }
+
+/* The song a phone plays here over AirPlay: its cover and words. The phone keeps the buttons: this
+ * receiver has no way to press them. */
+static int ap_look;                      /* 0 the cover over the words, 1 beside them, 2 a small one in a row */
+static struct { lv_obj_t *page, *body; uint16_t *px; lv_image_dsc_t dsc; lv_timer_t *timer; int size; bool decoding; char of[96]; } apg;
+static void ap_title(char *b, size_t n) { strlcpy(b, ap_now.title[0] ? ap_now.title : sl_tr("Playing from AirPlay"), n); }
+static const char *ap_byline(char *b, size_t n)
+{
+    if (!ap_now.artist[0] && !ap_now.album[0]) return sl_tr("Track details appear if the phone sends them");
+    snprintf(b, n, "%s%s%s", ap_now.artist, ap_now.artist[0] && ap_now.album[0] ? " \xc2\xb7 " : "", ap_now.album);
+    return b;
+}
+static lv_obj_t *ap_words_of(lv_obj_t *in, const char *t, const lv_font_t *f, uint32_t col, int w, int lines, lv_text_align_t al)
+{
+    lv_obj_t *l = lv_label_create(in);
+    lv_obj_set_style_base_dir(l, LV_BASE_DIR_AUTO, 0);
+    lv_label_set_text(l, t);             /* a song's words: never translated */
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
+    lv_obj_set_style_text_align(l, al, 0);
+    lv_obj_set_width(l, w);
+    lv_point_t p;
+    f = lv_obj_get_style_text_font(l, LV_PART_MAIN);
+    lv_text_get_size(&p, t, f, 0, lv_obj_get_style_text_line_space(l, 0), w, LV_TEXT_FLAG_NONE);
+    int one = lv_font_get_line_height(f), n = (p.y + one / 2) / one;
+    label_lines(l, n < 1 ? 1 : n < lines ? n : lines);   /* no room kept under a short name */
+    return l;
+}
+static lv_obj_t *ap_cover_box(lv_obj_t *in, int size)
+{
+    lv_obj_t *c = box(in);
+    lv_obj_set_size(c, size, size);
+    lv_obj_set_style_radius(c, sl_zune() ? 0 : size > 100 ? SL_R_LG : SL_R_SM, 0);
+    lv_obj_set_style_clip_corner(c, true, 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(C_CARD), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    if (apg.px)
+    {
+        lv_obj_t *img = lv_image_create(c);
+        lv_image_set_src(img, &apg.dsc);
+        lv_obj_center(img);
+    }
+    else lv_obj_center(sl_icon(c, IC_SONGS, size * 3 / 8, C_SUB, C_CARD));
+    return c;
+}
+static void ap_page_build(void)
+{
+    char t[168], b[340];
+    lv_obj_clean(apg.body);
+    if (!ap_active) { set_text(set_group(apg.body, NULL), "Nothing is playing", C_SUB); return; }
+    ap_title(t, sizeof t);
+    const char *by = ap_byline(b, sizeof b);
+    int in = W - 2 * SL_GUTTER;
+    if (ap_look == 0)
+    {
+        lv_obj_t *c = box(apg.body);
+        lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_top(c, SL_GUTTER, 0);
+        lv_obj_set_style_pad_row(c, SL_SP_S, 0);
+        lv_obj_set_style_margin_bottom(ap_cover_box(c, apg.size), SL_GUTTER, 0);
+        ap_words_of(c, t, &ss_semibold_26, C_TEXT, in, 2, LV_TEXT_ALIGN_CENTER);
+        ap_words_of(c, by, &ss_regular_18, C_SUB, in, 2, LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    lv_obj_t *c = box(set_group(apg.body, "NOW PLAYING"));
+    int pad = SL_INSET, w = in - 2 * pad - apg.size - SL_GUTTER;
+    lv_obj_set_size(c, lv_pct(100), apg.size + 2 * pad);
+    lv_obj_t *cv = ap_cover_box(c, apg.size), *l = box(c);
+    lv_obj_align(cv, sl_ui_rtl() ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, sl_ui_rtl() ? -pad : pad, 0);
+    lv_obj_set_size(l, w, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(l, SL_SP_XS, 0);
+    lv_obj_align(l, sl_ui_rtl() ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, sl_ui_rtl() ? pad : -pad, 0);
+    lv_text_align_t al = sl_ui_rtl() ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT;
+    ap_words_of(l, t, ap_look == 1 ? &ss_semibold_23 : &ss_semibold_21, C_TEXT, w, ap_look == 1 ? 3 : 1, al);
+    ap_words_of(l, by, ap_look == 1 ? &ss_regular_18 : &ss_regular_16, C_SUB, w, ap_look == 1 ? 3 : 1, al);
+}
+/* the cover's pixels, through the Files viewer's thread: while that one opens a picture, ours waits */
+static void ap_page_tick(lv_timer_t *timer)
+{
+    if (apg.decoding)
+    {
+        uint16_t *px;
+        int w, h, iw, ih, rc = sl_pic_poll(&px, &w, &h, &iw, &ih);
+        if (!rc) return;
+        apg.decoding = false;
+        if (rc > 0 && !strcmp(apg.of, ap_now.cover))
+        {
+            apg.px = px;
+            apg.dsc = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = (uint32_t)w,
+                      .h = (uint32_t)h, .stride = (uint32_t)w * 2 }, .data_size = (uint32_t)(w * h * 2), .data = (const uint8_t *)px };
+            ap_page_build();
+        }
+        else if (rc > 0) free(px);
+    }
+    if (!strcmp(apg.of, ap_now.cover)) { lv_timer_pause(timer); return; }
+    int n;
+    unsigned char *b = sl_net_airplay_cover(ap_now.cover, &n);
+    int rc = b ? sl_pic_start(b, n, apg.size, apg.size) : SL_PIC_UNREADABLE;
+    if (rc == SL_PIC_BUSY) return;
+    strlcpy(apg.of, ap_now.cover, sizeof apg.of);
+    apg.decoding = rc == SL_PIC_STARTED;
+}
+static void ap_page_song(void)
+{
+    if (!apg.page) return;
+    if (strcmp(apg.of, ap_now.cover))
+    {
+        lv_obj_clean(apg.body);          /* before what it shows is freed */
+        lv_image_cache_drop(&apg.dsc);
+        free(apg.px);
+        apg.px = NULL;
+        lv_timer_resume(apg.timer);
+    }
+    ap_page_build();
+}
+static void ap_page_deleted(lv_event_t *e)
+{
+    if (lv_event_get_current_target(e) != apg.page) return;
+    lv_timer_delete(apg.timer);
+    lv_image_cache_drop(&apg.dsc);
+    free(apg.px);
+    memset(&apg, 0, sizeof apg);
+}
+static void ap_page(void)
+{
+    if (page_bring_back(apg.page)) return;
+    apg.body = page_new("AirPlay", &apg.page);
+    apg.size = ap_look == 0 ? 400 : ap_look == 1 ? 180 : 72;
+    apg.timer = lv_timer_create(ap_page_tick, 100, NULL);
+    lv_obj_add_event_cb(apg.page, ap_page_deleted, LV_EVENT_DELETE, NULL);
+    ap_page_build();
+    page_push(apg.page);
+}
+static void ap_page_cb(lv_event_t *e) { (void)e; ap_page(); }
 
 static void sl_wifi_page(void)
 {
@@ -1020,14 +1192,186 @@ static void tz_page(void)
 }
 static void tz_open_cb(lv_event_t *e) { (void)e; tz_page(); }
 
-/* Settings > Time and power: the clock group (returned, for the rest of
+/* Settings > Language and time > Set the time: the clock set by hand, for a player that is never on
+ * Wi-Fi or whose time came out wrong. A big clock, an arrow over and under each part (held, it
+ * keeps stepping), the date the same way under it, and one button: the clock starts from the time
+ * shown, at its minute's first second, when that is tapped. The time is the one the player shows
+ * (in the zone picked). Setting it by hand turns "Set time automatically" off, or the next Wi-Fi
+ * would put the internet's time back over it. */
+enum { HC_HOUR, HC_MIN, HC_AMPM, HC_DAY, HC_MONTH, HC_YEAR, HC_PARTS };
+#define HC_YEAR_MIN 2024
+#define HC_YEAR_MAX 2037                 /* the player counts seconds in 32 bits: they end in January 2038 */
+static struct { int v[HC_PARTS]; lv_obj_t *lab[HC_PARTS]; lv_obj_t *page; } hc_set;
+static lv_obj_t *hc_row, *hc_auto_sw;
+static lv_obj_t *mn_pill(lv_obj_t *parent, const char *label, int w, int h, bool primary, lv_event_cb_t cb, void *ud);
+static int hc_days_in(int month, int year)   /* month 0 to 11 */
+{
+    static const unsigned char d[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    return month == 1 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 29 : d[month];
+}
+static void hc_show(void)
+{
+    static const char *const mon[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    char b[16];
+    int h = hc_set.v[HC_HOUR];
+    if (global_settings.timeformat) snprintf(b, sizeof b, "%d", h % 12 ? h % 12 : 12);
+    else snprintf(b, sizeof b, "%02d", h);
+    lv_label_set_text(hc_set.lab[HC_HOUR], b);
+    snprintf(b, sizeof b, "%02d", hc_set.v[HC_MIN]);
+    lv_label_set_text(hc_set.lab[HC_MIN], b);
+    if (hc_set.lab[HC_AMPM]) lv_label_set_text(hc_set.lab[HC_AMPM], sl_tr(h < 12 ? "AM" : "PM"));
+    snprintf(b, sizeof b, "%d", hc_set.v[HC_DAY]);
+    lv_label_set_text(hc_set.lab[HC_DAY], b);
+    lv_label_set_text(hc_set.lab[HC_MONTH], sl_tr(mon[hc_set.v[HC_MONTH]]));
+    snprintf(b, sizeof b, "%d", hc_set.v[HC_YEAR]);
+    lv_label_set_text(hc_set.lab[HC_YEAR], b);
+}
+/* one step of a part: the clock's parts go round; the year stops at its ends; a day past the
+ * month's last becomes its last */
+static void hc_step(int part, int dir)
+{
+    int *v = hc_set.v;
+    switch (part)
+    {
+    case HC_HOUR:  v[HC_HOUR] = (v[HC_HOUR] + dir + 24) % 24; break;
+    case HC_MIN:   v[HC_MIN] = (v[HC_MIN] + dir + 60) % 60; break;
+    case HC_AMPM:  v[HC_HOUR] = (v[HC_HOUR] + 12) % 24; break;
+    case HC_MONTH: v[HC_MONTH] = (v[HC_MONTH] + dir + 12) % 12; break;
+    case HC_YEAR:  v[HC_YEAR] = LV_CLAMP(HC_YEAR_MIN, v[HC_YEAR] + dir, HC_YEAR_MAX); break;
+    case HC_DAY:
+    {
+        int n = hc_days_in(v[HC_MONTH], v[HC_YEAR]);
+        v[HC_DAY] = (v[HC_DAY] - 1 + dir + n) % n + 1;
+        break;
+    }
+    }
+    int n = hc_days_in(v[HC_MONTH], v[HC_YEAR]);
+    if (v[HC_DAY] > n) v[HC_DAY] = n;
+    hc_show();
+}
+static void hc_arrow_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_SHORT_CLICKED && code != LV_EVENT_LONG_PRESSED && code != LV_EVENT_LONG_PRESSED_REPEAT) return;
+    int ud = (int)(intptr_t)lv_event_get_user_data(e);
+    hc_step(ud >> 1, ud & 1 ? 1 : -1);
+}
+static void hc_none(lv_event_t *e) { (void)e; }
+static const char *hc_row_text(void)
+{
+    static char b[16];
+    time_t now = time(NULL);
+    tz_apply();
+    clock_text(b, sizeof b, localtime(&now));
+    return b;
+}
+static void hc_go_cb(lv_event_t *e)
+{
+    (void)e;
+    tz_apply();
+    struct tm tm = { 0 };
+    tm.tm_year = hc_set.v[HC_YEAR] - 1900;
+    tm.tm_mon = hc_set.v[HC_MONTH];
+    tm.tm_mday = hc_set.v[HC_DAY];
+    tm.tm_hour = hc_set.v[HC_HOUR];
+    tm.tm_min = hc_set.v[HC_MIN];
+    tm.tm_isdst = -1;
+    time_t want = mktime(&tm), now = time(NULL);
+    if (want == (time_t)-1 || !sl_net_clock_shift((long)(want - now)))
+    {
+        sl_log("clock: set by hand FAILED (%04d-%02d-%02d %02d:%02d)", hc_set.v[HC_YEAR], hc_set.v[HC_MONTH] + 1, hc_set.v[HC_DAY], hc_set.v[HC_HOUR], hc_set.v[HC_MIN]);
+        toast_warn("Could not set the time");
+        return;
+    }
+    sl_log("clock: set by hand to %04d-%02d-%02d %02d:%02d (%+ld s)%s", hc_set.v[HC_YEAR], hc_set.v[HC_MONTH] + 1, hc_set.v[HC_DAY],
+           hc_set.v[HC_HOUR], hc_set.v[HC_MIN], (long)(want - now), global_settings.sloppy_auto_time ? ", automatic time turned off" : "");
+    if (global_settings.sloppy_timezone[0]) tz_clock_mark();   /* a zone is picked: the clock is true UTC under it now */
+    if (global_settings.sloppy_auto_time)
+    {
+        wf_auto_time_set(0);
+        if (hc_auto_sw) lv_obj_set_state(hc_auto_sw, LV_STATE_CHECKED, false);
+    }
+    if (settings_save() != 0) toast_warn("Could not save settings");
+    statusbar_update();
+    if (hc_row && lv_obj_get_child_count(hc_row) > 1 && lv_obj_check_type(lv_obj_get_child(hc_row, 1), &lv_label_class))
+        lv_label_set_text(lv_obj_get_child(hc_row, 1), hc_row_text());
+    page_pop();
+    toast("Time set");
+}
+/* only its own: a page put away is deleted a little later, when the next one may be up already */
+static void hc_page_deleted(lv_event_t *e) { if (lv_event_get_current_target(e) == hc_set.page) memset(&hc_set, 0, sizeof hc_set); }
+static void hc_page(void)
+{
+    lv_obj_t *p, *body = page_new("Set the time", &p);
+    memset(&hc_set, 0, sizeof hc_set);
+    time_t now = time(NULL);
+    tz_apply();
+    struct tm lt = *localtime(&now);
+    hc_set.v[HC_HOUR] = lt.tm_hour;
+    hc_set.v[HC_MIN] = lt.tm_min;
+    hc_set.v[HC_DAY] = lt.tm_mday;
+    hc_set.v[HC_MONTH] = lt.tm_mon;
+    hc_set.v[HC_YEAR] = LV_CLAMP(HC_YEAR_MIN, lt.tm_year + 1900, HC_YEAR_MAX);
+    bool h12 = global_settings.timeformat != 0;
+    for (int half = 0; half < 2; half++)
+    {
+        /* the clock reads left to right in every language; the date's parts follow the language's side */
+        static const unsigned char time_parts[3] = { HC_HOUR, HC_MIN, HC_AMPM }, date_parts[3] = { HC_DAY, HC_MONTH, HC_YEAR };
+        const unsigned char *parts = half ? date_parts : time_parts;
+        int n = half || h12 ? 3 : 2;
+        const lv_font_t *f = half ? &ss_semibold_30 : &ss_regular_60;
+        int cw = half ? 120 : h12 ? 104 : 110, gap = half ? 12 : h12 ? 28 : 40, bh = 48, top = 6;
+        int fh = lv_font_get_line_height(f), x0 = (SET_INNER - n * cw - (n - 1) * gap) / 2;
+        lv_obj_t *r = set_row_box(set_group(body, half ? "Date" : "Time"), top + bh + fh + bh + top);
+        lv_obj_remove_style(r, &st_row_pr, LV_STATE_PRESSED);   /* the arrows are pressed, not the card */
+        for (int k = 0; k < n; k++)
+        {
+            int part = parts[k], slot = half && set_rtl() ? n - 1 - k : k, x = x0 + slot * (cw + gap);
+            const lv_font_t *pf = part == HC_AMPM ? &ss_semibold_30 : f;
+            for (int d = 0; d < 2; d++)
+            {
+                lv_obj_t *ar = icon_btn(r, d ? LV_SYMBOL_UP : LV_SYMBOL_DOWN, bh, hc_none, NULL);
+                lv_obj_set_style_text_color(lv_obj_get_child(ar, 0), lv_color_hex(C_SUB), 0);
+                lv_obj_set_pos(ar, x + (cw - bh) / 2, d ? top : top + bh + fh);
+                lv_obj_add_event_cb(ar, hc_arrow_cb, LV_EVENT_ALL, (void *)(intptr_t)(part << 1 | d));
+            }
+            lv_obj_t *v = hc_set.lab[part] = text(r, "", pf, C_TEXT);
+            lv_obj_set_width(v, cw);
+            lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_pos(v, x, top + bh + (fh - lv_font_get_line_height(pf)) / 2);
+            if (part == HC_HOUR)
+            {
+                lv_obj_t *c = text(r, ":", f, C_SUB);
+                lv_obj_set_width(c, gap);
+                lv_obj_set_style_text_align(c, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_set_pos(c, x + cw, top + bh - 4);
+            }
+        }
+    }
+    hc_show();
+    lv_obj_t *row = box(body);
+    lv_obj_set_size(row, lv_pct(100), 84);
+    lv_obj_center(mn_pill(row, "Set the time", SET_INNER, 56, true, hc_go_cb, NULL));
+    opt_note(body, "The clock starts from this time when you tap Set the time. Set time automatically turns off.");
+    hc_set.page = p;
+    lv_obj_add_event_cb(p, hc_page_deleted, LV_EVENT_DELETE, NULL);
+    page_push(p);
+}
+static void hc_open_cb(lv_event_t *e) { (void)e; hc_page(); }
+static void hc_row_deleted(lv_event_t *e) { if (lv_event_get_current_target(e) == hc_row) hc_row = NULL; }
+static void hc_sw_deleted(lv_event_t *e) { if (lv_event_get_current_target(e) == hc_auto_sw) hc_auto_sw = NULL; }
+
+/* Settings > Language and time > Time and date: the clock group (returned, for the rest of
  * the clock's switches) with the time zone row in it */
 static lv_obj_t *tz_card(lv_obj_t *body)
 {
     lv_obj_t *c = opt_card(body, "Clock", NULL);
-    opt_switch(c, "Set time automatically", global_settings.sloppy_auto_time, wf_auto_time_set);
+    hc_auto_sw = opt_switch(c, "Set time automatically", global_settings.sloppy_auto_time, wf_auto_time_set);
+    lv_obj_add_event_cb(hc_auto_sw, hc_sw_deleted, LV_EVENT_DELETE, NULL);
     tz_row = set_link_sub(c, LV_SYMBOL_GPS, 0xe89a1c | SET_TILE_ONLY, "Time zone", tz_row_text(), tz_row_text(), tz_open_cb, NULL);
     lv_obj_add_event_cb(tz_row, tz_row_deleted, LV_EVENT_DELETE, NULL);
+    hc_row = set_link(c, LV_SYMBOL_EDIT, 0x66738a | SET_TILE_ONLY, "Set the time", hc_row_text(), hc_open_cb, NULL);
+    lv_obj_add_event_cb(hc_row, hc_row_deleted, LV_EVENT_DELETE, NULL);
     return c;
 }
 

@@ -3,7 +3,7 @@
 # CC, CFLAGS and RUN (what runs the program) may be set, BOX too (see net_real.h).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"; A="$HERE/.."
-D="$(mktemp -d)"; trap 'kill $SP 2>/dev/null; wait $SP 2>/dev/null; rm -rf "$D"' EXIT
+D="$(mktemp -d)"; trap 'kill $SP 2>/dev/null; wait $SP 2>/dev/null || true; rm -rf "$D"' EXIT
 mkdir "$D/inc"; : > "$D/inc/config.h"
 sed 's#"/data/mnt/sd_0"#getenv("CARD")#' "$A/sloppy_net.c" > "$D/net.c"
 awk '/^static char \*sj_tmp_read/{p=1} /^struct sj_pic /{print} /^static bool sj_pic_sink/{p=1} /^static void sj_folder_cover/{p=1} p{print} /^}/{p=0}' "$A/sloppy_subjob.inc" > "$D/cover.inc"

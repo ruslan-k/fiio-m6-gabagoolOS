@@ -19,7 +19,8 @@ static void parse(const char *raw, size_t len)
 /* a song file of these bytes; its tag lyrics through the converter, in buf */
 static size_t tag_file(const unsigned char *bytes, size_t len)
 {
-    const char *path = "/tmp/sloppy-taglyrics-test.bin";
+    static char path[1024];
+    snprintf(path, sizeof path, "%s/sloppy-taglyrics-test.bin", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
     FILE *f = fopen(path, "wb");
     assert(f && fwrite(bytes, 1, len, f) == len);
     fclose(f);

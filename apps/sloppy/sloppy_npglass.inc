@@ -645,7 +645,9 @@ static void np_glow_refresh(bool force)
     static uint32_t last;
     /* under the tape or the board nobody sees it: ~140 ms a song on the
      * R1, made when they step aside (tape_stock_show, bd_stock_show) */
-    if (np_covered()) { np_glow_owed = true; return; }
+    if (np_glow_hold) return;              /* the cover being put up asks for it next */
+    if (np_covered() || !np_open) { np_glow_owed = true; return; }   /* shut: made when it opens */
+    if (np_glow_owed) { np_glow_owed = false; force = true; }   /* what was put off may have been a new look, not only a new cover */
     nc_sync(force);
     if (!np_glass() || !np_glow) { ng_buttons(); lyr_bd_sync(force); return; }
     bool pic = !lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN) && np_img.data && np_img.header.w;

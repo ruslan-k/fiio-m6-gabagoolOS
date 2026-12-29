@@ -219,6 +219,10 @@ extern struct viewport* lcd_set_viewport(struct viewport* vp);
 extern struct viewport* lcd_set_viewport_ex(struct viewport* vp, int flags);
 
 extern void lcd_update(void);
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+extern bool lcd_start_held(void);        /* a GIF start picture still has the screen (lcd-linuxfb.c) */
+extern void lcd_start_take(void);
+#endif
 extern void lcd_update_viewport(void);
 extern void lcd_update_viewport_rect(int x, int y, int width, int height);
 extern void lcd_clear_viewport(void);

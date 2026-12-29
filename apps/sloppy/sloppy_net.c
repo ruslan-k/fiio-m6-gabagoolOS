@@ -4,6 +4,7 @@
 #define _GNU_SOURCE 1                   /* strcasestr */
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -22,6 +23,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -30,6 +32,7 @@
 #include "sloppy_net.h"
 #include "sloppy_ota.h"
 #include "sloppy_png.h"
+#include "sloppy_stream.h"
 
 /* sloppy.c's log (sloppy.h, which this plain-POSIX file doesn't include):
  * the radio's HTTPS setup says there what it found */
@@ -96,6 +99,24 @@ static bool net_path(const char *name, char *path, size_t n)
         if (!access(path, X_OK)) return true;
     }
     return false;
+}
+
+/* The host in an address, an IPv6 one's brackets off. */
+static const char *url_host(const char *url, size_t *n)
+{
+    const char *s = strstr(url, "://");
+    s = s ? s + 3 : url;
+    bool v6 = *s == '[';
+    s += v6;
+    *n = strcspn(s, v6 ? "]" : ":/?#");
+    return s;
+}
+bool sl_net_same_host(const char *a, const char *b)
+{
+    size_t n, m;
+    a = url_host(a, &n);
+    b = url_host(b, &m);
+    return n && n == m && !strncasecmp(a, b, n);
 }
 
 /* Why the last program could not start, for the Wi-Fi error in the log. */
@@ -408,7 +429,6 @@ int sl_net_get(const char *url, char *out, size_t cap)
     snprintf(out, cap, "%s", body);
     return (int)strlen(out);
 }
-bool sl_net_share_start(void) { return true; }
 void sl_net_share_stop(void) {}
 #else
 static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char *a3, const char *a4)
@@ -883,15 +903,7 @@ bool sl_net_ntp(void)
     return ok;
 }
 
-/* HiBy's transfer page: thttpd over /usr/share/web, whose CGIs write
- * straight to the card */
-bool sl_net_share_start(void)
-{
-    net_sh(NULL, 0, 3000, "kill $(cat /tmp/sloppy-thttpd.pid 2>/dev/null) 2>/dev/null");
-    const char *argv[] = { "thttpd", "-d", "/usr/share/web", "-p", "4399", "-c", "**.cgi",
-                           "-u", "root", "-nos", "-l", "/dev/null", "-i", "/tmp/sloppy-thttpd.pid", NULL };
-    return net_run(NULL, 0, 5000, argv) == 0;
-}
+/* the stock transfer page, which 1.6.5 and older started when ours could not: no code, and as root */
 void sl_net_share_stop(void)
 {
     net_sh(NULL, 0, 3000, "kill $(cat /tmp/sloppy-thttpd.pid 2>/dev/null) 2>/dev/null;"
@@ -950,9 +962,128 @@ static void *ap_reader(void *unused)
     return NULL;
 }
 
+/* What plays, as far as the phone says: shairport writes a song's words, six lines and an empty one,
+ * into a pipe in this folder, and its cover beside it as cover-<sum>.jpg. It empties the folder of
+ * every .jpg when a cover comes, so nothing else may live here. */
+#define AP_META "/tmp/sloppy-airplay.d"
+static int ap_meta = -1;
+static char ap_said[2048];
+static size_t ap_said_n;
+static struct sl_airplay_song ap_song;
+static struct { char name[64]; time_t made; off_t size; bool told; } ap_pic;
+static uint32_t ap_pic_ms;
+
+static void ap_meta_clean(void)
+{
+    DIR *d = opendir(AP_META);
+    for (struct dirent *e; d && (e = readdir(d)); )
+        if (!strcmp(e->d_name, "now_playing") || !strncmp(e->d_name, "cover-", 6))
+        {
+            char p[400];
+            snprintf(p, sizeof p, AP_META "/%s", e->d_name);
+            unlink(p);
+        }
+    if (d) closedir(d);
+}
+/* the value after "\nkey=", up to the next line's name: a line break of its own becomes a space */
+static void ap_word(const char *said, const char *key, const char *next, char *out, size_t n)
+{
+    const char *a = strstr(said, key), *b = a ? strstr(a += strlen(key), next) : NULL;
+    size_t k = b ? (size_t)(b - a) : 0;
+    if (k >= n) for (k = n - 1; k && ((unsigned char)a[k] & 0xc0) == 0x80; k--) ;
+    for (size_t i = 0; i < k; i++) out[i] = (unsigned char)a[i] < ' ' ? ' ' : a[i];
+    out[k] = '\0';
+}
+static bool ap_words(void)
+{
+    bool news = false;
+    ssize_t r;
+    while (ap_meta >= 0 && (r = read(ap_meta, ap_said + ap_said_n, sizeof ap_said - 1 - ap_said_n)) > 0)
+    {
+        char *c, *e;
+        ap_said[ap_said_n += (size_t)r] = '\0';
+        while ((c = strstr(ap_said, "\ncomment=")) && (e = strstr(c + 1, "\n\n")))
+        {
+            struct sl_airplay_song s = ap_song;
+            if (!strncmp(ap_said, "artist=", 7))
+            {
+                ap_word(ap_said, "artist=", "\ntitle=", s.artist, sizeof s.artist);
+                ap_word(ap_said, "\ntitle=", "\nalbum=", s.title, sizeof s.title);
+                ap_word(ap_said, "\nalbum=", "\nartwork=", s.album, sizeof s.album);
+            }
+            /* another album: its cover comes after the words, or came just before them */
+            if ((strcmp(s.album, ap_song.album) || strcmp(s.artist, ap_song.artist) ||
+                 (!s.album[0] && strcmp(s.title, ap_song.title))) && time(NULL) - ap_pic.made > 2) s.cover[0] = '\0';
+            news = news || memcmp(&s, &ap_song, sizeof s);
+            ap_song = s;
+            ap_said_n -= (size_t)(e + 2 - ap_said);
+            memmove(ap_said, e + 2, ap_said_n + 1);
+        }
+        if (ap_said_n == sizeof ap_said - 1) ap_said_n = 0;   /* words without an end */
+    }
+    return news;
+}
+/* a cover is told once it has stood still for a look: shairport writes it in place */
+static bool ap_cover(void)
+{
+    if (net_ms() - ap_pic_ms < 500) return false;
+    ap_pic_ms = net_ms();
+    DIR *d = opendir(AP_META);
+    bool news = false;
+    for (struct dirent *e; d && (e = readdir(d)); )
+    {
+        char p[sizeof ap_song.cover];
+        struct stat st;
+        size_t n = strlen(e->d_name);
+        if (strncmp(e->d_name, "cover-", 6) || n < 4 || strcmp(e->d_name + n - 4, ".jpg") || n >= sizeof ap_pic.name ||
+            snprintf(p, sizeof p, AP_META "/%s", e->d_name) >= (int)sizeof p || stat(p, &st)) continue;
+        if (strcmp(ap_pic.name, e->d_name) || ap_pic.made != st.st_mtime || ap_pic.size != st.st_size)
+        {
+            strcpy(ap_pic.name, e->d_name);
+            ap_pic.made = st.st_mtime;
+            ap_pic.size = st.st_size;
+            ap_pic.told = false;
+        }
+        else if (!ap_pic.told && st.st_size > 0)
+        {
+            ap_pic.told = true;
+            news = strcmp(ap_song.cover, p) != 0;
+            strcpy(ap_song.cover, p);
+        }
+        break;
+    }
+    if (d) closedir(d);
+    return news;
+}
+/* the cover's file whole, the caller's to free; it is not on the card, so Rockbox's own open can't see it */
+unsigned char *sl_net_airplay_cover(const char *path, int *n)
+{
+    struct stat st;
+    int fd = path[0] ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+    unsigned char *b = fd >= 0 && !fstat(fd, &st) && st.st_size > 0 && st.st_size <= 3 << 20 ? malloc((size_t)st.st_size) : NULL;
+    if (b && read(fd, b, (size_t)st.st_size) != st.st_size) { free(b); b = NULL; }
+    if (fd >= 0) close(fd);
+    *n = b ? (int)st.st_size : 0;
+    return b;
+}
+bool sl_net_airplay_song(struct sl_airplay_song *s)
+{
+    bool news = ap_words();
+    news = ap_cover() || news;
+    *s = ap_song;
+    return news;
+}
+
 bool sl_net_airplay_start(const char *name)
 {
     if (ap_run) return true;
+    mkdir(AP_META, 0700);
+    ap_meta_clean();
+    /* ours to read before shairport looks for a reader; without it there are only no words */
+    ap_meta = mkfifo(AP_META "/now_playing", 0600) ? -1 : open(AP_META "/now_playing", O_RDONLY | O_NONBLOCK);
+    ap_said_n = 0;
+    memset(&ap_song, 0, sizeof ap_song);
+    memset(&ap_pic, 0, sizeof ap_pic);
     unlink(AP_FIFO);
     if (mkfifo(AP_FIFO, 0600)) return false;
     ap_head = ap_tail = 0;
@@ -964,7 +1095,7 @@ bool sl_net_airplay_start(const char *name)
     (void)name;                           /* write to the FIFO yourself to test */
     return true;
 #else
-    const char *argv[] = { "shairport", "-a", name, "-o", "pipe", "--", AP_FIFO, NULL };
+    const char *argv[] = { "shairport", "-a", name, "-M", AP_META, "-o", "pipe", "--", AP_FIFO, NULL };
     ap_pid = net_spawn(argv);
     net_sleep_ms(300);
     if (ap_pid > 0 && waitpid(ap_pid, NULL, WNOHANG) == 0) return true;
@@ -984,6 +1115,9 @@ void sl_net_airplay_stop(void)
     pthread_join(ap_thread, NULL);
     ap_thread_up = false;
     unlink(AP_FIFO);
+    if (ap_meta >= 0) close(ap_meta);
+    ap_meta = -1;
+    ap_meta_clean();
 }
 
 size_t sl_net_airplay_read(int16_t *dst, size_t frames)
@@ -1005,24 +1139,56 @@ uint32_t sl_net_airplay_idle_ms(void) { return net_ms() - ap_last_ms; }
 
 /* DLNA */
 /* A small UPnP MediaRenderer: SSDP discovery, a device description and the
- * three services, SOAP control. What a phone sends is downloaded to the card
- * and then played by Rockbox like any other file. */
+ * three services, SOAP control, events. What a phone sends comes down to the
+ * card and plays as soon as enough of it is here (sloppy_stream.h); the song
+ * after it comes next, and joins the list before this one ends. */
+#ifndef DLNA_PORT
 #define DLNA_PORT 49494
+#endif
 #define DLNA_QUEUE 8
+#define DL_ENDLESS (700LL << 20)            /* of something with no length: a radio station, a server that will not say */
+#define DL_COVER_MAX (3 << 20)
 
-static pthread_mutex_t dl_lock = PTHREAD_MUTEX_INITIALIZER;
+/* one thing a phone sent */
+struct dl_item {
+    unsigned no;                            /* its files' number; 0: there is none */
+    char uri[2048], meta[4096];             /* as sent; meta "" when it is longer than this */
+    char title[96], artist[96], album[96], art[1024];
+    char file[64];                          /* its name for Rockbox, once its kind is known */
+    const char *hint;                       /* its kind by its address and what the phone says */
+    long ms;
+    long long size;
+    struct sl_net_dl dl, cover;
+    int stream;
+    bool dl_on, cover_on, whole, failed, told;   /* told: handed to the Rockbox thread */
+    uint32_t from;
+};
+
+static pthread_mutex_t dl_lock = PTHREAD_MUTEX_INITIALIZER;    /* the queue, dl_state */
+static pthread_mutex_t dl_files = PTHREAD_MUTEX_INITIALIZER;   /* the two items and their files; taken before dl_lock */
 static struct sl_dlna_cmd dl_queue[DLNA_QUEUE];
 static int dl_qhead, dl_qtail;
 static struct sl_dlna_state dl_state;       /* from the Rockbox thread */
-static char dl_uri[1024], dl_meta[2048], dl_file[128], dl_title[96];
-static int dl_gen;                          /* bumps on every new URI */
+static struct dl_item dl_cur, dl_next;
+static unsigned dl_count, dl_before;        /* the last number given; the song before this one's */
+static bool dl_want, dl_heard;              /* the phone wants it to play; the player plays it */
+static long dl_seek_ms, dl_at_ms, dl_len_ms;   /* where to start; the last heard of it */
+static uint32_t dl_quiet, dl_load_at;
+static bool dl_muted;
+static int dl_loud;                         /* the volume before mute */
 static volatile bool net_card_held;         /* USB mode: no file on the card (sl_net_scrobble_hold) */
-static bool dl_downloading, dl_want_play, dl_have_file;
 static volatile bool dl_run;
 static pthread_t dl_thread;
 static bool dl_thread_up;
 static char dl_name[64], dl_uuid[48];
 static int dl_http = -1, dl_ssdp = -1;
+#if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
+int sl_net_dlna_test_port;                  /* the tests': on this computer alone, nothing announced */
+bool sl_net_test_full;                      /* no room for a song on the card */
+#else
+#define sl_net_dlna_test_port 0
+#define sl_net_test_full false
+#endif
 
 static void dl_push(int type, long value, const char *path, const char *title)
 {
@@ -1036,6 +1202,12 @@ static void dl_push(int type, long value, const char *path, const char *title)
         if (path) strncpy(c->path, path, sizeof c->path - 1);
         if (title) strncpy(c->title, title, sizeof c->title - 1);
         dl_qtail = (dl_qtail + 1) % DLNA_QUEUE;
+        /* a phone asks right after it told: what will be, until the Rockbox thread has done it */
+        if (type == SL_DLNA_STOP || type == SL_DLNA_LOAD) dl_state.playing = 0;
+        else if (type == SL_DLNA_PLAY) dl_state.playing = 1;
+        else if (type == SL_DLNA_PAUSE) dl_state.playing = 2;
+        else if (type == SL_DLNA_SEEK) dl_state.elapsed_ms = value;
+        else if (type == SL_DLNA_VOLUME) dl_state.volume = (int)value;
     }
     pthread_mutex_unlock(&dl_lock);
 }
@@ -1057,40 +1229,65 @@ bool sl_net_dlna_poll(struct sl_dlna_cmd *cmd)
 void sl_net_dlna_report(const struct sl_dlna_state *st)
 {
     pthread_mutex_lock(&dl_lock);
-    dl_state = *st;
+    if (dl_qhead == dl_qtail) dl_state = *st;   /* else it is from before what is asked for now */
     pthread_mutex_unlock(&dl_lock);
 }
 
-bool sl_net_dlna_busy(void) { return dl_downloading; }
+bool sl_net_dlna_busy(void) { return dl_cur.dl_on || dl_next.dl_on || (dl_want && !dl_heard); }
+
+/* the start tag of the first element of that name (no namespace), *end after its '>' */
+static const char *xml_find(const char *xml, const char *tag, const char **end)
+{
+    size_t tl = strlen(tag);
+    for (const char *p = xml; (p = strchr(p, '<')); p++)
+    {
+        const char *name = p + 1, *e = name + strcspn(name, " \t\r\n/>");
+        const char *colon = memchr(name, ':', (size_t)(e - name));
+        if (colon) name = colon + 1;
+        if (p[1] == '/' || (size_t)(e - name) != tl || strncmp(name, tag, tl)) continue;
+        char q = 0;
+        for (; *e && (q || *e != '>'); e++)
+            if (q ? *e == q : *e == '"' || *e == '\'') q = q ? 0 : *e;
+        if (!*e) return NULL;
+        *end = e + 1;
+        return p;
+    }
+    return NULL;
+}
 
 /* text between <tag ...> and </tag>, tag given without a namespace */
 static bool xml_arg(const char *xml, const char *tag, char *out, size_t n)
 {
-    char open1[64];
-    const char *p = xml;
+    const char *start, *end;
     out[0] = '\0';
-    snprintf(open1, sizeof open1, "%s>", tag);
-    while ((p = strstr(p, open1)))
+    if (!xml_find(xml, tag, &start)) return false;
+    if (start[-2] == '/') return true;     /* <tag/> */
+    for (end = strstr(start, "</"); end; end = strstr(end + 2, "</"))
     {
-        /* the character before is '<' or ':' (a prefix) */
-        if (p > xml && (p[-1] == '<' || p[-1] == ':'))
-        {
-            const char *start = p + strlen(open1);
-            const char *end = strstr(start, "</");
-            while (end)
-            {
-                const char *name = end + 2, *colon = strchr(name, ':'), *gt = strchr(name, '>');
-                if (colon && gt && colon < gt) name = colon + 1;
-                if (gt && !strncmp(name, tag, strlen(tag)) && name + strlen(tag) == gt) break;
-                end = strstr(end + 2, "</");
-            }
-            if (!end) return false;
-            size_t len = (size_t)(end - start) < n - 1 ? (size_t)(end - start) : n - 1;
-            memcpy(out, start, len);
-            out[len] = '\0';
-            return true;
-        }
-        p += strlen(open1);
+        const char *name = end + 2, *e = name + strcspn(name, " >"), *colon = memchr(name, ':', (size_t)(e - name));
+        if (colon) name = colon + 1;
+        if ((size_t)(e - name) == strlen(tag) && !strncmp(name, tag, strlen(tag))) break;
+    }
+    if (!end) return false;
+    size_t len = (size_t)(end - start) < n - 1 ? (size_t)(end - start) : n - 1;
+    memcpy(out, start, len);
+    out[len] = '\0';
+    return len == (size_t)(end - start);   /* false: cut short */
+}
+
+/* name="..." in the first <tag ...> */
+static bool xml_attr(const char *xml, const char *tag, const char *name, char *out, size_t n)
+{
+    const char *end, *p = xml_find(xml, tag, &end);
+    size_t nl = strlen(name);
+    out[0] = '\0';
+    for (; p && (p = strstr(p, name)) && p < end; p += nl)
+    {
+        if (!strchr(" \t\r\n:", p[-1]) || p[nl] != '=' || (p[nl + 1] != '"' && p[nl + 1] != '\'')) continue;
+        const char *v = p + nl + 2, *e = strchr(v, p[nl + 1]);
+        if (!e || e > end) return false;
+        snprintf(out, n, "%.*s", (int)(e - v), v);
+        return true;
     }
     return false;
 }
@@ -1103,6 +1300,24 @@ static void xml_unescape(char *s)
     for (char *i = s; *i; )
     {
         bool done = false;
+        if (*i == '&' && i[1] == '#')
+        {
+            char *e;
+            unsigned long c = i[2] == 'x' || i[2] == 'X' ? strtoul(i + 3, &e, 16) : strtoul(i + 2, &e, 10);
+            if (*e == ';' && c >= 0x20 && c < 0x110000 && (c < 0xd800 || c > 0xdfff))
+            {
+                /* never longer than what it was written as */
+                if (c < 0x80) *o++ = (char)c;
+                else
+                {
+                    int more = c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+                    *o++ = (char)((more == 1 ? 0xc0 : more == 2 ? 0xe0 : 0xf0) | c >> 6 * more);
+                    while (more--) *o++ = (char)(0x80 | (c >> 6 * more & 0x3f));
+                }
+                i = e + 1;
+                continue;
+            }
+        }
         if (*i == '&')
             for (unsigned k = 0; k < sizeof map / sizeof map[0]; k++)
                 if (!strncmp(i, map[k].e, strlen(map[k].e))) { *o++ = map[k].c; i += strlen(map[k].e); done = true; break; }
@@ -1111,12 +1326,15 @@ static void xml_unescape(char *s)
     *o = '\0';
 }
 
+/* escaped, whole or not at all */
 static size_t xml_escape(char *out, size_t n, const char *s)
 {
     size_t o = 0;
-    for (; s && *s && o + 7 < n; s++)
+    for (; s && *s; s++)
     {
         const char *r = *s == '<' ? "&lt;" : *s == '>' ? "&gt;" : *s == '&' ? "&amp;" : *s == '"' ? "&quot;" : NULL;
+        if ((unsigned char)*s < 0x20 && !strchr("\t\r\n", *s)) continue;   /* no XML may hold these */
+        if (o + 7 >= n) { o = 0; break; }
         if (r) { size_t l = strlen(r); memcpy(out + o, r, l); o += l; }
         else out[o++] = *s;
     }
@@ -1133,181 +1351,268 @@ static void hms(char *b, size_t n, long ms)
 static long parse_hms(const char *t)
 {
     long h = 0, m = 0; double s = 0;
-    if (sscanf(t, "%ld:%ld:%lf", &h, &m, &s) == 3) return (long)((h * 3600 + m * 60 + s) * 1000);
+    if (sscanf(t, "%ld:%ld:%lf", &h, &m, &s) == 3 && h >= 0 && h < 1000 && m >= 0 && s >= 0) return (long)((h * 3600 + m * 60 + s) * 1000);
     return -1;
 }
 
-/* ---- download: plain HTTP, redirects followed */
+/* ---- what kind of file it is: by its first bytes, else by its address and by what the phone or the server says */
+static const char *const dl_exts[] = { ".mp3", ".flac", ".ogg", ".opus", ".wav", ".m4a", ".aac", ".wma",
+                                       ".ape", ".aiff", ".aif", ".dsf", ".dff", ".mpc", ".wv", ".tta", NULL };
 static const char *dl_ext_for(const char *url, const char *ctype)
 {
-    static const char *exts[] = { ".mp3", ".flac", ".ogg", ".opus", ".wav", ".m4a", ".aac", ".wma",
-                                  ".ape", ".aiff", ".aif", ".dsf", ".dff", ".mpc", ".wv", NULL };
-    char path[512];
-    strncpy(path, url, sizeof path - 1);
-    path[sizeof path - 1] = '\0';
-    char *q = strpbrk(path, "?#");
-    if (q) *q = '\0';
-    size_t n = strlen(path);
-    for (int i = 0; exts[i]; i++)
+    size_t n = strcspn(url, "?#");
+    for (int i = 0; dl_exts[i]; i++)
     {
-        size_t e = strlen(exts[i]);
-        if (n > e && !strcasecmp(path + n - e, exts[i])) return exts[i];
+        size_t e = strlen(dl_exts[i]);
+        if (n > e && !strncasecmp(url + n - e, dl_exts[i], e)) return dl_exts[i];
     }
     static const struct { const char *type, *ext; } types[] = {
-        { "flac", ".flac" }, { "wav", ".wav" }, { "wave", ".wav" }, { "L16", ".wav" }, { "mp4", ".m4a" },
-        { "m4a", ".m4a" }, { "aac", ".aac" }, { "ogg", ".ogg" }, { "opus", ".opus" }, { "wma", ".wma" },
-        { "aiff", ".aiff" }, { "ape", ".ape" }, { "dsf", ".dsf" }, { "dff", ".dff" } };
+        { "flac", ".flac" }, { "wav", ".wav" }, { "mp4", ".m4a" }, { "m4a", ".m4a" }, { "aac", ".aac" }, { "adts", ".aac" },
+        { "opus", ".opus" }, { "ogg", ".ogg" }, { "wma", ".wma" }, { "aiff", ".aiff" }, { "ape", ".ape" },
+        { "dsf", ".dsf" }, { "dff", ".dff" } };
     for (unsigned i = 0; ctype && i < sizeof types / sizeof types[0]; i++)
         if (strcasestr(ctype, types[i].type)) return types[i].ext;
     return ".mp3";
 }
-
-/* Download url into file (a real path). Returns true when complete. */
-static bool dl_fetch(const char *url, const char *base, char *file, size_t filen, int gen)
+static const char *dl_ext_of(const unsigned char *b, size_t n, const char *hint)
 {
-    char cur[1024];
-    strncpy(cur, url, sizeof cur - 1);
-    cur[sizeof cur - 1] = '\0';
-    for (int hop = 0; hop < 8; hop++)   /* a GitHub release takes three (old repo name, latest, the file's store): four left none to spare */
+    static const struct { const char *is; int at; const char *ext; } heads[] = {
+        { "fLaC", 0, ".flac" }, { "OpusHead", 28, ".opus" }, { "OggS", 0, ".ogg" }, { "RIFF", 0, ".wav" }, { "FORM", 0, ".aiff" },
+        { "ftyp", 4, ".m4a" }, { "\x30\x26\xb2\x75", 0, ".wma" }, { "DSD ", 0, ".dsf" }, { "FRM8", 0, ".dff" },
+        { "MAC ", 0, ".ape" }, { "wvpk", 0, ".wv" }, { "MPCK", 0, ".mpc" }, { "MP+", 0, ".mpc" }, { "TTA1", 0, ".tta" } };
+    for (unsigned i = 0; i < sizeof heads / sizeof heads[0]; i++)
     {
-        if (strncasecmp(cur, "http://", 7)) return false;   /* https needs TLS; phones on a LAN use http */
-        for (const char *q = cur; *q; q++) if ((unsigned char)*q <= 0x20 || *q == 0x7f) return false;   /* no second line in our request */
-        char host[256], port[8] = "80";
-        const char *h = cur + 7, *slash = strchr(h, '/');
-        size_t hl = slash ? (size_t)(slash - h) : strlen(h);
-        if (hl >= sizeof host) return false;
-        memcpy(host, h, hl); host[hl] = '\0';
-        char *colon = strrchr(host, ':');
-        if (colon && !strchr(host, ']')) { strncpy(port, colon + 1, sizeof port - 1); *colon = '\0'; }
-        const char *path = slash ? slash : "/";
-        struct addrinfo hints, *ai;
-        memset(&hints, 0, sizeof hints);
-        hints.ai_socktype = SOCK_STREAM;
-        if (getaddrinfo(host, port, &hints, &ai)) return false;
-        /* a cast comes from a phone or server on the network, never from the
-         * player itself: its own services are not for a stranger to reach
-         * through us */
-        bool self = ai->ai_family == AF_INET ? (ntohl(((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr) >> 24) == 127
-                  : ai->ai_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr);
-        if (self) { freeaddrinfo(ai); return false; }
-        int s = socket(ai->ai_family, SOCK_STREAM, 0);
-        struct timeval tv = { 15, 0 };
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-        /* 8 s to answer, and not past a newer song: a blocking connect to a
-         * host that never answers held each SetAVTransportURI's thread two
-         * minutes, and anyone on the network could pile them up */
-        int r = -1, err = 0, ready = 0;
-        socklen_t el = sizeof err;
-        if (s >= 0)
-        {
-            fcntl(s, F_SETFL, O_NONBLOCK);
-            r = connect(s, ai->ai_addr, ai->ai_addrlen);
-            struct pollfd pw = { s, POLLOUT, 0 };
-            for (int t = 0; r < 0 && errno == EINPROGRESS && t < 16 && gen == dl_gen && !ready; t++) ready = poll(&pw, 1, 500) == 1;
-            if (r < 0 && ready && !getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) && !err) r = 0;
-            fcntl(s, F_SETFL, 0);
-        }
-        if (s < 0 || r) { if (s >= 0) close(s); freeaddrinfo(ai); return false; }
-        freeaddrinfo(ai);
-        char req[1400];
-        int rl = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: GabagoolOS\r\n"
-                          "Accept: */*\r\nConnection: close\r\n\r\n", path, host);
-        if (rl <= 0 || rl >= (int)sizeof req || send(s, req, (size_t)rl, MSG_NOSIGNAL) != rl) { close(s); return false; }
-        /* headers */
-        static char head[8192];
-        size_t hn = 0;
-        char *body = NULL;
-        while (hn < sizeof head - 1)
-        {
-            ssize_t r = recv(s, head + hn, sizeof head - 1 - hn, 0);
-            if (r <= 0) break;
-            hn += (size_t)r;
-            head[hn] = '\0';
-            if ((body = strstr(head, "\r\n\r\n"))) { body += 4; break; }
-        }
-        if (!body) { close(s); return false; }
-        int code = 0;
-        sscanf(head, "HTTP/%*s %d", &code);
-        char ctype[128] = "", location[1024] = "";
-        for (char *line = strstr(head, "\r\n"); line && line + 2 < body; line = strstr(line + 2, "\r\n"))
-        {
-            char *l = line + 2, *e = strstr(l, "\r\n");
-            size_t len = e ? (size_t)(e - l) : 0;
-            if (!strncasecmp(l, "Content-Type:", 13) && len - 13 < sizeof ctype)
-            { memcpy(ctype, l + 13, len - 13); ctype[len - 13] = '\0'; }
-            if (!strncasecmp(l, "Location:", 9) && len - 9 < sizeof location)
-            { const char *v = l + 9; while (*v == ' ') v++; size_t vl = (size_t)(e - v); memcpy(location, v, vl); location[vl] = '\0'; }
-        }
-        if (code >= 300 && code < 400 && location[0])
-        {
-            close(s);
-            if (location[0] == '/')
-            {
-                char tmp[1024];
-                snprintf(tmp, sizeof tmp, "http://%s%s%s%s", host, strcmp(port, "80") ? ":" : "", strcmp(port, "80") ? port : "", location);
-                strncpy(cur, tmp, sizeof cur - 1);
-            }
-            else strncpy(cur, location, sizeof cur - 1);
-            continue;
-        }
-        if (code != 200) { close(s); return false; }
-        snprintf(file, filen, "%s%s", base, dl_ext_for(url, ctype));
-        char real[512];
-        snprintf(real, sizeof real, "%s%s", net_root(), file);
-        if (net_card_held) { close(s); return false; }   /* USB mode: the card is the computer's */
-        int fd = open(real, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd < 0) { close(s); return false; }
-        bool ok = true;
-        size_t first = hn - (size_t)(body - head), total = first;
-        if (first && write(fd, body, first) != (ssize_t)first) ok = false;
-        static char chunk[16384];
-        while (ok && dl_run && gen == dl_gen && !net_card_held)
-        {
-            ssize_t r = recv(s, chunk, sizeof chunk, 0);
-            if (r < 0) { ok = false; break; }
-            if (r == 0) break;
-            if (write(fd, chunk, (size_t)r) != r) ok = false;
-            total += (size_t)r;
-            if (total > (size_t)700 << 20) ok = false;          /* a runaway stream */
-        }
-        close(fd);
-        close(s);
-        if (gen != dl_gen || !dl_run || net_card_held) ok = false;
-        if (!ok || !total) unlink(real);
-        return ok && total;
+        size_t l = strlen(heads[i].is);
+        if ((size_t)heads[i].at + l <= n && !memcmp(b + heads[i].at, heads[i].is, l)) return heads[i].ext;
     }
-    return false;
+    if (n >= 3 && !memcmp(b, "ID3", 3)) return !strcmp(hint, ".flac") || !strcmp(hint, ".aac") || !strcmp(hint, ".tta") ? hint : ".mp3";
+    if (n >= 2 && b[0] == 0xff && (b[1] & 0xf6) == 0xf0) return ".aac";
+    if (n >= 2 && b[0] == 0xff && (b[1] & 0xe0) == 0xe0) return ".mp3";
+    if (!n || *b == '<' || *b == '#' || *b == '{') return NULL;   /* a page, a playlist, an error's words */
+    return hint;
 }
 
-static void *dl_download(void *arg)
+/* ---- the two items: the server's thread, under dl_files */
+static bool dl_real(char *out, size_t n, unsigned no, const char *ext)
 {
-    int gen = (int)(intptr_t)arg;
-    char url[1024], meta[2048], title[96] = "", file[128];
+    const char *root = net_root();
+    return root && snprintf(out, n, "%s" SL_CAST_DIR "/cast-%u%s", root, no, ext) < (int)n;
+}
+
+/* the files of songs that are over: not this one's, the next one's, the one before (the player can go back to it) */
+static void dl_sweep(void)
+{
+    char dir[400], path[700];
+    if (net_card_held || !net_root()) return;
+    snprintf(dir, sizeof dir, "%s" SL_CAST_DIR, net_root());
     pthread_mutex_lock(&dl_lock);
-    strcpy(url, dl_uri);
-    strcpy(meta, dl_meta);
+    unsigned plays = dl_state.no;
     pthread_mutex_unlock(&dl_lock);
-    xml_unescape(meta);
-    if (xml_arg(meta, "title", title, sizeof title)) xml_unescape(title);
-    /* two names in turn, so the file playing now is never overwritten */
-    char base[64];
-    snprintf(base, sizeof base, SL_CAST_DIR "/cast-%d", gen & 1);
-    bool ok = dl_fetch(url, base, file, sizeof file, gen);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d)); )
+    {
+        if (strncmp(e->d_name, "cast-", 5)) continue;
+        unsigned no = (unsigned)strtoul(e->d_name + 5, NULL, 10);
+        if (no && (no == dl_cur.no || no == dl_next.no || no == dl_before || no == plays)) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        unlink(path);
+    }
+    closedir(d);
+}
+
+static void dl_drop(struct dl_item *it)
+{
+    if (it->dl_on) { sl_net_dl_stop(&it->dl); sl_stream_let_go(it->stream); }   /* what is here still plays */
+    if (it->cover_on) sl_net_dl_stop(&it->cover);
+    memset(it, 0, sizeof *it);
+}
+
+/* no second line in our request */
+static bool dl_one_line(const char *u)
+{
+    for (; *u; u++) if ((unsigned char)*u <= 0x20 || *u == 0x7f) return false;
+    return true;
+}
+static void dl_set(struct dl_item *it, const char *uri, char *meta)
+{
+    char v[64], kind[160];
+    dl_drop(it);
+    it->no = ++dl_count;
+    snprintf(it->uri, sizeof it->uri, "%s", uri);
+    if (strlen(meta) < sizeof it->meta) strcpy(it->meta, meta);
+    xml_arg(meta, "title", it->title, sizeof it->title);
+    if (!xml_arg(meta, "artist", it->artist, sizeof it->artist) && !it->artist[0]) xml_arg(meta, "creator", it->artist, sizeof it->artist);
+    xml_arg(meta, "album", it->album, sizeof it->album);
+    if (!xml_arg(meta, "albumArtURI", it->art, sizeof it->art)) it->art[0] = '\0';
+    xml_unescape(it->title); xml_unescape(it->artist); xml_unescape(it->album); xml_unescape(it->art);
+    if (!dl_one_line(it->art)) it->art[0] = '\0';
+    if (xml_attr(meta, "res", "duration", v, sizeof v) && parse_hms(v) > 0) it->ms = parse_hms(v);
+    if (xml_attr(meta, "res", "size", v, sizeof v)) it->size = atoll(v);
+    xml_attr(meta, "res", "protocolInfo", kind, sizeof kind);
+    it->hint = dl_ext_for(uri, kind);
+}
+
+/* the next one is the one now */
+static void dl_turn(void)
+{
+    dl_before = dl_cur.no;
+    dl_drop(&dl_cur);
+    dl_cur = dl_next;
+    memset(&dl_next, 0, sizeof dl_next);
+    dl_seek_ms = dl_at_ms = dl_len_ms = 0;
+    dl_quiet = 0;
+    dl_sweep();
+}
+
+static void dl_fail(struct dl_item *it, const char *why)
+{
+    char real[512];
+    sl_log("dlna: song %u did not come: %s", it->no, why);
+    sl_stream_end(it->stream, false);
+    if (!net_card_held && dl_real(real, sizeof real, it->no, ".part")) unlink(real);
+    it->dl_on = false;
+    it->failed = true;
+}
+
+static bool dl_named(struct dl_item *it, const char *part, bool all)
+{
+    unsigned char b[64];
+    int fd = open(part, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd >= 0 ? pread(fd, b, sizeof b, 0) : -1;
+    if (fd >= 0) close(fd);
+    if (n < 0 || (!all && n < (ssize_t)sizeof b)) return true;   /* not yet */
+    const char *ext = dl_ext_of(b, (size_t)n, it->hint);
+    if (!ext) return false;
+    snprintf(it->file, sizeof it->file, SL_CAST_DIR "/cast-%u%s", it->no, ext);
+    sl_stream_name(it->stream, it->file);
+    return true;
+}
+
+/* one step of its way here. Never waits */
+static void dl_pull(struct dl_item *it)
+{
+    char part[512], real[512];
+    struct stat st;
+    if (!it->no || it->failed || net_card_held || !dl_real(part, sizeof part, it->no, ".part")) return;
+    if (!it->dl_on && !it->whole)
+    {
+        char song[64];
+        struct sl_stream_words w = { it->title, it->artist, it->album };
+        struct sl_net_song how = { .least = it->size > 0 ? it->size / 10 * 9 : 0, .any_host = true, .not_self = !sl_net_dlna_test_port };
+        dl_sweep();
+        snprintf(song, sizeof song, SL_CAST_DIR "/cast-%u%s", it->no, it->hint);
+        snprintf(real, sizeof real, SL_CAST_DIR "/cast-%u.part", it->no);
+        it->file[0] = '\0';
+        it->from = net_ms();
+        it->stream = how.id = sl_stream_begin(song, part, real, -1, it->size, (uint32_t)it->ms, &w);
+        it->dl_on = it->stream && sl_net_dl_start_song(&it->dl, it->uri, NULL, part, &how);
+        if (!it->dl_on) { dl_fail(it, "it could not start"); return; }
+        how.id = 0;
+        if (!it->cover_on && it->art[0] && dl_real(real, sizeof real, it->no, ".pic"))
+            it->cover_on = sl_net_dl_start_song(&it->cover, it->art, NULL, real, &how);
+        return;
+    }
+    if (it->cover_on && dl_real(real, sizeof real, it->no, ".pic"))
+    {
+        int r = sl_net_dl_poll(&it->cover);
+        if (!r && (net_ms() - it->from > 20000 || (!stat(real, &st) && st.st_size > DL_COVER_MAX))) { sl_net_dl_stop(&it->cover); r = -1; }
+        if (r)
+        {
+            unsigned char b[3] = { 0, 0, 0 };
+            char pic[512];
+            int fd = open(real, O_RDONLY | O_CLOEXEC);
+            bool jpg = fd >= 0 && pread(fd, b, 3, 0) == 3 && !memcmp(b, "\xff\xd8\xff", 3);
+            if (fd >= 0) close(fd);
+            it->cover_on = false;
+            if (r != 200 || !jpg || !dl_real(pic, sizeof pic, it->no, ".jpg") || rename(real, pic)) unlink(real);
+        }
+    }
+    if (!it->dl_on) return;
+    int r = sl_net_dl_poll(&it->dl);
+    if (!r && sl_stream_known(it->stream) < 0 && !stat(part, &st) && st.st_size > DL_ENDLESS) { sl_net_dl_stop(&it->dl); r = 200; }
+    bool ok = r == 0 || r == 200 || r == 206;
+    if (ok && !it->file[0] && !dl_named(it, part, r != 0)) { sl_net_dl_stop(&it->dl); dl_fail(it, "it is no song"); return; }
+    if (!r) return;
+    if (!ok)
+    {
+        char b[32];
+        snprintf(b, sizeof b, "answer %d", r);   /* not from whom: logs go in reports */
+        dl_fail(it, it->dl.full ? "the card is full" : b);
+        return;
+    }
+    if (!it->file[0]) { dl_fail(it, "nothing came"); return; }
+    sl_stream_end(it->stream, true);        /* before its file takes its own name */
+    snprintf(real, sizeof real, "%s%s", net_root(), it->file);
+    if (rename(part, real)) { dl_fail(it, "the card could not be written"); return; }
+    it->dl_on = false;
+    it->whole = true;
+}
+
+static bool dl_ready(const struct dl_item *it)
+{
+    return it->no && !it->failed && it->file[0] && (it->whole || sl_stream_ready(it->stream)) &&
+           (!it->cover_on || net_ms() - it->from > 1500);   /* Now Playing looks for the cover as the song starts */
+}
+
+/* what the player does, what comes, and what is to play now */
+static void dl_step(void)
+{
+    uint32_t now = net_ms();
     pthread_mutex_lock(&dl_lock);
-    if (gen == dl_gen)
-    {
-        dl_downloading = false;
-        dl_have_file = ok;
-        if (ok) { strcpy(dl_file, file); strcpy(dl_title, title); }
-    }
-    bool play = dl_want_play;
+    struct sl_dlna_state st = dl_state;
+    bool asked = dl_qhead != dl_qtail;      /* the Rockbox thread has not done it all yet */
     pthread_mutex_unlock(&dl_lock);
-    if (gen == dl_gen)
+    if (st.playing && dl_next.no && dl_next.told && st.no == dl_next.no)
     {
-        if (ok && play) dl_push(SL_DLNA_LOAD, 1, file, title);   /* else wait for Play */
-        else dl_push(SL_DLNA_STOP, 0, NULL, NULL);
+        dl_turn();                          /* one ran into the next */
+        dl_heard = dl_want = true;
     }
-    return NULL;
+    if (st.playing && dl_cur.no && dl_cur.told && st.no == dl_cur.no)
+    {
+        dl_heard = true;
+        dl_quiet = 0;
+        dl_at_ms = st.elapsed_ms;
+        dl_len_ms = st.length_ms;
+    }
+    else if (dl_heard && !asked)
+    {
+        if (st.other) dl_heard = dl_want = dl_cur.told = dl_next.told = false;   /* the player's own music now */
+        else if (!dl_quiet) dl_quiet = now | 1;
+        else if (now - dl_quiet >= 600)
+        {
+            bool end = dl_len_ms <= 0 || dl_at_ms + 6000 >= dl_len_ms || dl_cur.failed;   /* else it was stopped on the player */
+            dl_heard = dl_cur.told = false;
+            dl_quiet = 0;
+            if (end && dl_want && dl_next.no && !dl_next.failed) { dl_turn(); dl_cur.told = false; }   /* it plays once it is here */
+            else { dl_want = false; dl_at_ms = 0; }
+        }
+    }
+    if (dl_muted && !asked && st.volume > 0) dl_muted = false;   /* turned up on the player */
+    dl_pull(&dl_cur);
+    if (dl_cur.whole || dl_cur.failed) dl_pull(&dl_next);
+    if (dl_want && !dl_heard && dl_cur.no)
+    {
+        if (!dl_cur.failed && dl_cur.told && now - dl_load_at > 10000) { dl_cur.failed = true; dl_cur.told = false; }   /* the player cannot play it */
+        if (dl_cur.failed)
+        {
+            dl_want = false;
+            dl_push(SL_DLNA_LOAD, dl_cur.dl.full, NULL, NULL);
+        }
+        else if (!dl_cur.told && dl_ready(&dl_cur))
+        {
+            dl_push(SL_DLNA_LOAD, dl_seek_ms, dl_cur.file, dl_cur.title);
+            dl_cur.told = true;
+            dl_load_at = now;
+            dl_at_ms = dl_seek_ms;
+            dl_seek_ms = 0;
+        }
+    }
+    if (dl_heard && !dl_quiet && !dl_next.told && dl_ready(&dl_next))
+    {
+        dl_push(SL_DLNA_NEXT, 0, dl_next.file, dl_next.title);
+        dl_next.told = true;
+    }
 }
 
 /* ---- descriptions */
@@ -1315,14 +1620,19 @@ static void *dl_download(void *arg)
 #define RCS "urn:schemas-upnp-org:service:RenderingControl:1"
 #define CMS "urn:schemas-upnp-org:service:ConnectionManager:1"
 #define RENDERER "urn:schemas-upnp-org:device:MediaRenderer:1"
-#define SINK "http-get:*:audio/mpeg:*,http-get:*:audio/mp3:*,http-get:*:audio/flac:*,http-get:*:audio/x-flac:*," \
-             "http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/wave:*,http-get:*:audio/mp4:*," \
-             "http-get:*:audio/x-m4a:*,http-get:*:audio/aac:*,http-get:*:audio/ogg:*,http-get:*:audio/x-ms-wma:*," \
-             "http-get:*:audio/aiff:*,http-get:*:audio/x-aiff:*,http-get:*:audio/ape:*,http-get:*:audio/dsf:*"
+#define SINK "http-get:*:audio/mpeg:*,http-get:*:audio/mp3:*,http-get:*:audio/x-mp3:*,http-get:*:audio/flac:*,http-get:*:audio/x-flac:*," \
+             "http-get:*:application/flac:*,http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/wave:*," \
+             "http-get:*:audio/mp4:*,http-get:*:audio/x-m4a:*,http-get:*:audio/m4a:*,http-get:*:audio/aac:*,http-get:*:audio/x-aac:*," \
+             "http-get:*:audio/aacp:*,http-get:*:audio/vnd.dlna.adts:*,http-get:*:audio/ogg:*,http-get:*:application/ogg:*," \
+             "http-get:*:audio/x-ogg:*,http-get:*:audio/opus:*,http-get:*:audio/x-ms-wma:*,http-get:*:audio/aiff:*," \
+             "http-get:*:audio/x-aiff:*,http-get:*:audio/ape:*,http-get:*:audio/x-ape:*,http-get:*:audio/x-monkeys-audio:*," \
+             "http-get:*:audio/x-wavpack:*,http-get:*:audio/x-musepack:*,http-get:*:audio/dsf:*,http-get:*:audio/x-dsf:*," \
+             "http-get:*:audio/dff:*,http-get:*:audio/x-dff:*,http-get:*:audio/dsd:*,http-get:*:audio/x-dsd:*"
 
 /* Actions as "Name:in Arg Var,out Arg Var;..." and variables as "Var:type,..." */
 static const char avt_actions[] =
     "SetAVTransportURI:in InstanceID A_ARG_TYPE_InstanceID,in CurrentURI AVTransportURI,in CurrentURIMetaData AVTransportURIMetaData;"
+    "SetNextAVTransportURI:in InstanceID A_ARG_TYPE_InstanceID,in NextURI NextAVTransportURI,in NextURIMetaData NextAVTransportURIMetaData;"
     "GetMediaInfo:in InstanceID A_ARG_TYPE_InstanceID,out NrTracks NumberOfTracks,out MediaDuration CurrentMediaDuration,"
     "out CurrentURI AVTransportURI,out CurrentURIMetaData AVTransportURIMetaData,out NextURI NextAVTransportURI,"
     "out NextURIMetaData NextAVTransportURIMetaData,out PlayMedium PlaybackStorageMedium,out RecordMedium RecordStorageMedium,"
@@ -1439,17 +1749,35 @@ static size_t device_xml(char *o, size_t n)
 }
 
 /* ---- SOAP */
-static const char *transport_state(void)
+static const char *transport_state(const struct sl_dlna_state *st)
 {
-    if (dl_downloading) return "TRANSITIONING";
-    if (!dl_have_file) return "NO_MEDIA_PRESENT";
-    return dl_state.playing == 1 ? "PLAYING" : dl_state.playing == 2 ? "PAUSED_PLAYBACK" : "STOPPED";
+    if (!dl_cur.no) return "NO_MEDIA_PRESENT";
+    if (!dl_heard) return dl_want ? "TRANSITIONING" : "STOPPED";
+    return st->playing == 2 ? "PAUSED_PLAYBACK" : sl_stream_waits() ? "TRANSITIONING" : "PLAYING";
+}
+static const char *transport_status(void) { return dl_cur.failed && !dl_heard ? "ERROR_OCCURRED" : "OK"; }
+static long dl_length(const struct sl_dlna_state *st) { return dl_heard && st->length_ms > 0 ? st->length_ms : dl_cur.ms; }
+
+/* an address and what the phone says of it, from an action's arguments */
+static bool dl_sent(const char *body, const char *uri_arg, const char *meta_arg, char *uri, size_t un, char *meta, size_t mn)
+{
+    if (!xml_arg(body, uri_arg, uri, un) && uri[0]) return false;      /* longer than any we could ask for */
+    if (!xml_arg(body, meta_arg, meta, mn)) meta[0] = '\0';
+    xml_unescape(uri);
+    xml_unescape(meta);
+    if (!dl_one_line(uri)) return false;
+    return !uri[0] || !strncasecmp(uri, "http://", 7) || !strncasecmp(uri, "https://", 8);
+}
+static bool dl_same(const struct dl_item *it, const char *uri, const char *meta)
+{
+    return it->no && !it->failed && !strcmp(it->uri, uri) && (!strcmp(it->meta, meta) || strlen(meta) >= sizeof it->meta);
 }
 
-/* Handle one action; the reply's arguments go into args. False = no such action. */
-static bool soap_action(const char *service, const char *action, const char *body, char *args, size_t n)
+/* Handle one action; the reply's arguments go into args. 0, or UPnP's number for what is wrong. */
+static int soap_action(const char *service, const char *action, const char *body, char *args, size_t n)
 {
-    char v[1024], t1[16], t2[16], uri[1100];
+    static char uri[2048], meta[16384], e1[4200], e2[6144], e3[4200], e4[6144];
+    char v[64], t1[16], t2[16];
     args[0] = '\0';
     pthread_mutex_lock(&dl_lock);
     struct sl_dlna_state st = dl_state;
@@ -1458,65 +1786,93 @@ static bool soap_action(const char *service, const char *action, const char *bod
     {
         if (!strcmp(action, "SetAVTransportURI"))
         {
-            char cur[1024], md[2048];
-            xml_arg(body, "CurrentURI", cur, sizeof cur);
-            xml_unescape(cur);
-            xml_arg(body, "CurrentURIMetaData", md, sizeof md);
-            pthread_mutex_lock(&dl_lock);
-            strcpy(dl_uri, cur);
-            strcpy(dl_meta, md);
-            int gen = ++dl_gen;
-            dl_downloading = true;
-            dl_have_file = false;
-            dl_want_play = false;
-            pthread_mutex_unlock(&dl_lock);
-            dl_push(SL_DLNA_STOP, 0, NULL, NULL);
-            pthread_t t;
-            if (pthread_create(&t, NULL, dl_download, (void *)(intptr_t)gen) == 0) pthread_detach(t);
-            else dl_downloading = false;
+            if (!dl_sent(body, "CurrentURI", "CurrentURIMetaData", uri, sizeof uri, meta, sizeof meta)) return 716;
+            dl_want = dl_heard && st.playing == 1;    /* the state stays as it is: it was playing, so this one will */
+            if (dl_heard) dl_push(SL_DLNA_STOP, 0, NULL, NULL);
+            if (!uri[0]) { dl_before = dl_cur.no; dl_drop(&dl_cur); }
+            else if (dl_same(&dl_next, uri, meta)) dl_turn();          /* on its way here already */
+            else if (!dl_same(&dl_cur, uri, meta)) { dl_before = dl_cur.no; dl_set(&dl_cur, uri, meta); }
+            if (dl_next.no) dl_drop(&dl_next);
+            dl_heard = dl_cur.told = false;
+            dl_seek_ms = dl_at_ms = dl_len_ms = 0;
+            dl_quiet = 0;
+        }
+        else if (!strcmp(action, "SetNextAVTransportURI"))
+        {
+            if (!dl_sent(body, "NextURI", "NextURIMetaData", uri, sizeof uri, meta, sizeof meta)) return 716;
+            if (dl_next.no && dl_same(&dl_next, uri, meta)) return 0;
+            if (dl_next.told) dl_push(SL_DLNA_NEXT, 0, NULL, NULL);    /* out of the list again */
+            if (uri[0]) dl_set(&dl_next, uri, meta);
+            else dl_drop(&dl_next);
         }
         else if (!strcmp(action, "Play"))
         {
-            pthread_mutex_lock(&dl_lock);
-            dl_want_play = true;
-            bool ready = !dl_downloading && dl_have_file;
-            char file[128], title[96];
-            strcpy(file, dl_file);
-            strcpy(title, dl_title);
-            pthread_mutex_unlock(&dl_lock);
-            if (ready && st.playing == 2) dl_push(SL_DLNA_PLAY, 0, NULL, NULL);
-            else if (ready && st.playing == 0) dl_push(SL_DLNA_LOAD, 1, file, title);
+            if (!dl_cur.no) return 701;
+            if (dl_cur.failed && !dl_heard) { dl_cur.failed = dl_cur.whole = false; dl_cur.told = false; }   /* once more */
+            if (dl_heard && st.playing == 2) dl_push(SL_DLNA_PLAY, 0, NULL, NULL);
+            dl_want = true;
         }
-        else if (!strcmp(action, "Pause")) dl_push(SL_DLNA_PAUSE, 0, NULL, NULL);
-        else if (!strcmp(action, "Stop")) { dl_want_play = false; dl_push(SL_DLNA_STOP, 0, NULL, NULL); }
+        else if (!strcmp(action, "Pause"))
+        {
+            if (!dl_cur.no) return 701;
+            if (dl_heard) dl_push(SL_DLNA_PAUSE, 0, NULL, NULL);
+            else if (!dl_cur.told) dl_want = false;
+        }
+        else if (!strcmp(action, "Stop"))
+        {
+            dl_want = dl_heard = dl_cur.told = dl_next.told = false;
+            dl_seek_ms = dl_at_ms = 0;
+            dl_quiet = 0;
+            dl_push(SL_DLNA_STOP, 0, NULL, NULL);
+        }
         else if (!strcmp(action, "Seek"))
         {
+            xml_arg(body, "Unit", v, sizeof v);
+            bool time = !strcmp(v, "REL_TIME") || !strcmp(v, "ABS_TIME");
+            if (!time && strcmp(v, "TRACK_NR")) return 710;
+            if (!dl_cur.no) return 701;
             xml_arg(body, "Target", v, sizeof v);
-            long ms = parse_hms(v);
-            if (ms >= 0) dl_push(SL_DLNA_SEEK, ms, NULL, NULL);
+            long ms = time ? parse_hms(v) : atoi(v) == 1 ? 0 : -1, len = dl_length(&st);
+            if (ms < 0 || (len > 0 && ms > len)) return 711;
+            if (dl_heard) dl_push(SL_DLNA_SEEK, ms, NULL, NULL);
+            else dl_seek_ms = ms;                                      /* it starts there */
         }
-        else if (!strcmp(action, "Next") || !strcmp(action, "Previous")) {}
+        else if (!strcmp(action, "Next"))
+        {
+            if (!dl_next.no) return 711;
+            dl_turn();
+            dl_heard = dl_cur.told = false;
+            dl_want = true;
+        }
+        else if (!strcmp(action, "Previous"))
+        {
+            if (!dl_cur.no) return 701;
+            if (dl_heard) dl_push(SL_DLNA_SEEK, 0, NULL, NULL);
+            else dl_seek_ms = 0;
+        }
         else if (!strcmp(action, "GetTransportInfo"))
             snprintf(args, n, "<CurrentTransportState>%s</CurrentTransportState>"
-                     "<CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>", transport_state());
+                     "<CurrentTransportStatus>%s</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>", transport_state(&st), transport_status());
         else if (!strcmp(action, "GetPositionInfo") || !strcmp(action, "GetMediaInfo"))
         {
-            hms(t1, sizeof t1, st.length_ms);
-            hms(t2, sizeof t2, st.elapsed_ms);
-            pthread_mutex_lock(&dl_lock);
-            xml_escape(uri, sizeof uri, dl_uri);
-            pthread_mutex_unlock(&dl_lock);
-            /* dl_meta is still escaped as it arrived, which is how it goes back */
+            hms(t1, sizeof t1, dl_length(&st));
+            hms(t2, sizeof t2, dl_heard ? (st.playing ? st.elapsed_ms : dl_at_ms) : dl_want && dl_cur.told ? dl_at_ms : dl_seek_ms);
+            xml_escape(e1, sizeof e1, dl_cur.uri);
+            xml_escape(e2, sizeof e2, dl_cur.meta);
             if (!strcmp(action, "GetPositionInfo"))
                 snprintf(args, n, "<Track>%d</Track><TrackDuration>%s</TrackDuration><TrackMetaData>%s</TrackMetaData>"
                          "<TrackURI>%s</TrackURI><RelTime>%s</RelTime><AbsTime>%s</AbsTime>"
                          "<RelCount>2147483647</RelCount><AbsCount>2147483647</AbsCount>",
-                         uri[0] ? 1 : 0, t1, dl_meta, uri, t2, t2);
+                         dl_cur.no ? 1 : 0, t1, e2, e1, t2, t2);
             else
+            {
+                xml_escape(e3, sizeof e3, dl_next.uri);
+                xml_escape(e4, sizeof e4, dl_next.meta);
                 snprintf(args, n, "<NrTracks>%d</NrTracks><MediaDuration>%s</MediaDuration><CurrentURI>%s</CurrentURI>"
-                         "<CurrentURIMetaData>%s</CurrentURIMetaData><NextURI></NextURI><NextURIMetaData></NextURIMetaData>"
+                         "<CurrentURIMetaData>%s</CurrentURIMetaData><NextURI>%s</NextURI><NextURIMetaData>%s</NextURIMetaData>"
                          "<PlayMedium>NETWORK</PlayMedium><RecordMedium>NOT_IMPLEMENTED</RecordMedium>"
-                         "<WriteStatus>NOT_IMPLEMENTED</WriteStatus>", uri[0] ? 1 : 0, t1, uri, dl_meta);
+                         "<WriteStatus>NOT_IMPLEMENTED</WriteStatus>", dl_cur.no ? 1 : 0, t1, e1, e2, e3, e4);
+            }
         }
         else if (!strcmp(action, "GetDeviceCapabilities"))
             snprintf(args, n, "<PlayMedia>NETWORK</PlayMedia><RecMedia>NOT_IMPLEMENTED</RecMedia>"
@@ -1524,25 +1880,34 @@ static bool soap_action(const char *service, const char *action, const char *bod
         else if (!strcmp(action, "GetTransportSettings"))
             snprintf(args, n, "<PlayMode>NORMAL</PlayMode><RecQualityMode>NOT_IMPLEMENTED</RecQualityMode>");
         else if (!strcmp(action, "GetCurrentTransportActions"))
-            snprintf(args, n, "<Actions>Play,Pause,Stop,Seek</Actions>");
-        else return false;
-        return true;
+            snprintf(args, n, "<Actions>%s%s</Actions>", dl_cur.no ? "Play,Pause,Stop,Seek" : "", dl_next.no ? ",Next" : "");
+        else return 401;
+        return 0;
     }
     if (!strcmp(service, RCS))
     {
-        if (!strcmp(action, "GetVolume")) snprintf(args, n, "<CurrentVolume>%d</CurrentVolume>", st.volume);
+        if (!strcmp(action, "GetVolume")) snprintf(args, n, "<CurrentVolume>%d</CurrentVolume>", dl_muted ? dl_loud : st.volume);
         else if (!strcmp(action, "SetVolume"))
         {
             xml_arg(body, "DesiredVolume", v, sizeof v);
             int vol = atoi(v);
+            dl_muted = false;
             dl_push(SL_DLNA_VOLUME, vol < 0 ? 0 : vol > 100 ? 100 : vol, NULL, NULL);
         }
-        else if (!strcmp(action, "GetMute")) snprintf(args, n, "<CurrentMute>0</CurrentMute>");
-        else if (!strcmp(action, "SetMute")) {}
+        else if (!strcmp(action, "GetMute")) snprintf(args, n, "<CurrentMute>%d</CurrentMute>", dl_muted);
+        else if (!strcmp(action, "SetMute"))
+        {
+            xml_arg(body, "DesiredMute", v, sizeof v);
+            bool on = v[0] == '1' || !strcasecmp(v, "true") || !strcasecmp(v, "yes");
+            if (on == dl_muted || !dl_heard) return 0;                 /* a phone turns down its own song only */
+            if (on) dl_loud = st.volume;
+            dl_muted = on;
+            dl_push(SL_DLNA_VOLUME, on ? 0 : dl_loud, NULL, NULL);
+        }
         else if (!strcmp(action, "ListPresets")) snprintf(args, n, "<CurrentPresetNameList>FactoryDefaults</CurrentPresetNameList>");
         else if (!strcmp(action, "SelectPreset")) {}
-        else return false;
-        return true;
+        else return 401;
+        return 0;
     }
     if (!strcmp(service, CMS))
     {
@@ -1552,10 +1917,10 @@ static bool soap_action(const char *service, const char *action, const char *bod
             snprintf(args, n, "<RcsID>0</RcsID><AVTransportID>0</AVTransportID><ProtocolInfo></ProtocolInfo>"
                      "<PeerConnectionManager></PeerConnectionManager><PeerConnectionID>-1</PeerConnectionID>"
                      "<Direction>Input</Direction><Status>OK</Status>");
-        else return false;
-        return true;
+        else return 401;
+        return 0;
     }
-    return false;
+    return 401;
 }
 
 static void http_send(int c, const char *status, const char *ctype, const char *body, size_t len, const char *extra)
@@ -1565,6 +1930,207 @@ static void http_send(int c, const char *status, const char *ctype, const char *
                       "Server: Linux/1.0 UPnP/1.0 GabagoolOS/1.0\r\nConnection: close\r\n%s\r\n",
                       status, ctype, len, extra ? extra : "");
     if (send(c, head, (size_t)hl, MSG_NOSIGNAL) == hl && len) send(c, body, len, MSG_NOSIGNAL);
+}
+
+/* one header's value, "" when it is not there */
+static void http_header(const char *req, const char *body, const char *name, char *out, size_t n)
+{
+    size_t nl = strlen(name);
+    out[0] = '\0';
+    for (const char *l = strstr(req, "\r\n"); l && l + 2 < body; l = strstr(l + 2, "\r\n"))
+    {
+        if (strncasecmp(l + 2, name, nl) || l[2 + nl] != ':') continue;
+        const char *v = l + 3 + nl;
+        while (*v == ' ' || *v == '\t') v++;
+        snprintf(out, n, "%.*s", (int)strcspn(v, "\r\n"), v);
+        return;
+    }
+}
+
+/* ---- events: who wants to hear, and what changed */
+#define DL_SUBS 8
+static struct dl_sub {
+    char what;                              /* 'a' AVTransport, 'r' RenderingControl, 'c' ConnectionManager; 0 free */
+    bool fresh;                             /* it has not heard how things are now */
+    unsigned id;
+    struct sockaddr_in to;
+    char path[256];
+    uint32_t seq, until, again;             /* again: a call it missed is made anew then */
+    int missed;
+} dl_subs[DL_SUBS];
+static unsigned dl_sub_ids;
+static char dl_args[16384], dl_out[24576];   /* the server's thread */
+
+static void dl_subscribe(int c, const char *req, const char *body, const char *path, const struct sockaddr_in *from, bool on)
+{
+    char v[400], extra[160];
+    struct dl_sub *s = NULL;
+    http_header(req, body, "SID", v, sizeof v);
+    const char *id = strrchr(v, '-');
+    for (int i = 0; id && i < DL_SUBS; i++) if (dl_subs[i].what && dl_subs[i].id == strtoul(id + 1, NULL, 16)) s = &dl_subs[i];
+    if (v[0] && !s) { http_send(c, "412 Precondition Failed", "text/plain", "", 0, NULL); return; }
+    if (!on)
+    {
+        if (s) s->what = 0;
+        http_send(c, s ? "200 OK" : "412 Precondition Failed", "text/plain", "", 0, NULL);
+        return;
+    }
+    if (!s)
+    {
+        /* <http://address:port/path>, and only to who asks: the player calls nobody on another's behalf */
+        char ip[16] = "", at[256] = "/", peer[16];
+        int port = 80;
+        http_header(req, body, "CALLBACK", v, sizeof v);
+        const char *u = strstr(v, "http://");
+        size_t k = u ? strspn(u + 7, "0123456789.") : 0;
+        if (k && k < sizeof ip)
+        {
+            memcpy(ip, u + 7, k);
+            u += 7 + k;
+            if (*u == ':') port = (int)strtol(u + 1, (char **)&u, 10);
+            if (*u == '/') snprintf(at, sizeof at, "%.*s", (int)strcspn(u, "> "), u);
+            else if (*u != '>') port = 0;
+        }
+        inet_ntop(AF_INET, &from->sin_addr, peer, sizeof peer);
+        if (strcmp(ip, peer) || port <= 0 || port > 65535) { http_send(c, "412 Precondition Failed", "text/plain", "", 0, NULL); return; }
+        for (int i = 0; i < DL_SUBS && !s; i++) if (!dl_subs[i].what) s = &dl_subs[i];
+        for (int i = 0; i < DL_SUBS && !s; i++) if (dl_subs[i].missed) s = &dl_subs[i];
+        if (!s) { http_send(c, "503 Service Unavailable", "text/plain", "", 0, NULL); return; }
+        memset(s, 0, sizeof *s);
+        s->what = strstr(path, "avt") ? 'a' : strstr(path, "rcs") ? 'r' : 'c';
+        s->fresh = true;
+        s->id = ++dl_sub_ids;
+        s->to = *from;
+        s->to.sin_port = htons((uint16_t)port);
+        snprintf(s->path, sizeof s->path, "%s", at);
+    }
+    http_header(req, body, "TIMEOUT", v, sizeof v);
+    int secs = !strncasecmp(v, "Second-", 7) ? atoi(v + 7) : 1800;
+    if (secs < 60 || secs > 1800) secs = secs < 60 && secs > 0 ? 60 : 1800;
+    s->until = net_ms() + (uint32_t)secs * 1000 + 5000;
+    snprintf(extra, sizeof extra, "SID: uuid:5c0995d1-5100-4000-9000-%012x\r\nTIMEOUT: Second-%d\r\n", s->id, secs);
+    http_send(c, "200 OK", "text/plain", "", 0, extra);
+}
+
+static bool dl_notify(struct dl_sub *s, const char *msg, size_t len)
+{
+    char head[640], peer[16], b[256];
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    int r = connect(fd, (struct sockaddr *)&s->to, sizeof s->to), err = 0;
+    socklen_t el = sizeof err;
+    struct pollfd pw = { fd, POLLOUT, 0 };
+    if (r < 0 && errno == EINPROGRESS && poll(&pw, 1, 1000) == 1 && !getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) && !err) r = 0;
+    fcntl(fd, F_SETFL, 0);
+    struct timeval tv = { 1, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    inet_ntop(AF_INET, &s->to.sin_addr, peer, sizeof peer);
+    int hl = snprintf(head, sizeof head, "NOTIFY %s HTTP/1.1\r\nHOST: %s:%d\r\nCONTENT-TYPE: text/xml; charset=\"utf-8\"\r\n"
+                      "CONTENT-LENGTH: %zu\r\nNT: upnp:event\r\nNTS: upnp:propchange\r\nSID: uuid:5c0995d1-5100-4000-9000-%012x\r\n"
+                      "SEQ: %u\r\nConnection: close\r\n\r\n", s->path, peer, ntohs(s->to.sin_port), len, s->id, (unsigned)s->seq);
+    bool ok = !r && hl < (int)sizeof head && send(fd, head, (size_t)hl, MSG_NOSIGNAL) == hl && send(fd, msg, len, MSG_NOSIGNAL) == (ssize_t)len;
+    ssize_t got = ok ? recv(fd, b, sizeof b - 1, 0) : 0;
+    close(fd);
+    if (ok && ++s->seq == 0) s->seq = 1;   /* a number it never saw would tell it that it missed something */
+    if (got > 12) { b[got] = '\0'; if (!strncmp(b, "HTTP/1.", 7) && atoi(b + 9) == 412) s->what = 0; }   /* it does not know us any more */
+    return ok;
+}
+
+/* a service's news into out */
+static size_t dl_news(char what, const struct sl_dlna_state *st, bool brief, char *out, size_t n)
+{
+    static char e1[4200], e2[6144], e3[4200], in[12288];
+    char t[16];
+    size_t k = (size_t)snprintf(out, n, "<?xml version=\"1.0\"?><e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">");
+    if (what == 'c')
+        return k + (size_t)snprintf(out + k, n - k, "<e:property><SourceProtocolInfo></SourceProtocolInfo></e:property><e:property>"
+                                    "<SinkProtocolInfo>" SINK "</SinkProtocolInfo></e:property><e:property><CurrentConnectionIDs>0"
+                                    "</CurrentConnectionIDs></e:property></e:propertyset>");
+    if (what == 'r')
+        snprintf(in, sizeof in, "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/RCS/\"><InstanceID val=\"0\">"
+                 "<Volume channel=\"Master\" val=\"%d\"/><Mute channel=\"Master\" val=\"%d\"/></InstanceID></Event>",
+                 dl_muted ? dl_loud : st->volume, dl_muted);
+    else
+    {
+        hms(t, sizeof t, dl_length(st));
+        xml_escape(e1, sizeof e1, dl_cur.uri);
+        xml_escape(e2, sizeof e2, brief ? "" : dl_cur.meta);
+        xml_escape(e3, sizeof e3, dl_next.uri);
+        int l = snprintf(in, sizeof in, "<Event xmlns=\"urn:schemas-upnp-org:metadata-1-0/AVT/\"><InstanceID val=\"0\">"
+                         "<TransportState val=\"%s\"/><TransportStatus val=\"%s\"/><TransportPlaySpeed val=\"1\"/><CurrentPlayMode val=\"NORMAL\"/>"
+                         "<NumberOfTracks val=\"%d\"/><CurrentTrack val=\"%d\"/><CurrentTrackDuration val=\"%s\"/><CurrentMediaDuration val=\"%s\"/>"
+                         "<CurrentTrackURI val=\"%s\"/><AVTransportURI val=\"%s\"/><NextAVTransportURI val=\"%s\"/>"
+                         "<CurrentTransportActions val=\"%s%s\"/>", transport_state(st), transport_status(), dl_cur.no ? 1 : 0, dl_cur.no ? 1 : 0,
+                         t, t, e1, e1, e3, dl_cur.no ? "Play,Pause,Stop,Seek" : "", dl_next.no ? ",Next" : "");
+        if (l < 0 || l >= (int)sizeof in) return 0;
+        l += snprintf(in + l, sizeof in - (size_t)l, "%s%s%s</InstanceID></Event>", e2[0] ? "<CurrentTrackMetaData val=\"" : "", e2, e2[0] ? "\"/>" : "");
+        if (l >= (int)sizeof in) return 0;
+    }
+    k += (size_t)snprintf(out + k, n - k, "<e:property><LastChange>");
+    size_t w = xml_escape(out + k, n - k - 64, in);
+    if (!w) return 0;
+    k += w;
+    return k + (size_t)snprintf(out + k, n - k, "</LastChange></e:property></e:propertyset>");
+}
+
+/* tells who asked, at most five times a second. The phones are called with nothing
+ * locked; after one that is slow or gone the others wait for the next round, so
+ * that songs go on coming and DLNA can be turned off */
+static void dl_tell(void)
+{
+    static unsigned was_a, was_r;
+    static uint32_t last;
+    static bool due_a, due_r;
+    static int first;
+    uint32_t now = net_ms();
+    bool any = false;
+    for (int i = 0; i < DL_SUBS; i++)
+    {
+        struct dl_sub *s = &dl_subs[i];
+        if (s->what && ((int32_t)(now - s->until) >= 0 || s->missed >= 8)) s->what = 0;   /* half a minute */
+        any = any || s->what;
+    }
+    if (!any) return;
+    pthread_mutex_lock(&dl_files);
+    pthread_mutex_lock(&dl_lock);
+    struct sl_dlna_state st = dl_state;
+    pthread_mutex_unlock(&dl_lock);
+    char sig[160];
+    unsigned a = 2166136261u, r = (unsigned)(dl_muted ? dl_loud * 2 + 1 : st.volume * 2);
+    snprintf(sig, sizeof sig, "%s %s %u %u %ld", transport_state(&st), transport_status(), dl_cur.no, dl_next.no, dl_length(&st) / 1000);
+    for (const char *p = sig; *p; p++) a = (a ^ (uint8_t)*p) * 16777619u;
+    if (a != was_a) { was_a = a; due_a = true; }
+    if (r != was_r) { was_r = r; due_r = true; }
+    if ((due_a || due_r) && now - last >= 200)
+    {
+        for (int i = 0; i < DL_SUBS; i++)
+            if ((dl_subs[i].what == 'a' && due_a) || (dl_subs[i].what == 'r' && due_r)) dl_subs[i].fresh = true;
+        due_a = due_r = false;
+        last = now;
+    }
+    for (int i = 0, from = first; i < DL_SUBS && dl_run; i++)
+    {
+        struct dl_sub *s = &dl_subs[(from + i) % DL_SUBS];
+        if (!s->what || !s->fresh || (s->missed && (int32_t)(now - s->again) < 0)) continue;
+        size_t len = dl_news(s->what, &st, false, dl_out, sizeof dl_out);
+        if (!len) len = dl_news(s->what, &st, true, dl_out, sizeof dl_out);
+        pthread_mutex_unlock(&dl_files);
+        now = net_ms();
+        s->missed = !len || dl_notify(s, dl_out, len) ? 0 : s->missed + 1;
+        s->fresh = s->missed > 0;               /* it hears how things are the next time round */
+        s->again = net_ms() + (uint32_t)s->missed * 1000;
+        bool slow = s->missed || net_ms() - now > 300;
+        pthread_mutex_lock(&dl_files);
+        if (slow) { first = (from + i + 1) % DL_SUBS; break; }
+    }
+    pthread_mutex_unlock(&dl_files);
 }
 
 /* Control points (phone apps, other players) name us by our address and
@@ -1588,12 +2154,14 @@ static bool dl_trusted(const char *req, const char *body)
     }
     return true;
 }
-static void http_client(int c)
+static void http_client(int c, const struct sockaddr_in *from)
 {
-    static char req[32768], out[24576], args[8192];
+    static char req[32768];
+    char *const out = dl_out, *const args = dl_args;
     size_t n = 0;
     struct timeval tv = { 3, 0 };
     setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     char *body = NULL;
     size_t want = 0;
     /* the whole request within 5 s: one slow sender held this thread, and
@@ -1620,20 +2188,15 @@ static void http_client(int c)
     if (!strcmp(method, "GET") || !strcmp(method, "HEAD"))
     {
         size_t len;
-        if (!strcmp(path, "/desc.xml")) len = device_xml(out, sizeof out);
-        else if (!strcmp(path, "/avt.xml")) len = scpd(out, sizeof out, avt_actions, avt_vars);
-        else if (!strcmp(path, "/rcs.xml")) len = scpd(out, sizeof out, rcs_actions, rcs_vars);
-        else if (!strcmp(path, "/cms.xml")) len = scpd(out, sizeof out, cms_actions, cms_vars);
+        if (!strcmp(path, "/desc.xml")) len = device_xml(out, sizeof dl_out);
+        else if (!strcmp(path, "/avt.xml")) len = scpd(out, sizeof dl_out, avt_actions, avt_vars);
+        else if (!strcmp(path, "/rcs.xml")) len = scpd(out, sizeof dl_out, rcs_actions, rcs_vars);
+        else if (!strcmp(path, "/cms.xml")) len = scpd(out, sizeof dl_out, cms_actions, cms_vars);
         else { http_send(c, "404 Not Found", "text/plain", "", 0, NULL); return; }
         http_send(c, "200 OK", "text/xml; charset=\"utf-8\"", out, strcmp(method, "HEAD") ? len : 0, NULL);
         return;
     }
-    if (!strcmp(method, "SUBSCRIBE"))
-    {
-        http_send(c, "200 OK", "text/plain", "", 0, "SID: uuid:5c0995d1-5100-4000-8000-000000000001\r\nTIMEOUT: Second-1800\r\n");
-        return;
-    }
-    if (!strcmp(method, "UNSUBSCRIBE")) { http_send(c, "200 OK", "text/plain", "", 0, NULL); return; }
+    if (!strcmp(method, "SUBSCRIBE") || !strcmp(method, "UNSUBSCRIBE")) { dl_subscribe(c, req, body, path, from, method[0] == 'S'); return; }
     if (strcmp(method, "POST")) { http_send(c, "405 Method Not Allowed", "text/plain", "", 0, NULL); return; }
     /* SOAPACTION: "urn:...:service:X:1#Action" */
     char *sa = strcasestr(req, "\r\nSOAPACTION:");
@@ -1653,22 +2216,26 @@ static void http_client(int c)
         strcpy(service, svc);
     else strcpy(service, strstr(service, "AVTransport") ? AVT : strstr(service, "RenderingControl") ? RCS : CMS);
     size_t len;
-    if (soap_action(service, action, body, args, sizeof args))
+    pthread_mutex_lock(&dl_files);
+    int wrong = soap_action(service, action, body, args, sizeof dl_args);
+    pthread_mutex_unlock(&dl_files);
+    if (!wrong)
     {
-        len = (size_t)snprintf(out, sizeof out,
+        len = (size_t)snprintf(out, sizeof dl_out,
             "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
             "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:%sResponse xmlns:u=\"%s\">%s"
             "</u:%sResponse></s:Body></s:Envelope>", action, service, args, action);
-        http_send(c, "200 OK", "text/xml; charset=\"utf-8\"", out, len < sizeof out ? len : sizeof out - 1, "EXT:\r\n");
+        http_send(c, "200 OK", "text/xml; charset=\"utf-8\"", out, len < sizeof dl_out ? len : sizeof dl_out - 1, "EXT:\r\n");
     }
     else
     {
-        len = (size_t)snprintf(out, sizeof out,
+        len = (size_t)snprintf(out, sizeof dl_out,
             "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
             "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><s:Fault><faultcode>s:Client</faultcode>"
             "<faultstring>UPnPError</faultstring><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\">"
-            "<errorCode>401</errorCode><errorDescription>Invalid Action</errorDescription></UPnPError></detail>"
-            "</s:Fault></s:Body></s:Envelope>");
+            "<errorCode>%d</errorCode><errorDescription>%s</errorDescription></UPnPError></detail>"
+            "</s:Fault></s:Body></s:Envelope>", wrong, wrong == 401 ? "Invalid Action" : wrong == 701 ? "Transition not available" :
+            wrong == 710 ? "Seek mode not supported" : wrong == 711 ? "Illegal seek target" : "Resource not found");
         http_send(c, "500 Internal Server Error", "text/xml; charset=\"utf-8\"", out, len, NULL);
     }
 }
@@ -1686,7 +2253,7 @@ static void ssdp_notify(const char *nts)
 {
     char ip[16], msg[768], usn[256];
     net_local_ip(ip, sizeof ip);
-    if (!ip[0]) return;
+    if (!ip[0] || sl_net_dlna_test_port) return;
     struct sockaddr_in to;
     memset(&to, 0, sizeof to);
     to.sin_family = AF_INET;
@@ -1742,10 +2309,15 @@ static void *dl_server(void *unused)
             next_notify = net_ms() + 30000;
         }
         fd_set rd;
+        pthread_mutex_lock(&dl_files);
+        dl_step();
+        int nap = sl_net_dlna_busy() ? 100 : dl_heard ? 250 : 1000;
+        pthread_mutex_unlock(&dl_files);
+        dl_tell();
         FD_ZERO(&rd);
         FD_SET(dl_http, &rd);
         FD_SET(dl_ssdp, &rd);
-        struct timeval tv = { 1, 0 };
+        struct timeval tv = { nap / 1000, nap % 1000 * 1000 };
         int top = dl_http > dl_ssdp ? dl_http : dl_ssdp;
         if (select(top + 1, &rd, NULL, NULL, &tv) <= 0) continue;
         if (FD_ISSET(dl_ssdp, &rd))
@@ -1758,12 +2330,24 @@ static void *dl_server(void *unused)
         }
         if (FD_ISSET(dl_http, &rd))
         {
-            int c = accept(dl_http, NULL, NULL);
-            if (c >= 0) { http_client(c); close(c); }
+            struct sockaddr_in from;
+            socklen_t fl = sizeof from;
+            int c = accept(dl_http, (struct sockaddr *)&from, &fl);
+            if (c >= 0) { http_client(c, &from); close(c); }
         }
     }
     ssdp_notify("ssdp:byebye");
     return NULL;
+}
+
+/* nothing more comes to the card; what is here still plays */
+static void dl_let_go(void)
+{
+    pthread_mutex_lock(&dl_files);
+    dl_drop(&dl_cur);
+    dl_drop(&dl_next);
+    dl_want = dl_heard = false;
+    pthread_mutex_unlock(&dl_files);
 }
 
 bool sl_net_dlna_start(const char *name)
@@ -1789,13 +2373,24 @@ bool sl_net_dlna_start(const char *name)
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     a.sin_port = htons(DLNA_PORT);
+#if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
+    if (sl_net_dlna_test_port) { a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons((uint16_t)sl_net_dlna_test_port); }
+#endif
     if (bind(dl_http, (struct sockaddr *)&a, sizeof a) || listen(dl_http, 4)) goto fail;
-    a.sin_port = htons(1900);
+    a.sin_port = htons(sl_net_dlna_test_port ? 0 : 1900);
     if (bind(dl_ssdp, (struct sockaddr *)&a, sizeof a)) goto fail;
     struct ip_mreq m;
     m.imr_multiaddr.s_addr = inet_addr("239.255.255.250");
     m.imr_interface.s_addr = htonl(INADDR_ANY);
-    setsockopt(dl_ssdp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);
+    if (!sl_net_dlna_test_port) setsockopt(dl_ssdp, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);
+    if (!dl_count) dl_count = (unsigned)time(NULL) % 1000000u;   /* a name of its own for each song, over a restart too */
+    memset(dl_subs, 0, sizeof dl_subs);
+    dl_sub_ids += net_ms() & 0xffff;
+    dl_want = dl_heard = dl_muted = false;
+    pthread_mutex_lock(&dl_lock);
+    dl_qhead = dl_qtail = 0;
+    memset(&dl_state, 0, sizeof dl_state);
+    pthread_mutex_unlock(&dl_lock);
     dl_run = true;
     dl_thread_up = pthread_create(&dl_thread, NULL, dl_server, NULL) == 0;
     if (dl_thread_up) return true;
@@ -1811,13 +2406,12 @@ void sl_net_dlna_stop(void)
 {
     if (!dl_thread_up) return;
     dl_run = false;
-    dl_gen++;                              /* abandons a download */
     pthread_join(dl_thread, NULL);
     dl_thread_up = false;
     close(dl_http);
     close(dl_ssdp);
     dl_http = dl_ssdp = -1;
-    dl_downloading = false;
+    dl_let_go();
 }
 
 /* internet radio */
@@ -1972,10 +2566,12 @@ static bool tls_load_locked(void)
 static bool tls_home(const char *host)
 {
     unsigned a, b, c2, d;
-    if (sscanf(host, "%u.%u.%u.%u", &a, &b, &c2, &d) == 4)
+    char more;                           /* "10.0.0.1.example.com" is a name on the internet */
+    if (sscanf(host, "%u.%u.%u.%u%c", &a, &b, &c2, &d, &more) == 4)
         return a == 10 || a == 127 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) ||
                (a == 169 && b == 254) || (a == 100 && b >= 64 && b < 128);
-    if (host[0] == '[') return !strncasecmp(host, "[fd", 3) || !strncasecmp(host, "[fc", 3) || !strncasecmp(host, "[fe80", 5) || !strcmp(host, "[::1]");
+    if (strchr(host, ':'))               /* IPv6, its brackets off */
+        return !strncasecmp(host, "fd", 2) || !strncasecmp(host, "fc", 2) || !strncasecmp(host, "fe80:", 5) || !strcmp(host, "::1");
     size_t n = strlen(host);
     static const char *const ends[] = { ".local", ".lan", ".home", ".internal", ".home.arpa" };
     for (unsigned i = 0; i < sizeof ends / sizeof *ends; i++)
@@ -2026,6 +2622,31 @@ static bool tls_peer_ok(void *ssl, const char *host)
     pthread_mutex_unlock(&tls_pin_lock);
     if (!same) sl_log("tls: %s showed a different certificate than before: refused", host);
     return same;
+}
+/* A server the owner took off: signed in again, it may show a new certificate. */
+void sl_net_tls_forget(const char *url)
+{
+    char host[200], path[256], tmp[264], line[320], h[256];
+    size_t n;
+    const char *s = url_host(url, &n);
+    if (!n || n >= sizeof host) return;
+    memcpy(host, s, n);
+    host[n] = '\0';
+    snprintf(path, sizeof path, "%s/.rockbox/gabagool/tls-pins", net_root());
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    pthread_mutex_lock(&tls_pin_lock);
+    FILE *f = fopen(path, "r"), *o = NULL;
+    bool found = false;
+    while (f && !found && fgets(line, sizeof line, f)) found = sscanf(line, "%255s", h) == 1 && !strcasecmp(h, host);
+    if (found && (o = fopen(tmp, "w")))
+    {
+        rewind(f);
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "%255s", h) != 1 || strcasecmp(h, host)) fputs(line, o);
+        bool ok = !ferror(f) && !fflush(o) && !fsync(fileno(o));
+        if (fclose(o) || !ok || rename(tmp, path)) unlink(tmp);
+    }
+    if (f) fclose(f);
+    pthread_mutex_unlock(&tls_pin_lock);
 }
 static void *rd_ssl;                     /* the stream's TLS, when it has one */
 static volatile int rd_sock = -1;        /* the socket being opened, so a stop can cut it short */
@@ -2187,6 +2808,8 @@ static int rd_http(const char *url, char *https, size_t https_cap, char *why, si
 #endif
 static char rd_why[200];                 /* our own client's failure, for sl_net_radio_why */
 #ifdef NET_DEMO
+char sl_net_tls_forgot[200];              /* for the tests */
+void sl_net_tls_forget(const char *url) { snprintf(sl_net_tls_forgot, sizeof sl_net_tls_forgot, "%s", url); }
 static volatile bool rd_hls;
 static ssize_t rd_read_audio(int fd, unsigned char *buf, size_t n) { return read(fd, buf, n); }
 #endif
@@ -2680,7 +3303,7 @@ static bool rd_more(unsigned char *buf, size_t *have, size_t cap)
 /* native FLAC: the first bytes are in rd_in */
 static void rd_flac(size_t have0)
 {
-    unsigned char *buf = malloc(RD_BIG);
+    unsigned char *buf = malloc(RD_BIG + FLAC_IN_PAD);
     if (!buf) { snprintf(rd_why, sizeof rd_why, "no memory for FLAC"); rd_state = SL_RADIO_FAILED; return; }
     size_t have = have0;
     memcpy(buf, rd_in, have);
@@ -2767,7 +3390,7 @@ static void rd_opus_out(const int16_t *pcm, int n, int ch, int *skip)
 }
 static void rd_ogg(size_t have0)
 {
-    unsigned char *buf = malloc(RD_BIG), *pk = malloc(RD_BIG);
+    unsigned char *buf = malloc(RD_BIG), *pk = malloc(RD_BIG + FLAC_IN_PAD);
     if (!buf || !pk) { free(buf); free(pk); snprintf(rd_why, sizeof rd_why, "no memory for Ogg"); rd_state = SL_RADIO_FAILED; return; }
     size_t have = have0, pkn = 0;
     memcpy(buf, rd_in, have);
@@ -3623,7 +4246,7 @@ static bool rm_ask_ui(const char *path, const char *q, char *out, size_t n, int 
     return ok;
 }
 /* "Download bug report": the player writes it to the card (the same file
- * Settings > Advanced makes), and the phone gets that file to save */
+ * Settings > System > Bug reports makes), and the phone gets that file to save */
 static void rm_report(int fd)
 {
     static char answer[512];
@@ -3901,6 +4524,7 @@ void sl_net_remote_answer(const char *json)
 #define SCR_LFM_SESSION SL_CAST_DIR "/lastfm.session"
 #define LFM_TOKEN_MS    (10u * 60u * 1000u)   /* how long a phone sign-in is waited for */
 #include "sloppy_lastfm_state.h"
+#include "sloppy_keyfiles.h"
 /* The Last.fm key and secret are never in the source: a release carries them
  * scrambled in SCR_KEYS (make-keys.py); without it Last.fm says "Not in this build". */
 #define SCR_KEYS    SL_CAST_DIR "/keys.bin"
@@ -3977,6 +4601,12 @@ static bool scr_path(char *p, size_t n, const char *name)
 }
 
 /* ---- the files: only with scr_files held and no USB mode */
+/* signed out: no copy of the key stays on the card either */
+static void scr_keys_gone(int who)
+{
+    char p[256];
+    if (scr_path(p, sizeof p, "/.rockbox") && !sl_keyfiles_signed_out(p, who)) scr_say("a copy of the sign-in could not be removed; the next start tries again");
+}
 static void scr_token_load(void)
 {
     char p[256], t[80] = "";
@@ -3999,7 +4629,7 @@ static void scr_token_save(const char *t)
 {
     char p[256];
     if (!scr_path(p, sizeof p, SCR_TOKEN)) return;
-    if (!t[0]) { unlink(p); scr_say("token forgotten"); return; }
+    if (!t[0]) { unlink(p); scr_keys_gone(SL_KEYS_LISTENBRAINZ); scr_say("token forgotten"); return; }
     char tmp[260];                       /* written aside, then renamed: a power cut keeps the old one */
     snprintf(tmp, sizeof tmp, "%s.tmp", p);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -4372,7 +5002,8 @@ static int net_wget_stream(const char *url, const char *ua, int timeout_ms, bool
     }
     close(body[0]);
     close(rep[0]);
-    waitpid(pid, NULL, 0);
+    int end = 0;
+    bool cut = waitpid(pid, &end, 0) == pid && WIFEXITED(end) && WEXITSTATUS(end) && !killed;
     if (killed && !enough)               /* timed out, or stopped */
     {
         if (why && why_cap) snprintf(why, why_cap, stop && *stop ? "stopped" : "nothing came for %d s", timeout_ms / 1000);
@@ -4382,6 +5013,11 @@ static int net_wget_stream(const char *url, const char *ua, int timeout_ms, bool
     for (const char *h = strstr(report, "HTTP/1."); h; h = strstr(h + 1, "HTTP/1.")) status = atoi(h + 9);
     if (!status && strstr(report, "server returned error")) status = 500;
     if (status != 200) net_why(report, status, why, why_cap);
+    if (status == 200 && cut)            /* the headers came, not all that they announced */
+    {
+        if (why && why_cap) snprintf(why, why_cap, "cut off");
+        return -1;
+    }
     return status ? status : -1;
 #endif
 }
@@ -4427,59 +5063,237 @@ bool sl_net_dl_start(struct sl_net_dl *d, const char *url, const char *ua, const
     return true;
 #endif
 }
-/* sl_net_dl_start_checked's own download: one thread, one request, the
- * part on the card continued with a Range when it has bytes already. */
+/* sl_net_dl_start_checked's own download: one thread, the part on the card
+ * continued with a Range when it has bytes already. Stopping closes the part
+ * at once and leaves the thread to end by itself (a name's look-up can take
+ * long): whoever comes last frees the job. */
+#define DLC_ALIVE_MAX 16                  /* threads, the ones left to end too */
+#ifndef DLC_TRY_MS
+#define DLC_TRY_MS 60000u                 /* a song: tried again for this long without a new byte */
+#define DLC_STALL_MS 15000                /* and asked for again when it stands still this long */
+#endif
+#ifndef DLC_SPARE
+#define DLC_SPARE (32LL << 20)            /* a song leaves this much of the card free: settings and history are saved there too */
+#define DLC_LOOK (4 << 20)                /* looked at again after so much */
+#endif
+#define DLC_BACK 65536                    /* of an older part, asked for again and compared: a power cut may have spoilt its end */
 struct dlc_job {
-    pthread_t th;
-    volatile bool stop, done;
+    pthread_mutex_t lock;                 /* fd, done, left */
+    volatile bool stop;
+    bool done, left;                      /* ended; its owner is gone */
     int status;
     int fd;                               /* the part, open for writing */
-    long long have;                       /* bytes it had before */
-    bool started, write_err, cert_bad, any_host;
+    long long have;                       /* bytes it has */
+    bool started, write_err, full, cert_bad, any_host;
+    /* a song that plays while it comes */
+    int id;
+    long long at, total, least, looked;          /* where in it the answer is; its length, -1 not known */
+    bool text, changed, not_self, asked;
     struct sl_net_req r;
-    char url[2048], ua[96], range[48];
+    char url[2048], ua[96], extra[160], headers[224], why[96];
 };
-/* what comes: written after the part (206), over it (200 to a Range), or not at all (an error's words) */
-static bool dlc_sink(void *ctx, const char *data, size_t n)
+static pthread_mutex_t dlc_count_lock = PTHREAD_MUTEX_INITIALIZER;
+static int dlc_alive;
+static bool dlc_count(int by)
 {
-    struct dlc_job *j = ctx;
+    pthread_mutex_lock(&dlc_count_lock);
+    bool ok = by < 0 || dlc_alive < DLC_ALIVE_MAX;
+    if (ok) dlc_alive += by;
+    pthread_mutex_unlock(&dlc_count_lock);
+    return ok;
+}
+static void dlc_free(struct dlc_job *j) { pthread_mutex_destroy(&j->lock); free(j); }
+static bool dlc_failed(struct dlc_job *j)
+{
+    j->write_err = true;
+    j->full = errno == ENOSPC;
+    snprintf(j->why, sizeof j->why, j->full ? "the card is full" : "the card could not be written");
+    return false;
+}
+/* the song on the server is not the one half of which is here: from the start, unless it plays */
+static bool dlc_again(struct dlc_job *j)
+{
+    if (!sl_stream_over(j->id))
+    {
+        j->changed = true;
+        snprintf(j->why, sizeof j->why, "the song changed on the server");
+        return false;
+    }
+    if (ftruncate(j->fd, 0)) return dlc_failed(j);
+    j->have = 0;
+    j->total = -1;
+    return true;
+}
+/* the card's room for that much more of a song */
+static bool dlc_room(struct dlc_job *j, long long more)
+{
+    struct statvfs v;
+    if (!sl_net_test_full &&
+        (fstatvfs(j->fd, &v) || !v.f_blocks || (long long)v.f_bavail * (long long)v.f_frsize >= more + DLC_SPARE)) return true;
+    errno = ENOSPC;
+    return dlc_failed(j);
+}
+/* a song's answer starts: where in it, how long it is, and whether there is room */
+static bool dlc_song_starts(struct dlc_job *j)
+{
+    struct sl_net_req *r = &j->r;
+    if (!strncasecmp(r->type, "text/", 5) || strcasestr(r->type, "json") || strcasestr(r->type, "xml")) { j->text = true; return true; }
+    j->at = r->status == 200 ? 0 : r->range_at >= 0 ? r->range_at : j->have;
+    long long total = r->status == 206 ? r->range_of : r->length;
+    if (total >= 0 && ((j->total >= 0 && total != j->total) || j->have > total) && !dlc_again(j)) return false;
+    if (j->at > j->have) return false;    /* not what was asked for: again */
+    if (total >= 0)
+    {
+        j->total = total;
+        sl_stream_total(j->id, total);
+    }
+    j->looked = j->have;
+    return dlc_room(j, total >= 0 ? total - j->have : 0);
+}
+/* what is here already, sent once more: the same, or it is another song */
+static bool dlc_same(struct dlc_job *j, const char *data, size_t n)
+{
+    char b[1024];
+    for (size_t k = 0; k < n; )
+    {
+        size_t w = n - k < sizeof b ? n - k : sizeof b;
+        if (pread(j->fd, b, w, (off_t)(j->at + (long long)k)) != (ssize_t)w || memcmp(b, data + k, w)) return false;
+        k += w;
+    }
+    return true;
+}
+/* what comes: written after the part (206), over it (200 to a Range), or not at all (an error's words) */
+static bool dlc_take(struct dlc_job *j, const char *data, size_t n)
+{
+    if (j->r.status != 200 && j->r.status != 206) return true;   /* read to the end, kept nowhere */
     if (!j->started)
     {
         j->started = true;
-        if (j->r.status == 206 && j->have) lseek(j->fd, 0, SEEK_END);
-        else if (j->r.status == 200) { if (ftruncate(j->fd, 0) == 0) lseek(j->fd, 0, SEEK_SET); else { j->write_err = true; return false; } }
+        if (j->id) { if (!dlc_song_starts(j)) return false; }
+        else if (j->r.status == 200) { if (ftruncate(j->fd, 0)) return dlc_failed(j); j->have = 0; }
+        if (!j->id) j->at = j->have;
     }
-    if (j->r.status != 200 && j->r.status != 206) return true;   /* read to the end, kept nowhere */
+    if (j->text) return true;
+    if (j->at < j->have)
+    {
+        size_t k = (long long)n < j->have - j->at ? n : (size_t)(j->have - j->at);
+        if (!dlc_same(j, data, k))
+        {
+            long long at = j->at;
+            /* the bytes before this were the same, but they are gone: ask from the start */
+            if (!dlc_again(j)) return false;
+            if (at) return false;
+        }
+        else { j->at += (long long)k; data += k; n -= k; }
+    }
+    if (j->id && j->have - j->looked >= DLC_LOOK)     /* others write to the card too, and a length may not be told */
+    {
+        j->looked = j->have;
+        if (!dlc_room(j, j->total >= 0 ? j->total - j->have : 0)) return false;
+    }
     while (n)
     {
-        ssize_t w = write(j->fd, data, n);
-        if (w <= 0) { j->write_err = true; return false; }
+        ssize_t w = pwrite(j->fd, data, n, (off_t)j->have);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) { if (!w) errno = ENOSPC; return dlc_failed(j); }
         data += w;
         n -= (size_t)w;
+        j->have += w;
+        j->at = j->have;
     }
+    if (j->id) sl_stream_have(j->id, j->have);
     return true;
+}
+static bool dlc_sink(void *ctx, const char *data, size_t n)
+{
+    struct dlc_job *j = ctx;
+    pthread_mutex_lock(&j->lock);
+    bool ok = j->fd >= 0 && dlc_take(j, data, n);
+    pthread_mutex_unlock(&j->lock);
+    return ok;
+}
+static int dlc_ask(struct dlc_job *j)
+{
+    memset(&j->r, 0, sizeof j->r);
+    j->r.method = "GET"; j->r.url = j->url; j->r.ua = j->ua; j->r.timeout_ms = 30000;
+    j->r.stop = &j->stop; j->r.sink = dlc_sink; j->r.ctx = j;
+    if (j->id) j->r.stall_ms = DLC_STALL_MS;
+    int n = snprintf(j->headers, sizeof j->headers, "%s", j->extra);
+    long long from = !j->id || j->asked ? j->have : j->have > DLC_BACK ? j->have - DLC_BACK : 0;
+    j->asked = true;
+    if (from) snprintf(j->headers + n, sizeof j->headers - (size_t)n, "Range: bytes=%lld-\r\n", from);
+    j->r.headers = j->headers[0] ? j->headers : NULL;
+    j->r.any_host = j->any_host || (j->id && !j->extra[0]);   /* a Range is no sign-in */
+    j->r.not_self = j->not_self;
+    j->started = false;
+    return sl_net_http_req(&j->r);
+}
+/* a song, asked for until it is whole or a minute brought nothing: 200, or what it ended with */
+static int dlc_song(struct dlc_job *j)
+{
+    uint32_t news = net_ms();
+    long long short_at = -1;
+    for (int tries = 0; ; tries++)
+    {
+        long long was = j->have;
+        int status = dlc_ask(j);
+        if (j->stop || j->write_err || j->changed || j->r.cert_bad || j->r.self) return -1;
+        if (j->text) return 404;          /* a server's "not found" with a 200 */
+        if (status == 200 || status == 206)
+        {
+            if (j->total >= 0 ? j->have == j->total : j->have > 0 && (j->have >= j->least || j->have == short_at)) return 200;
+            if (j->total < 0) short_at = j->have;   /* shorter than it can be: whole only if it ends there again */
+        }
+        else if (status == 416 && j->have)
+        {
+            long long of = j->r.range_of >= 0 ? j->r.range_of : j->total;
+            if (of < 0 || of == j->have) return 200;             /* it was whole already */
+            pthread_mutex_lock(&j->lock);
+            bool ok = j->fd >= 0 && dlc_again(j);
+            pthread_mutex_unlock(&j->lock);
+            if (!ok) return -1;
+        }
+        else if (status >= 300 && status < 500 && status != 408 && status != 429) return status;
+        if (j->have > was) { news = net_ms(); tries = 0; }
+        if (net_ms() - news >= DLC_TRY_MS) return status >= 500 || status == 408 || status == 429 ? status : -1;
+        sl_log("download: a song's rest is asked for again from %lld", j->have);   /* not from whom: logs go in reports */
+        for (int i = 0; i < 10 * (tries < 4 ? tries + 1 : 5) && !j->stop; i++) usleep(100000);
+        if (j->stop) return -1;
+    }
 }
 static void *dlc_run(void *arg)
 {
     struct dlc_job *j = arg;
-    memset(&j->r, 0, sizeof j->r);
-    j->r.method = "GET"; j->r.url = j->url; j->r.ua = j->ua; j->r.timeout_ms = 30000;
-    j->r.stop = &j->stop; j->r.sink = dlc_sink; j->r.ctx = j;
-    j->r.headers = j->have ? j->range : NULL;
-    j->r.any_host = j->any_host;          /* a Range is no sign-in */
-    int status = sl_net_http_req(&j->r);
+    int status;
+    if (j->id) status = dlc_song(j);
+    else
+    {
+        long long had = j->have;
+        status = dlc_ask(j);
+        if (status == 416 && had) status = 200;                  /* the part was whole already */
+        if (j->write_err || (status == 206 && !had)) status = -1;
+    }
     j->cert_bad = j->r.cert_bad;
     if (j->cert_bad) sl_log("download: the server could not prove who it is; nothing was asked of it");
-    if (status == 416 && j->have) status = 200;             /* the part was whole already */
-    if (j->write_err || (status == 206 && !j->have)) status = -1;
-    close(j->fd);
-    j->fd = -1;
     memset(j->url, 0, sizeof j->url);   /* it held the token */
+    if (!j->why[0]) snprintf(j->why, sizeof j->why, "%s", j->r.why);
+    /* on the card before it takes its own name: a power cut would leave holes in a song that looks whole */
+    pthread_mutex_lock(&j->lock);
+    int keep = (status == 200 || status == 206) && j->fd >= 0 ? dup(j->fd) : -1;
+    pthread_mutex_unlock(&j->lock);
+    if (keep >= 0) { fsync(keep); close(keep); }
+    pthread_mutex_lock(&j->lock);
+    if (j->fd >= 0) close(j->fd);
+    j->fd = -1;
     j->status = status > 0 ? status : -1;
     j->done = true;
+    bool left = j->left;
+    pthread_mutex_unlock(&j->lock);
+    if (left) dlc_free(j);
+    dlc_count(-1);
     return NULL;
 }
-static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path, bool any_host);
+static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path, bool any_host, const struct sl_net_song *w);
 bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *ua, const char *path)
 {
     bool own = !strncasecmp(url, "https://", 8);
@@ -4487,38 +5301,74 @@ bool sl_net_dl_start_checked(struct sl_net_dl *d, const char *url, const char *u
     own = own && sl_net_req_fake;         /* the tests' fake server; else the fake download */
 #endif
     if (!own) return sl_net_dl_start(d, url, ua, path);
-    return dlc_start(d, url, ua, path, false);
+    return dlc_start(d, url, ua, path, false, NULL);
 }
 bool sl_net_dl_start_follow(struct sl_net_dl *d, const char *url, const char *ua, const char *path)
 {
     if (!net_follow_own(url)) return sl_net_dl_start(d, url, ua, path);
-    return dlc_start(d, url, ua, path, true);
+    return dlc_start(d, url, ua, path, true, NULL);
+}
+bool sl_net_dl_start_song(struct sl_net_dl *d, const char *url, const char *ua, const char *path, const struct sl_net_song *w)
+{
+    bool https = !strncasecmp(url, "https://", 8);
+#ifdef NET_DEMO
+    bool own = sl_net_follow_real || (https && sl_net_req_fake);
+#else
+    bool own = true;
+    (void)https;
+#endif
+    if (own) return dlc_start(d, url, ua, path, w->any_host, w);
+    bool ok = sl_net_dl_start(d, url, ua, path);
+    d->stream = w->id;                    /* told of its bytes at each poll */
+    return ok;
 }
 void sl_net_dl_why(const struct sl_net_dl *d, char *out, size_t cap)
 {
     net_why(d->report, d->status, out, cap);
 }
-static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path, bool any_host)
+static bool dlc_start(struct sl_net_dl *d, const char *url, const char *ua, const char *path, bool any_host, const struct sl_net_song *w)
 {
     memset(d, 0, sizeof *d);
     d->fd = -1;
     snprintf(d->path, sizeof d->path, "%s", path);
+    if (!dlc_count(1)) return false;
     struct dlc_job *j = calloc(1, sizeof *j);
-    if (!j) return false;
-    if (snprintf(j->url, sizeof j->url, "%s", url) >= (int)sizeof j->url) { free(j); return false; }
-    snprintf(j->ua, sizeof j->ua, "%s", ua ? ua : "GabagoolOS");
-    j->any_host = any_host;
-    j->fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
     struct stat st;
-    if (j->fd < 0 || fstat(j->fd, &st)) { if (j->fd >= 0) close(j->fd); free(j); return false; }
-    j->have = st.st_size;
-    snprintf(j->range, sizeof j->range, "Range: bytes=%lld-\r\n", j->have);
-    pthread_attr_t a;
-    pthread_attr_init(&a);
-    pthread_attr_setstacksize(&a, 256 * 1024);   /* the TLS handshake's own */
-    bool up = pthread_create(&j->th, &a, dlc_run, j) == 0;
-    pthread_attr_destroy(&a);
-    if (!up) { close(j->fd); free(j); return false; }
+    if (!j) { dlc_count(-1); return false; }
+    j->fd = -1;
+    j->any_host = any_host;
+    j->total = -1;
+    bool ok = snprintf(j->url, sizeof j->url, "%s", url) < (int)sizeof j->url;
+    snprintf(j->ua, sizeof j->ua, "%s", ua ? ua : "GabagoolOS");
+    if (ok && w)
+    {
+        j->id = w->id;
+        j->least = w->least;
+        j->not_self = w->not_self;
+        ok = snprintf(j->extra, sizeof j->extra, "%s", w->headers ? w->headers : "") < (int)sizeof j->extra;
+    }
+    if (ok) j->fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (j->fd < 0 && errno == ENOSPC) d->full = true;
+    ok = ok && j->fd >= 0 && !fstat(j->fd, &st);
+    if (ok)
+    {
+        j->have = st.st_size;
+        if (j->id)
+        {
+            j->total = sl_stream_known(j->id);
+            if (j->have) sl_stream_have(j->id, j->have);
+        }
+        pthread_mutex_init(&j->lock, NULL);
+        pthread_t th;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 256 * 1024);   /* the TLS handshake's own */
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        ok = pthread_create(&th, &a, dlc_run, j) == 0;
+        pthread_attr_destroy(&a);
+        if (!ok) pthread_mutex_destroy(&j->lock);
+    }
+    if (!ok) { if (j->fd >= 0) close(j->fd); free(j); dlc_count(-1); return false; }
     d->job = j;
     d->pid = 1;                           /* "running", as for wget */
     return true;
@@ -4527,14 +5377,25 @@ static int dlc_end(struct sl_net_dl *d, bool stop)
 {
     struct dlc_job *j = d->job;
     if (stop) j->stop = true;
-    else if (!j->done) return 0;
-    pthread_join(j->th, NULL);            /* stopping: up to a second, a receive's wait */
+    pthread_mutex_lock(&j->lock);         /* a write to the card at most */
+    bool done = j->done;
+    if (!done && !stop) { pthread_mutex_unlock(&j->lock); return 0; }
+    if (!done)
+    {
+        if (j->fd >= 0) close(j->fd);     /* nothing more is written; the thread ends by itself */
+        j->fd = -1;
+        j->left = true;
+    }
+    pthread_mutex_unlock(&j->lock);
     int status = stop ? -1 : j->status;
-    if (status <= 0 || (status != 200 && status != 206)) snprintf(d->report, sizeof d->report, "%s", j->r.why);
-    free(j);
     d->job = NULL;
     d->pid = 0;
     d->status = status;
+    if (!done) return status;             /* the job is its thread's now */
+    d->full = j->full;
+    d->changed = j->changed;
+    if (status != 200 && status != 206) snprintf(d->report, sizeof d->report, "%s", j->why);
+    dlc_free(j);
     return status;
 }
 /* 0 still coming, else the HTTP status of the end (200 or 206 whole, -1 none) */
@@ -4542,8 +5403,9 @@ int sl_net_dl_poll(struct sl_net_dl *d)
 {
     if (d->job) return dlc_end(d, false);
     if (d->pid <= 0) return d->status ? d->status : -1;
-#ifdef NET_DEMO
     struct stat st;
+    if (d->stream && !stat(d->path, &st)) sl_stream_have(d->stream, (long long)st.st_size);
+#ifdef NET_DEMO
     long long have = stat(d->path, &st) ? 0 : (long long)st.st_size;
     int r = sl_net_dl_fake ? sl_net_dl_fake(d->url, d->path, have) : -1;
     if (r == 0) return 0;
@@ -4701,6 +5563,57 @@ static bool nr_body_feed(struct sl_net_req *r, struct nr_body *b, const char *d,
     }
     return true;
 }
+static bool nr_ours(int family, const void *addr, size_t n)
+{
+    struct ifaddrs *list, *i;
+    bool any = false;
+    if (getifaddrs(&list)) return false;
+    for (i = list; i && !any; i = i->ifa_next)
+        if (i->ifa_addr && i->ifa_addr->sa_family == family)
+            any = !memcmp(family == AF_INET ? (void *)&((struct sockaddr_in *)i->ifa_addr)->sin_addr :
+                                              (void *)&((struct sockaddr_in6 *)i->ifa_addr)->sin6_addr, addr, n);
+    freeifaddrs(list);
+    return any;
+}
+/* an address of the player itself: a phone's link may not lead back here */
+static bool nr_self(const struct sockaddr *a)
+{
+    if (a->sa_family == AF_INET)
+    {
+        uint32_t v = ntohl(((const struct sockaddr_in *)a)->sin_addr.s_addr);
+        return v >> 24 == 127 || v >> 24 == 0 || nr_ours(AF_INET, &((const struct sockaddr_in *)a)->sin_addr, 4);
+    }
+    if (a->sa_family != AF_INET6) return true;
+    const struct in6_addr *v = &((const struct sockaddr_in6 *)a)->sin6_addr;
+    if (IN6_IS_ADDR_V4MAPPED(v)) return v->s6_addr[12] == 127 || v->s6_addr[12] == 0 || nr_ours(AF_INET, &v->s6_addr[12], 4);
+    return IN6_IS_ADDR_LOOPBACK(v) || IN6_IS_ADDR_UNSPECIFIED(v) || nr_ours(AF_INET6, v, 16);
+}
+/* out on the internet: not the player itself, the home network, a provider's inside, a test range,
+ * many at once, or an IPv4 one of those written as IPv6 */
+static bool nr_public4(const uint8_t *b)
+{
+    return b[0] != 0 && b[0] != 10 && b[0] != 127 && b[0] < 224 && !(b[0] == 100 && (b[1] & 0xc0) == 64) &&
+           !(b[0] == 169 && b[1] == 254) && !(b[0] == 172 && (b[1] & 0xf0) == 16) && !(b[0] == 192 && b[1] == 168) &&
+           !(b[0] == 192 && b[1] == 0 && (b[2] == 0 || b[2] == 2)) && !(b[0] == 198 && (b[1] & 0xfe) == 18) &&
+           !(b[0] == 198 && b[1] == 51 && b[2] == 100) && !(b[0] == 203 && b[1] == 0 && b[2] == 113);
+}
+static bool nr_public(const struct sockaddr *a)
+{
+    if (a->sa_family == AF_INET) return nr_public4((const uint8_t *)&((const struct sockaddr_in *)a)->sin_addr);
+    if (a->sa_family != AF_INET6) return false;
+    const uint8_t *b = (const uint8_t *)&((const struct sockaddr_in6 *)a)->sin6_addr;
+    static const uint8_t nat64[12] = { 0, 0x64, 0xff, 0x9b };
+    if (!memcmp(b, nat64, 12)) return nr_public4(b + 12);
+    if (b[0] == 0x20 && b[1] == 0x02) return nr_public4(b + 2);      /* 6to4 */
+    return (b[0] & 0xe0) == 0x20 && !(b[0] == 0x20 && b[1] == 0x01 && b[2] < 2);   /* 2000::/3 without Teredo and the like */
+}
+bool sl_net_ip_public(const char *ip)
+{
+    struct sockaddr_in a = { .sin_family = AF_INET };
+    struct sockaddr_in6 b = { .sin6_family = AF_INET6 };
+    if (inet_pton(AF_INET, ip, &a.sin_addr) == 1) return nr_public((struct sockaddr *)&a);
+    return inet_pton(AF_INET6, ip, &b.sin6_addr) == 1 && nr_public((struct sockaddr *)&b);
+}
 static int nr_connect(const char *host, const char *port, struct sl_net_req *r)
 {
     struct addrinfo hints, *ai = NULL;
@@ -4715,6 +5628,8 @@ static int nr_connect(const char *host, const char *port, struct sl_net_req *r)
     for (struct addrinfo *a = ai; a && s < 0 && !(r->stop && *r->stop); a = a->ai_next)
     {
         if ((a->ai_family == AF_INET) != (pass == 0)) continue;
+        if (r->not_self && nr_self(a->ai_addr)) { r->self = true; continue; }
+        if (r->public_only && !nr_public(a->ai_addr)) continue;      /* the very address connected to: a name can't change its mind between */
         bool more = false;
         for (struct addrinfo *b = a->ai_next; b && !more; b = b->ai_next) more = (b->ai_family == AF_INET) == (pass == 0);
         int halves = more || pass == 0 ? 16 : 2 * (r->timeout_ms / 1000 + 1);   /* 8 s while others wait */
@@ -4751,7 +5666,9 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
     r->status = 0;
     r->https_failed = false;
     r->cert_bad = false;
-    r->why[0] = '\0';
+    r->why[0] = r->type[0] = '\0';
+    r->length = r->range_at = r->range_of = -1;
+    r->self = false;
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
     if (sl_net_req_fake) return sl_net_req_fake(r);
 #endif
@@ -4762,8 +5679,10 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
     for (int hop = 0; hop < 8; hop++)   /* a GitHub release takes three (old repo name, latest, the file's store): four left none to spare */
     {
         if (r->stop && *r->stop) { NR_WHY("stopped"); return -1; }
+        /* a line break in the address would add lines of its own to the request */
+        for (const char *p = at; *p; p++) if ((unsigned char)*p < 32 || *p == 127) { NR_WHY("not a web address"); return -1; }
         bool secure = !strncasecmp(at, "https://", 8);
-        if (!secure && strncasecmp(at, "http://", 7)) { NR_WHY("not a web address"); return -1; }
+        if (!secure && (r->public_only || strncasecmp(at, "http://", 7))) { NR_WHY("not a%s web address", r->public_only ? " secure" : ""); return -1; }
         char host[200], port[8], hosthdr[210];
         snprintf(port, sizeof port, secure ? "443" : "80");
         const char *h = at + (secure ? 8 : 7), *slash = strchr(h, '/');
@@ -4779,7 +5698,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         if (!first_host[0]) snprintf(first_host, sizeof first_host, "%s", host);
         /* a request that carries no sign-in may follow a redirect to another
          * host (a release's file is served from GitHub's storage) */
-        else if (strcasecmp(first_host, host) && r->headers && r->headers[0] && !r->any_host) { NR_WHY("a redirect to another host"); return 310; }
+        else if (strcasecmp(first_host, host) && ((r->headers && r->headers[0]) || r->body) && !r->any_host) { NR_WHY("a redirect to another host"); return 310; }
         const char *path = slash ? slash : "/";
         struct nr_conn c = { -1, NULL };
 #ifdef NET_DEMO
@@ -4790,7 +5709,8 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         uint32_t t0 = net_ms();
         c.s = nr_connect(host, port, r);
         if (r->trace) sl_log("%s: %s %s after %u ms", r->trace, host, c.s < 0 ? "not reached (name or connection)" : "connected", (unsigned)(net_ms() - t0));
-        if (c.s < 0) { NR_WHY("%.60s not reached (name or connection)", host); return -1; }
+        if (c.s < 0) { NR_WHY(r->self ? "%.60s is this player" : "%.60s not reached (name or connection)", host); return -1; }
+        r->self = false;
 #ifndef NET_DEMO
         if (secure)
         {
@@ -4822,7 +5742,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         }
 #endif
         size_t blen = r->body ? strlen(r->body) : 0;
-        char head[2048];
+        char head[2560];
         int n = snprintf(head, sizeof head, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: application/json, */*\r\n"
                          "Accept-Encoding: identity\r\nConnection: close\r\n%s", r->method ? r->method : "GET", path, hosthdr,
                          r->ua ? r->ua : "GabagoolOS", r->headers ? r->headers : "");
@@ -4865,13 +5785,24 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         struct nr_body b;
         memset(&b, 0, sizeof b);
         b.want = -1;
-        char loc[1600] = "";
+        char loc[2048] = "";
         for (char *l = strstr(hd, "\r\n"); l; l = strstr(l + 2, "\r\n"))
         {
             const char *v = l + 2;
             if (!strncasecmp(v, "Content-Length:", 15)) b.want = b.left = atoll(v + 15);
             else if (!strncasecmp(v, "Transfer-Encoding:", 18) && strcasestr(v, "chunked") && strcasestr(v, "chunked") < (strstr(v, "\r\n") ? strstr(v, "\r\n") : v + strlen(v))) b.chunked = true;
             else if (!strncasecmp(v, "Date:", 5)) r->date = nr_date(v + 5);
+            else if (!strncasecmp(v, "Content-Type:", 13)) { const char *t = v + 13 + strspn(v + 13, " "); snprintf(r->type, sizeof r->type, "%.*s", (int)strcspn(t, ";\r\n"), t); }
+            else if (!strncasecmp(v, "Content-Range:", 14))
+            {
+                /* "bytes 100-199/500", "bytes 100-199/ *" and "bytes * /500" (without the blanks) */
+                const char *t = v + 14 + strspn(v + 14, " ");
+                if (!strncasecmp(t, "bytes", 5)) t += 5;
+                t += strspn(t, " =");
+                const char *of = memchr(t, '/', strcspn(t, "\r\n"));
+                r->range_at = isdigit((unsigned char)*t) ? atoll(t) : -1;
+                r->range_of = of && isdigit((unsigned char)of[1]) ? atoll(of + 1) : -1;
+            }
             else if (!strncasecmp(v, "Location:", 9))
             {
                 const char *s = v + 9;
@@ -4880,6 +5811,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
             }
         }
         if (b.chunked) b.want = -1;
+        r->length = b.want;
         if (r->trace) sl_log("%s: HTTP %d from %s after %u ms, %lld bytes to come", r->trace, status, host, (unsigned)(net_ms() - t0), (long long)b.want);
         if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && loc[0])
         {
@@ -4888,6 +5820,8 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
             if (!strncasecmp(loc, "http://", 7) || !strncasecmp(loc, "https://", 8)) snprintf(next, sizeof next, "%s", loc);
             else if (loc[0] == '/') snprintf(next, sizeof next, "%.*s%s", (int)(h - at + hl), at, loc);
             else { NR_WHY("HTTP %d from %.60s, to an address it can't follow", status, host); return status; }
+            /* out of https only with nothing to lose */
+            if (secure && !r->any_host && strncasecmp(next, "https://", 8)) { NR_WHY("a redirect out of https"); return 310; }
             snprintf(at, sizeof at, "%s", next);
             continue;
         }
@@ -4898,7 +5832,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         {
             if (r->stop && *r->stop) { NR_WHY("stopped"); nr_close(&c); return -1; }
             k = nr_recv(&c, buf, sizeof buf);
-            if (k == -2) { if (++quiet * 1000 >= r->timeout_ms) { ok = false; break; } continue; }
+            if (k == -2) { if (++quiet * 1000 >= (r->stall_ms ? r->stall_ms : r->timeout_ms)) { ok = false; break; } continue; }
             if (k < 0) { ok = false; break; }
             if (k == 0) { if (b.chunked || b.want > 0) ok = false; break; }   /* the end, early or not */
             quiet = 0;
@@ -5135,7 +6069,7 @@ static bool lfm_session_write(void)
 {
     char p[256], b[128];
     if (!scr_path(p, sizeof p, SCR_LFM_SESSION)) return false;
-    if (!sw.lfm_sk[0]) { unlink(p); return true; }
+    if (!sw.lfm_sk[0]) { unlink(p); scr_keys_gone(SL_KEYS_LASTFM); return true; }
     int n = snprintf(b, sizeof b, "%s\t%s\n", sw.lfm_name, sw.lfm_sk);
     char tmp[260];                       /* written aside, then renamed: a power cut keeps the old one */
     snprintf(tmp, sizeof tmp, "%s.tmp", p);
@@ -5341,6 +6275,9 @@ static void lfm_submit(void)
 }
 static bool lfm_ready(void) { return lfm_keyed() && sw.lfm_sk[0] && !sw.lfm_lost; }
 
+static void scr_kick_locked(void);
+#include "sloppy_recall_net.inc"
+
 /* ---- the worker */
 static void scr_pass(void)
 {
@@ -5491,6 +6428,7 @@ static void scr_pass(void)
             scr_submit();
         }
     }
+    if (!scr.hold) rc_pass(online);
     pthread_mutex_lock(&scr_lock);
     scr.st.queued = sw.queued;
     scr.st.has_token = sw.token[0] != '\0';
@@ -5507,12 +6445,13 @@ static bool scr_due(uint32_t *wait_ms)
 {
     *wait_ms = 60000;
     if (scr.hold) return false;           /* USB mode: sl_net_scrobble_hold(false) wakes it */
-    if (scr.n_inbox || scr.now_pending || scr.test || scr.token_new || scr.reload || scr.kick || scr.retry || scr.lfm_req) return true;
-    uint32_t at[3];
+    if (scr.n_inbox || scr.now_pending || scr.test || scr.token_new || scr.reload || scr.kick || scr.retry || scr.lfm_req || rc.req) return true;
+    uint32_t at[4];
     int n = 0;
     if (scr.lb_on && scr.online && sw.token[0] && !sw.token_bad && sw.queued) at[n++] = sw.next_ms;
     if (scr.lfm_on && scr.online && lfm_ready() && sw.lfm_queued) at[n++] = sw.lfm_next_ms;
     if (sw.lfm_token[0] && scr.online) at[n++] = sw.lfm_poll_ms;   /* a phone sign-in being waited for */
+    if (rw.looking) at[n++] = rw.next_ms;
     for (int i = 0; i < n; i++)
     {
         int32_t left = (int32_t)(at[i] - net_ms());
@@ -5618,7 +6557,8 @@ void sl_net_scrobble_online(bool up)
 
 void sl_net_scrobble_hold(bool hold)
 {
-    net_card_held = hold;                     /* a DLNA download stops at its next chunk */
+    net_card_held = hold;
+    if (hold) dl_let_go();                    /* what a phone sends: it stops now */
     pthread_mutex_lock(&scr_files);           /* a write in progress ends first */
     pthread_mutex_lock(&scr_lock);
     scr.hold = hold;
@@ -5708,6 +6648,7 @@ void sl_net_scrobble_poll(void)
 bool sl_net_scrobble_flush(int ms)
 {
     uint32_t until = net_ms() + (uint32_t)ms;
+    rc_stop = true;                       /* a look for lost plays would keep the worker busy */
     for (;;)
     {
         sl_net_scrobble_poll();
@@ -5723,7 +6664,6 @@ bool sl_net_scrobble_flush(int ms)
 /* erasing */
 /* What "Erase GabagoolOS data" set aside (.rockbox/gabagool-erased0..9, thousands
  * of files) is deleted on a lowest-priority thread; a half-done one resumes at start. */
-#include <dirent.h>
 #include <sys/resource.h>
 static volatile int erase_files;          /* deleted so far, for the log and the tests */
 static volatile bool erase_running;

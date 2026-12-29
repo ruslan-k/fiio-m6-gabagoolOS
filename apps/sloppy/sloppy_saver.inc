@@ -15,6 +15,7 @@ static struct {
     uint32_t moved_at, stopped_at;
 } sv;
 static uint32_t sv_steps;                 /* moves made, for the tests */
+static bool sv_try;                       /* its page's Preview shows it: not the power tick's to end */
 
 /* ---- Your pictures: the Screensavers folder at the card's top, each picture cut
  * to the screen and dimmed by the wallpaper worker while nothing else needs it,
@@ -253,6 +254,7 @@ static void sv_refresh(bool force)
 {
     struct mp3entry *id3 = audio_current_track();
     if (!sv.root) return;
+    if (id3 && !id3->path[0]) id3 = NULL;   /* nothing played since the start: no song, not an unknown one */
     if (id3 && (force || strcmp(sv.path, id3->path)))
     {
         char name[64];
@@ -264,9 +266,25 @@ static void sv_refresh(bool force)
     uint32_t sum = art ? sv_art_sum() : 0;
     if (force || sum != sv.art_sum)
     {
+        /* a Preview with no song to show: a plain square where its cover goes */
+        bool stand_in = sv_try && !art && !id3 && sv.style < 3;
+        if (sv_try && !id3)
+        {
+            label_if_changed(sv.title, sl_tr("Song"));
+            label_if_changed(sv.artist, sl_tr("Artist"));
+        }
+        if (stand_in)
+        {
+            lv_image_set_src(sv.img, NULL);
+            lv_obj_set_style_bg_color(sv.img, lv_color_hex(C_ACCENT), 0);
+        }
+        int side = !stand_in ? LV_SIZE_CONTENT : sv.style == 1 ? SV_FLOAT : W;
+        lv_obj_set_size(sv.img, side, side);
+        lv_obj_set_style_bg_opa(sv.img, stand_in ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         sv.art_sum = sum;
         if (art && sv.style == 1 && sv_scale()) lv_image_set_src(sv.img, &sv.dsc);
         else if (art && sv.style == 2) { lv_image_cache_drop(&np_img); lv_image_set_src(sv.img, &np_img); }
+        art |= stand_in;
         lv_obj_update_flag(sv.img, LV_OBJ_FLAG_HIDDEN, !art);
         for (int k = 0; k < 4; k++) lv_obj_update_flag(sv.corner[k], LV_OBJ_FLAG_HIDDEN, !art || sv.style != 1);
         /* no cover: the clock, so there is always something to see */
@@ -410,6 +428,7 @@ static void sv_hide(void)
 static void sv_tick(void)
 {
     uint32_t now = sl_ms();
+    if (sv_try) return;
     if (sv_shown())
     {
         /* a touch, a key or the power key ended it */
@@ -503,6 +522,7 @@ static void saver_page(void)
                                          "The time, the date and the song",
                                          "Pictures from a Screensavers folder on the card, a new one each minute, under the time" };
     lv_obj_t *p, *body = page_new("Screensaver", &p);
+    header_button(p, LV_SYMBOL_EYE_OPEN, pv_saver_cb, NULL);
     lv_obj_t *g = set_group(body, "Style");
     for (int i = 0; i < 5; i++)
         sv_sketch(lv_obj_get_child(set_pick(g, sv_names[i], notes[i], i == sv_style(), sv_pick_cb, (void *)(intptr_t)i), 2), i);

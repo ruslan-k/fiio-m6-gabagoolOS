@@ -238,7 +238,7 @@ static void metronome_page(void)
     }
     mn_paint_sigs();
 
-    mn_go = mn_pill(body, "", iw, 2 * SL_R_PILL + 8, true, mn_go_cb, NULL);
+    mn_go = mn_pill(body, "", iw, SL_PILL_H + 8, true, mn_go_cb, NULL);
     lv_obj_set_pos(mn_go, 0, 486);
     mn_go_label = lv_obj_get_child(mn_go, 0);
     mn_paint_go();

@@ -4,8 +4,8 @@
  * on the card in .gabagool-backups/<n>-<build>/ (and again whenever an old build left saves in
  * .rockbox/sloppy), the newest three kept. It sits beside .rockbox, not in it: a .rockbox folder replaced
  * on a computer instead of merged takes the saves with it, not their copy. What the player makes
- * again by itself (covers, waves, library.bin, logs) is left out, and so is any other file over 4 MB, but
- * never the history or a list (copied first, whatever their size); the whole copy stops at 16 MB, or when the card has less than 64 MB free. Plain C library only: it runs in
+ * again by itself (covers, waves, library.bin, logs) is left out, and so are the sign-ins (sloppy_keyfiles.h) and any other file over 4 MB, but
+ * never the history or a list (copied first, whatever their size); the themes' pictures go last; the whole copy stops at 16 MB, or when the card has less than 64 MB free. Plain C library only: it runs in
  * main() before Rockbox's own file calls are up. */
 #ifndef SLOPPY_SAVEBACKUP_H
 #define SLOPPY_SAVEBACKUP_H
@@ -14,7 +14,6 @@
 #include <sys/statvfs.h>
 #include <time.h>
 
-#define SL_SAVEBACKUP_DIR ".gabagool-backups"   /* on the card's top: a .rockbox folder replaced by mistake on a computer leaves it */
 #define SL_SAVEBACKUP_KEEP 3
 #define SL_SAVEBACKUP_FILE_MAX (4L * 1024 * 1024)
 #define SL_SAVEBACKUP_ALL_MAX (16L * 1024 * 1024)
@@ -36,7 +35,7 @@ static void sl_savebackup_skip(struct sl_savebackup *r, const char *rel)
     if (!r->skipped++) snprintf(r->first_skipped, sizeof r->first_skipped, "%s", rel);
 }
 
-static bool sl_savebackup_walk(const char *from, const char *to, const char *rel, struct sl_savebackup *r, bool first)
+static bool sl_savebackup_walk(const char *from, const char *to, const char *rel, struct sl_savebackup *r, int pass)
 {
     DIR *d = opendir(from);
     if (!d) return false;
@@ -57,14 +56,16 @@ static bool sl_savebackup_walk(const char *from, const char *to, const char *rel
             char deeper[260];
             snprintf(deeper, sizeof deeper, "%s/", sub);
             if (sl_cardmove_cache(deeper)) continue;
+            if (!strcmp(deeper, "addons/") || !strcmp(deeper, "addon-data/")) continue;   /* the add-ons: big, installed again from where they came; apps, which keep something of their own, are off */
             mkdir(b, 0777);
-            ok = sl_savebackup_walk(a, b, deeper, r, first);
+            ok = sl_savebackup_walk(a, b, deeper, r, pass);
         }
         else if (S_ISREG(st.st_mode))
         {
+            if (sl_keyfile(sub)) continue;         /* a sign-in: only ever the one in use */
             bool top = sl_savebackup_first(sub);
-            if (top != first) continue;    /* the other pass's */
-            if (sl_cardmove_cache(sub) || strstr(e->d_name, ".join") || strstr(e->d_name, ".recover")) continue;   /* made again by the player */
+            if (pass != (top ? 0 : strncmp(sub, "themes/", 7) ? 1 : 2)) continue;    /* another pass's */
+            if (sl_cardmove_cache(sub) || strstr(e->d_name, ".join") || strstr(e->d_name, ".recover") || (pass == 2 && strstr(e->d_name, ".small")) || !strcmp(sub, "addon-preview.rgb565")) continue;   /* made again by the player */
             if ((!top && st.st_size > SL_SAVEBACKUP_FILE_MAX) || r->bytes + st.st_size > SL_SAVEBACKUP_ALL_MAX)
             {
                 sl_savebackup_skip(r, sub);
@@ -197,11 +198,12 @@ static void sl_savebackup(const char *rockbox, const char *build, struct sl_save
     if (mkdir(p, 0777)) { r->why = 4; return; }
     char sub[420];
     bool ok = true;
-    /* the history and the lists of both folders first, then the rest */
-    for (int pass = 0; ok && pass < 2; pass++)
+    /* the history and the lists of both folders first, then the rest, and the themes' wallpaper pictures (768 KB
+     * each) in what room is left */
+    for (int pass = 0; ok && pass < 3; pass++)
     {
-        if (have_new) { snprintf(sub, sizeof sub, "%s/gabagool", p); mkdir(sub, 0777); ok = sl_savebackup_walk(folder, sub, "", r, !pass); }
-        if (ok && have_old) { snprintf(sub, sizeof sub, "%s/sloppy", p); mkdir(sub, 0777); ok = sl_savebackup_walk(old, sub, "", r, !pass); }
+        if (have_new) { snprintf(sub, sizeof sub, "%s/gabagool", p); mkdir(sub, 0777); ok = sl_savebackup_walk(folder, sub, "", r, pass); }
+        if (ok && have_old) { snprintf(sub, sizeof sub, "%s/sloppy", p); mkdir(sub, 0777); ok = sl_savebackup_walk(old, sub, "", r, pass); }
     }
     if (!ok)
     {

@@ -515,8 +515,10 @@ void luaV_execute (lua_State *L, int nexeccalls) {
         TValue *rc = RKC(i);
         if (ttisnumber(rb) && ttisnumber(rc)) {
           lua_Number nb = nvalue(rb), nc = nvalue(rc);
+#ifndef LUAI_PLAINLIBS
           if (nc == 0)
             luaG_typeerror(L, rc, "divide by zero");
+#endif
 
           setnvalue(ra, luai_numdiv(nb, nc));
         }
@@ -531,8 +533,10 @@ void luaV_execute (lua_State *L, int nexeccalls) {
         TValue *rc = RKC(i);
         if (ttisnumber(rb) && ttisnumber(rc)) {
           lua_Number nb = nvalue(rb), nc = nvalue(rc);
+#ifndef LUAI_PLAINLIBS
           if (nc == 0)
             luaG_typeerror(L, rc, "perform 'n%0'");
+#endif
 
           setnvalue(ra, luai_nummod(nb, nc));
         }

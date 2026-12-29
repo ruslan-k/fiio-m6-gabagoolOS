@@ -1644,7 +1644,7 @@ static void td_wash_fill(lv_color_t c)
         { 0, 0, W - 1, y0 - 1 }, { 0, y0, x0 - 1, TD_WASH_END - 1 }, { x1, y0, W - 1, TD_WASH_END - 1 },
         { x0, y1 - r, x1 - 1, TD_WASH_END - 1 }, { x0, y0, x0 + r - 1, y0 + r - 1 }, { x1 - r, y0, x1 - 1, y0 + r - 1 } };
     for (unsigned i = 0; i < sizeof part / sizeof part[0]; i++)
-        if (part[i].y2 >= part[i].y1) lv_obj_invalidate_area(td.wash_img, &part[i]);
+        if (part[i].y2 >= part[i].y1 && part[i].x2 >= part[i].x1) lv_obj_invalidate_area(td.wash_img, &part[i]);
 }
 static void td_wash_exec(void *var, int32_t v)
 {

@@ -350,33 +350,89 @@ static void up_flash_copy(void)
 #if defined(HIBY_R1) && !defined(SIMULATOR)
     char prog[300];
     snprintf(prog, sizeof prog, "%s/.rockbox/rockbox.r1", sl_net_card_root() ? sl_net_card_root() : "");
-    toast("Finishing the update\xe2\x80\xa6");
-    lv_refr_now(disp);
     uint32_t t0 = sl_ms();
     int why = flash_run_prepare(prog, FLASH_RUN_DIR);
     if (!why) sl_log("update: the new player's flash copy is made (%lu ms): its first start runs from it", (unsigned long)(sl_ms() - t0));
     else sl_log("update: no flash copy of the new player (%d): its first start runs from RAM", why);
 #endif
 }
-/* on the way out: what plays paused and its place saved, then the swap */
-static void up_leave(int (*swap)(void))
+/* On the way out: what plays paused and its place saved, then the swap and the new player's flash copy, 5 to
+ * 12 s on the R1 with the screen standing still. Said first, and the words given time to come up: drawn at
+ * once they were still on their first, see-through frame, so the page seemed stuck after the tap. The
+ * watchdog is held: this is no freeze, and it was reported as one (GB-GU9M2). */
+#define UP_LEAVE_MS 900
+static int (*up_leaving)(void);
+/* While the boot menu goes in: the whole screen, from the tap until the player restarts. HiBy's own installer
+ * has the screen after that. */
+static lv_obj_t *up_bm_cover;
+static void up_bm_cover_show(void)
 {
+    if (up_bm_cover) return;
+    lv_obj_t *c = up_bm_cover = box(lv_layer_top());
+    lv_obj_set_size(c, W, H);
+    lv_obj_set_style_bg_color(c, lv_color_hex(C_BG), 0);   /* the theme's own, as its words are: white on black is ink on black in Light */
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);   /* nothing under it takes a tap */
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(c, SL_GUTTER, 0);
+    lv_obj_t *t = text(c, "Installing the boot menu", &ss_semibold_30, C_TEXT);
+    lv_obj_t *l = text(c, "Keep the card in and don't turn the player off. It comes back by itself in about a minute.", &ss_regular_21, C_TEXT);
+    lv_obj_t *both[2] = { t, l };
+    for (int i = 0; i < 2; i++)
+    {
+        lv_obj_set_width(both[i], W - 2 * 40);
+        lv_label_set_long_mode(both[i], LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(both[i], LV_TEXT_ALIGN_CENTER, 0);
+    }
+}
+/* why the boot menu was not touched, in words */
+static const char *up_bm_why(int why)
+{
+    return why == SL_OTA_E_DAMAGED ? "The boot menu file is damaged. Nothing was changed."
+         : why == SL_OTA_E_NOTOURS ? "The boot menu file doesn't fit this player. Nothing was changed."
+         : why == SL_OTA_E_CARD ? "Couldn't write to the card" : "Nothing changed. Try again.";
+}
+static void up_leave_now(lv_timer_t *t)
+{
+    (void)t;                             /* runs once, then goes by itself */
+    int (*swap)(void) = up_leaving;
     if (audio_status() & AUDIO_STATUS_PLAY) audio_pause();
     settings_save();
     hist_flush();
     notes_flush();
+    lv_refr_now(disp);
+    start_copy_leave();
+    uint32_t t0 = sl_ms();
+    sl_beat_ms = 0;                      /* the loop's next pass starts it again */
     int why = swap();
+    up_leaving = NULL;
     if (why)
     {
         sl_log("update: the swap did not happen (%d)", why);
-        toast_warn("Nothing changed. Try again.");
+        if (up_bm_cover) lv_obj_delete(up_bm_cover);
+        up_bm_cover = NULL;
+        toast_warn(swap == sl_ota_bootmenu_go ? up_bm_why(why) : "Nothing changed. Try again.");
         sl_ota_scan();
         return;
     }
+    sl_log("update: the files were changed over in %lu ms", (unsigned long)(sl_ms() - t0));
     up_restarting = true;
     up_flash_copy();
+    sl_log("update: restarting");        /* a clean end: the next start takes it for a crash without this word (log_last_end) */
     sl_log_flush();
     system_reboot();
+}
+static void up_leave(int (*swap)(void))
+{
+    if (up_leaving || up_restarting) return;   /* tapped twice */
+    up_leaving = swap;
+    nbanner_hide_now();                  /* a message still up would keep this one waiting */
+    pop_hide_now();
+    if (swap == sl_ota_bootmenu_go) up_bm_cover_show();
+    else toast("Finishing the update\xe2\x80\xa6");
+    lv_timer_set_repeat_count(lv_timer_create(up_leave_now, UP_LEAVE_MS, NULL), 1);
 }
 static void up_restart_cb(lv_event_t *e)
 {
@@ -403,20 +459,38 @@ static void up_revert_cb(lv_event_t *e) { (void)e; up_revert_page(); }
 static const char *up_bm_line(int bm)
 {
     return bm == SL_OTA_BM_FAILED ? "The player started with the old one. Try again, with the player charging."
-                                  : "The player restarts, HiBy's own installer puts it in, and GabagoolOS is back in about a minute.";
+                                  : "The player restarts and installs its new boot menu. It takes about a minute. Keep the card in and don't turn it off.";
 }
 static void up_bm_go(void)
 {
-    if (!up_battery_ok()) { toast_warn("Charge to 30% first, or plug in a charger."); return; }
-    toast("Restarting to install the boot menu\xe2\x80\xa6");
+    /* more than an update asks, charger or not: a battery that dies while HiBy's recovery writes leaves the
+     * player in recovery until it is charged and has done it again */
+    if (battery_level() < SL_OTA_BM_BATTERY) { toast_warn("Charge to 50% first."); return; }
     up_leave(sl_ota_bootmenu_go);
 }
 static void up_bm_go_cb(lv_event_t *e) { (void)e; up_bm_go(); }
+static bool up_bm_asked;                 /* this start */
+static int up_bm_open;                   /* the boot menu the sheet up now asks about: closed, by a button or a tap beside it, is answered */
+static bool up_bm_asks(const struct sl_ota_status *s)
+{
+    return s->bm == SL_OTA_BM_FAILED || (s->bm == SL_OTA_BM_DUE && s->bm_ask && s->bm_id != global_settings.sloppy_bootmenu_asked);
+}
+/* Answered: not asked about this boot menu again, at any start; another one is. Not when it is only shown: a player
+ * that restarts or sleeps with the question up asks it again. */
+static void up_bm_answered(void)
+{
+    if (!up_bm_open || acts_open_now) return;
+    global_settings.sloppy_bootmenu_asked = up_bm_open;
+    up_bm_open = 0;
+    settings_save();
+}
 static void up_bm_sheet_cb(lv_event_t *e)
 {
     int k = (int)(intptr_t)lv_event_get_user_data(e);
     acts_close();
-    if (k) up_bm_go();
+    if (!k) return;
+    if (battery_level() < SL_OTA_BM_BATTERY) up_bm_open = 0;   /* wanted, but not now: asked again at the next start */
+    up_bm_go();
 }
 static void up_bm_sheet(int bm)
 {
@@ -586,22 +660,25 @@ static void up_poll(void)
         up_restarting = true;
         toast("Finishing the update\xe2\x80\xa6");
         settings_save();
+        sl_log("update: restarting to finish");
         sl_log_flush();
         system_reboot();
     }
     if (s.trial && sl_ms() - up_since_ms > SL_OTA_HEALTHY_MS) sl_ota_healthy();
     if (!s.trial && !s.restart) up_auto_tick(&s);
-    /* a boot menu to put in: asked once a start, when the new build is kept */
-    static bool bm_asked;
-    if (s.bm && !bm_asked && !s.trial && !s.restart && sl_ms() - up_since_ms > 6000)
+    /* a boot menu to put in: asked once a start, when the new build is kept, if it is one to ask about; one the
+     * owner has just tried to put in and that did not take is always said. Not before there is the battery for it */
+    up_bm_answered();
+    if (up_bm_asks(&s) && !up_bm_asked && !acts_open_now && !s.trial && !s.restart && sl_ms() - up_since_ms > 6000 && battery_level() >= SL_OTA_BM_BATTERY)
     {
-        bm_asked = true;
+        up_bm_asked = true;
         up_bm_sheet(s.bm);
+        if (s.bm == SL_OTA_BM_DUE) up_bm_open = s.bm_id;
     }
     if (s.updated_to[0])
     {
         char b[160];
-        snprintf(b, sizeof b, sl_tr("Updated to GabagoolOS %s. See what's new in Settings > Software update."), s.updated_to);
+        snprintf(b, sizeof b, sl_tr("Updated to GabagoolOS %s. See what's new in Settings > System."), s.updated_to);
         notify_ex(NS_SYSTEM, NOTE_INFO, 0, NA_UPDATE, "update", b);
         sl_ota_seen();
     }
@@ -610,7 +687,7 @@ static void up_poll(void)
     {
         snprintf(up_noticed, sizeof up_noticed, "%s", s.version);
         if (s.state == SL_OTA_FOUND && !up_page_obj)   /* on the page it shows itself */
-            notify_ex(NS_SYSTEM, NOTE_INFO, 0, NA_UPDATE, "update", "An update is ready to install. Open Settings > Software update.");
+            notify_ex(NS_SYSTEM, NOTE_INFO, 0, NA_UPDATE, "update", "An update is ready to install. Open Settings > System.");
     }
     /* bytes coming in change no state: the bar and its line follow them all the same */
     if (s.seq == up_seq && s.rx == up_st.rx && s.done == up_st.done) return;

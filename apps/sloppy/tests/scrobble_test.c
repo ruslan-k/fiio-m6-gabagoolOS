@@ -17,7 +17,7 @@ static int fake(const char *url, const char *auth, const char *body, char *out, 
     snprintf(last_body, sizeof last_body, "%s", body ? body : "");
     if (strstr(url, "validate-token"))
     {
-        snprintf(out, cap, strstr(auth, "good") ? "{\"code\":200,\"message\":\"Token valid.\",\"valid\":true,\"user_name\":\"tai\"}"
+        snprintf(out, cap, strstr(auth, "good") ? "{\"code\":200,\"message\":\"Token valid.\",\"valid\":true,\"user_name\":\"zoe\"}"
                                                 : "{\"code\":200,\"message\":\"Token invalid.\",\"valid\":false}");
         return 200;
     }
@@ -168,7 +168,7 @@ int main(void)
     sl_net_scrobble_test();
     run();
     sl_net_scrobble_status(&st);
-    assert(st.test == SL_SCROB_GOOD && !strcmp(st.user, "tai") && st.test_seq == 1);
+    assert(st.test == SL_SCROB_GOOD && !strcmp(st.user, "zoe") && st.test_seq == 1);
     drain(secret);
 
     /* ---- partial acceptance: one bad listen in five */

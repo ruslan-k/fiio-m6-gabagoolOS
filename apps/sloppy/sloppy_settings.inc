@@ -159,7 +159,7 @@ static lv_obj_t *set_text(lv_obj_t *g, const char *s, uint32_t color)
     sl_label_deep(l);
     uint32_t kids = lv_obj_get_child_count(r);
     set_sep(g, r, SL_INSET);
-    /* the hairline on the card's other rules, as opt_chips's: the row's
+    /* the hairline on the card's other rules: the row's
      * padding had moved it 20 in and 18 down, onto the words */
     if (lv_obj_get_child_count(r) > kids)
         lv_obj_align(lv_obj_get_child(r, -1), LV_ALIGN_TOP_LEFT, (set_rtl() ? 0 : SL_INSET) - SL_INSET, -SET_PAD_V);
@@ -183,8 +183,19 @@ static int set_chevron_w(void)
     return w;
 }
 /* The row that opens something. Children in order: name, value (when
- * given), icon, chevron; screen_sleep_row_track() finds the value second.
+ * given), icon, chevron.
  * Zule: the name in capitals at the edge, the value under it, nothing else. */
+/* a row's name on one line, or on two when it is too long for one (the largest text) */
+static int set_name_h(const char *s, int w)
+{
+    int lh = lv_font_get_line_height(&ss_semibold_21);
+    return set_text_w(s, &ss_semibold_21) > w ? 2 * lh : lh;
+}
+/* what a value may take of a row: its share, or all that a short name leaves */
+static int set_val_most(int room, int share, const char *name, const char *line)
+{
+    return LV_MAX(room * share / 100, room - SL_GUTTER - LV_MAX(set_text_w(name, &ss_semibold_21), set_text_w(line, &ss_regular_16)));
+}
 static lv_obj_t *set_action(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *t2,
                             lv_event_cb_t cb, void *ud)
 {
@@ -212,10 +223,10 @@ static lv_obj_t *set_action(lv_obj_t *g, const char *sym, uint32_t tint, const c
     int tx = sym ? SET_TEXT_X : SL_INSET;
     int end = SL_INSET + set_chevron_w() + SL_SP_S;         /* what the chevron takes from the far edge */
     int room = SET_INNER - tx - end;
-    int vw = s2 && s2[0] ? LV_MIN(set_text_w(s2, &ss_regular_18), room * 45 / 100) : 0;
+    int vw = s2 && s2[0] ? LV_MIN(set_text_w(s2, &ss_regular_18), set_val_most(room, 45, sl_tr(t1), "")) : 0;
     int lw = room - (vw ? vw + SL_GUTTER : 0);
-    int lh = lv_font_get_line_height(&ss_semibold_21), vh = lv_font_get_line_height(&ss_regular_18);
-    int h = LV_MAX(SET_ROW_H, sl_line_h(&ss_semibold_21) + 2 * SET_PAD_V);
+    int lh = set_name_h(sl_tr(t1), lw), vh = lv_font_get_line_height(&ss_regular_18);
+    int h = LV_MAX(SET_ROW_H, lh + sl_line_h(&ss_semibold_21) - lv_font_get_line_height(&ss_semibold_21) + 2 * SET_PAD_V);
     lv_obj_t *r = set_row_box(g, h);
     lv_obj_t *a = text(r, t1, &ss_semibold_21, C_TEXT);
     lv_obj_set_size(a, lw, lh);
@@ -266,16 +277,31 @@ static lv_obj_t *set_row(lv_obj_t *g, const char *sym, uint32_t tint, const char
 {
     return set_link(g, sym, tint, t1, t2, card_row_cb, (void *)ud);
 }
+static lv_obj_t *set_action_val(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *t2,
+                                const char *val, lv_event_cb_t cb, void *ud);
 /* The row that opens something, with a line under its name where a value
  * at the end would not fit (a device, a network, what a row does).
  * Children: name, line, icon (when given), chevron. */
 static lv_obj_t *set_action_sub(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *t2,
                                 lv_event_cb_t cb, void *ud)
 {
-    if (sl_zune()) return set_action(g, sym, tint, t1, t2, cb, ud);
+    return set_action_val(g, sym, tint, t1, t2, NULL, cb, ud);
+}
+/* The same with what it is set to at the end, as set_action has it (its
+ * last child; Zule has room for one line, and shows the value). */
+static int set_val_w(const char *v, int tx, const char *name, const char *line)
+{
+    int room = SET_INNER - tx - SL_INSET - set_chevron_w() - SL_SP_S;
+    return v[0] ? LV_MIN(set_text_w(v, &ss_regular_18), set_val_most(room, 40, name, line)) : 0;
+}
+static lv_obj_t *set_action_val(lv_obj_t *g, const char *sym, uint32_t tint, const char *t1, const char *t2,
+                                const char *val, lv_event_cb_t cb, void *ud)
+{
+    if (sl_zune()) return set_action(g, sym, tint, t1, val ? val : t2, cb, ud);
     int tx = sym ? SET_TEXT_X : SL_INSET;
-    int lw = SET_INNER - tx - SL_INSET - set_chevron_w() - SL_SP_S;
-    int lh1 = lv_font_get_line_height(&ss_semibold_21), lh2 = lv_font_get_line_height(&ss_regular_16);
+    int vw = val ? set_val_w(sl_tr(val), tx, sl_tr(t1), t2 ? sl_tr(t2) : "") : 0;
+    int lw = SET_INNER - tx - SL_INSET - set_chevron_w() - SL_SP_S - (vw ? vw + SL_GUTTER : 0);
+    int lh1 = set_name_h(sl_tr(t1), lw), lh2 = lv_font_get_line_height(&ss_regular_16);
     int deep = sl_line_h(&ss_regular_16) - lh2;
     /* a line too long for one goes on to a second, not cut short (Doom's at the largest text) */
     const char *s2 = t2 ? sl_tr(t2) : "";
@@ -289,8 +315,9 @@ static lv_obj_t *set_action_sub(lv_obj_t *g, const char *sym, uint32_t tint, con
     sl_label_deep(a);
     set_place(a, tx, y, lw);
     lv_obj_t *b = text(r, t2 ? t2 : "", &ss_regular_16, C_SUB);
-    const char *gap = strrchr(s2, ' ');
-    if (lh2 > lv_font_get_line_height(&ss_regular_16) && gap)
+    const char *gap = strrchr(s2, ' '), *two = gap;
+    while (two && two > s2 && two[-1] != ' ') two--;     /* where the last two words start */
+    if (lh2 > lv_font_get_line_height(&ss_regular_16) && gap && set_text_w(two, &ss_regular_16) <= lw)
     {
         char kept[256];   /* on two lines, the last two words go together: "program" had sat alone */
         snprintf(kept, sizeof kept, "%.*s\xc2\xa0%s", (int)(gap - s2), s2, gap + 1);
@@ -305,6 +332,16 @@ static lv_obj_t *set_action_sub(lv_obj_t *g, const char *sym, uint32_t tint, con
     lv_obj_t *ch = text(r, set_rtl() ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT, &sl_sym_16, C_DIM);
     lv_obj_align(ch, set_rtl() ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, set_rtl() ? SL_INSET : -SL_INSET, 0);
     set_sep(g, r, tx);
+    if (val)
+    {
+        int vh = lv_font_get_line_height(&ss_regular_18);
+        lv_obj_t *v = text(r, val, &ss_regular_18, C_SUB);
+        lv_obj_set_size(v, vw, vh);
+        lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(v, set_rtl() ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
+        sl_label_deep(v);
+        set_place(v, SET_INNER - SL_INSET - set_chevron_w() - SL_SP_S - vw, (h - vh) / 2, vw);
+    }
     if (cb) on_click(r, cb, ud);
     return r;
 }
@@ -602,32 +639,53 @@ static lv_obj_t *opt_switch(lv_obj_t *c, const char *label, bool on, opt_apply_f
     return set_switch(c, label, NULL, on, apply);
 }
 
+/* A choice of a few: what its row keeps, in the look it was made in (Customization > Settings > Choices) */
+enum { OPT_BLOCKS, OPT_LIST, OPT_LINE, OPT_PILLS };
+struct opt_pick { opt_apply_fn apply; const char *const *names; int n, sel, look; bool named; };
 static void opt_chips_mark(lv_obj_t *row, int sel)
 {
-    for (uint32_t i = 0; i < lv_obj_get_child_count(row); i++)
+    struct opt_pick *k = lv_obj_get_user_data(row);
+    if (!k) return;
+    k->sel = sel;
+    if (k->look == OPT_LINE)             /* the value at its end, or as the row's only words */
     {
-        lv_obj_t *chip = lv_obj_get_child(row, i);
-        if (!lv_obj_has_flag(chip, LV_OBJ_FLAG_CLICKABLE)) continue;   /* the hairline */
-        bool on = (int)i == sel;
+        char up[96];
+        const char *s = sl_tr(sel >= 0 && sel < k->n ? k->names[sel] : "Not set");
+        lv_label_set_text(lv_obj_get_child(row, k->named ? 1 : 0), sl_zune() && !k->named ? sl_upper(s, up, sizeof up) : s);
+        return;
+    }
+    for (int i = 0; i < k->n; i++)
+    {
+        lv_obj_t *chip = lv_obj_get_child(row, i), *l = lv_obj_get_child(chip, 0);
+        bool on = i == sel;
+        if (k->look == OPT_LIST)
+        {
+            lv_obj_set_style_text_font(l, on ? &ss_semibold_18 : &ss_regular_18, 0);
+            lv_obj_update_flag(lv_obj_get_child(chip, 1), LV_OBJ_FLAG_HIDDEN, !on);
+            continue;
+        }
         lv_obj_set_style_bg_color(chip, lv_color_hex(on ? C_ACCENT_UI : C_CARD_P), 0);
         lv_obj_set_style_bg_color(chip, lv_color_mix(lv_color_hex(C_TEXT), lv_color_hex(on ? C_ACCENT_UI : C_CARD_P), 40),
                                   LV_STATE_PRESSED);
-        lv_obj_set_style_text_color(lv_obj_get_child(chip, 0), lv_color_hex(on ? sl_ink_on(C_ACCENT_UI) : C_TEXT), 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(on ? sl_ink_on(C_ACCENT_UI) : C_TEXT), 0);
     }
+}
+static void opt_picked(lv_obj_t *row, int i)
+{
+    opt_apply_fn apply = ((struct opt_pick *)lv_obj_get_user_data(row))->apply;
+    opt_chips_mark(row, i);
+    apply(i);                            /* may build the page again: the row is not touched after it */
+    if (settings_save() != 0) toast_warn("Could not save settings");
 }
 static void opt_chip_cb(lv_event_t *e)
 {
-    lv_obj_t *chip = lv_event_get_current_target(e);
-    lv_obj_t *row = lv_obj_get_parent(chip);
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    opt_apply_fn apply = (opt_apply_fn)lv_obj_get_user_data(row);
-    opt_chips_mark(row, i);
-    apply(i);
-    if (settings_save() != 0) toast_warn("Could not save settings");
+    opt_picked(lv_obj_get_parent(lv_event_get_current_target(e)), (int)(intptr_t)lv_event_get_user_data(e));
 }
+static const char *opt_name;             /* the last opt_label's words, for the one-line look */
 /* A name over a row of choices (opt_chips next) */
 static void opt_label(lv_obj_t *c, const char *s)
 {
+    opt_name = s;
     int w = SET_INNER - 2 * SL_INSET, h1 = set_text_h(sl_tr(s), &ss_semibold_21, w);
     lv_obj_t *r = box(c);
     lv_obj_set_size(r, lv_pct(100), SET_PAD_V + h1);
@@ -640,48 +698,189 @@ static void opt_label(lv_obj_t *c, const char *s)
     set_sep(c, r, SL_INSET);
     set_join_next(c);
 }
-/* A row of choices, one chosen, wrapping when they do not fit; apply gets
- * the chosen index. Children: the chips in order. */
-static lv_obj_t *opt_chips(lv_obj_t *c, const char *const *names, int n, int sel, opt_apply_fn apply)
+/* One bar of choices, one chosen: equal cells a hair apart, in as few rows as the names fit (every
+ * row fills the bar, and none is one cell under a row of more). Only the bar's own corners are
+ * round. */
+#define OPT_GAP 2
+enum { OPT_LEFT = 1, OPT_TOP = 2, OPT_RIGHT = 4, OPT_BOTTOM = 8 };   /* a cell's sides on the bar's edge */
+/* round where two of the bar's edges meet: drawn past the cell's other sides and cut at the cell, no layer */
+static void opt_cell_draw(lv_event_t *e)
 {
-    bool joined = (intptr_t)lv_obj_get_user_data(c) & 1;
+    lv_obj_t *o = lv_event_get_current_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    int side = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_area_t a, keep = layer->_clip_area, cut;
+    lv_obj_get_coords(o, &a);
+    if (!lv_area_intersect(&cut, &keep, &a)) return;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.base.layer = layer;
+    d.bg_color = lv_obj_get_style_bg_color_filtered(o, LV_PART_MAIN);
+    d.bg_opa = lv_obj_get_style_opa_recursive(o, LV_PART_MAIN);
+    d.radius = sl_zune() ? 0 : LV_MIN(SL_R_SM, lv_area_get_height(&a) / 2);
+    if (!(side & OPT_LEFT)) a.x1 -= d.radius;
+    if (!(side & OPT_RIGHT)) a.x2 += d.radius;
+    if (!(side & OPT_TOP)) a.y1 -= d.radius;
+    if (!(side & OPT_BOTTOM)) a.y2 += d.radius;
+    layer->_clip_area = cut;
+    lv_draw_rect(layer, &d, &a);
+    layer->_clip_area = keep;
+}
+/* cells in row r of n choices on rows rows: as even as they go, the longer rows first */
+static int opt_row_cells(int n, int rows, int r) { return n / rows + (r < n % rows); }
+/* a cell's or a pill's words */
+static lv_obj_t *opt_words(lv_obj_t *chip, const char *name, int w)
+{
+    lv_obj_t *l = text(chip, name, &ss_semibold_18, C_TEXT);
+    /* a Hebrew or Arabic name that starts with a Latin word ("DAC ב-USB") reads from the right all the same */
+    for (const unsigned char *q = (const unsigned char *)lv_label_get_text(l); set_rtl() && *q; q++)
+        if (*q >= 0xd6 && *q <= 0xdb) { lv_obj_set_style_base_dir(l, LV_BASE_DIR_RTL, 0); break; }
+    if (set_text_w(lv_label_get_text(l), &ss_semibold_18) > w)
+    {
+        lv_obj_set_width(l, w);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    sl_label_deep(l);
+    return l;
+}
+static lv_obj_t *opt_bar(lv_obj_t *c, const char *const *names, int n, bool joined)
+{
+    const lv_font_t *f = &ss_semibold_18;
+    int inner = SET_INNER - 2 * SL_INSET, rows = 1, top = joined ? SL_SP_S + SL_SP_XS : SET_PAD_V;
+    for (; rows < n; rows++)
+    {
+        if (n / rows == 1) continue;     /* one cell under two */
+        bool fits = true;
+        for (int r = 0, i = 0; r < rows; r++)
+            for (int k = opt_row_cells(n, rows, r), room = (inner - OPT_GAP * (k - 1)) / k - 2 * SL_SP_S; k > 0; k--, i++)
+                if (set_text_w(sl_tr(names[i]), f) > room) fits = false;
+        if (fits) break;
+    }
+    int ch = LV_MAX(46, sl_line_h(f) + 2 * SL_SP_S);
+    if (rows == n)                       /* a name too long for the whole bar goes on two lines */
+        for (int i = 0; i < n; i++) ch = LV_MAX(ch, set_text_h(sl_tr(names[i]), f, inner - 2 * SL_SP_S) + 2 * SL_SP_S);
     lv_obj_t *row = box(c);
-    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_base_dir(row, set_rtl() ? LV_BASE_DIR_RTL : LV_BASE_DIR_LTR, 0);
-    lv_obj_set_style_pad_column(row, SL_SP_S, 0);
-    lv_obj_set_style_pad_row(row, SL_SP_S, 0);
-    lv_obj_set_style_pad_hor(row, SL_INSET, 0);
-    lv_obj_set_style_pad_top(row, joined ? SL_SP_S + SL_SP_XS : SET_PAD_V, 0);
-    lv_obj_set_style_pad_bottom(row, SET_PAD_V, 0);
-    lv_obj_set_user_data(row, (void *)apply);
-    int ch = LV_MAX(42, sl_line_h(&ss_semibold_18) + 2 * SL_SP_S);
+    lv_obj_set_size(row, lv_pct(100), top + rows * (ch + OPT_GAP) - OPT_GAP + SET_PAD_V);
+    for (int r = 0, i = 0; r < rows; r++)
+        for (int k = opt_row_cells(n, rows, r), j = 0; j < k; j++, i++)
+        {
+            int x = j * (inner + OPT_GAP) / k, w = (j + 1) * (inner + OPT_GAP) / k - OPT_GAP - x;
+            int side = (j == 0 ? (set_rtl() ? OPT_RIGHT : OPT_LEFT) : 0) | (j == k - 1 ? (set_rtl() ? OPT_LEFT : OPT_RIGHT) : 0) |
+                       (r == 0 ? OPT_TOP : 0) | (r == rows - 1 ? OPT_BOTTOM : 0);
+            lv_obj_t *chip = box(row);
+            lv_obj_set_size(chip, w, ch);
+            set_place(chip, SL_INSET + x, top + r * (ch + OPT_GAP), w);
+            lv_obj_add_event_cb(chip, opt_cell_draw, LV_EVENT_DRAW_MAIN, (void *)(intptr_t)side);
+            press_motion(chip);
+            lv_obj_center(opt_words(chip, names[i], w - 2 * SL_SP_S));
+            on_click(chip, opt_chip_cb, (void *)(intptr_t)i);
+            lv_obj_set_ext_click_area(chip, OPT_GAP / 2);
+        }
+    set_sep(c, row, SL_INSET);
+    return row;
+}
+/* one under another, a tick by the one chosen */
+static lv_obj_t *opt_list(lv_obj_t *c, const char *const *names, int n, bool joined)
+{
+    int tick = set_text_w(LV_SYMBOL_OK, &sl_sym_18), lw = SET_INNER - 2 * SL_INSET - tick - SL_SP_S, y = joined ? SL_SP_XS : SL_SP_S;
+    lv_obj_t *row = box(c);
     for (int i = 0; i < n; i++)
     {
+        int lh = LV_MAX(set_text_h(sl_tr(names[i]), &ss_semibold_18, lw), set_text_h(sl_tr(names[i]), &ss_regular_18, lw)), h = LV_MAX(48, lh + 2 * SL_SP_S);
+        lv_obj_t *r = box(row);
+        lv_obj_set_size(r, lv_pct(100), h);
+        lv_obj_set_pos(r, 0, y);
+        lv_obj_set_style_bg_color(r, lv_color_hex(C_CARD_P), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_t *l = text(r, names[i], &ss_regular_18, C_TEXT);
+        lv_obj_set_size(l, lw, lh);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        set_align(l);
+        sl_label_deep(l);
+        set_place(l, SL_INSET, (h - lh) / 2, lw);
+        lv_obj_align(text(r, LV_SYMBOL_OK, &sl_sym_18, C_ACCENT_TXT), set_rtl() ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, set_rtl() ? SL_INSET : -SL_INSET, 0);
+        on_click(r, opt_chip_cb, (void *)(intptr_t)i);
+        y += h;
+    }
+    lv_obj_set_size(row, lv_pct(100), y + SL_SP_S);
+    set_sep(c, row, SL_INSET);
+    return row;
+}
+/* loose round ones, as many beside each other as fit */
+static lv_obj_t *opt_pills(lv_obj_t *c, const char *const *names, int n, bool joined)
+{
+    int inner = SET_INNER - 2 * SL_INSET, ch = LV_MAX(42, sl_line_h(&ss_semibold_18) + 2 * SL_SP_S), top = joined ? SL_SP_S + SL_SP_XS : SET_PAD_V;
+    lv_obj_t *row = box(c);
+    int x = 0, y = top;
+    for (int i = 0; i < n; i++)
+    {
+        int w = LV_MIN(inner, set_text_w(sl_tr(names[i]), &ss_semibold_18) + 2 * (SL_GUTTER + 2)), h = ch;
+        if (w == inner) h = LV_MAX(ch, set_text_h(sl_tr(names[i]), &ss_semibold_18, inner - 2 * SL_GUTTER) + 2 * SL_SP_S);
+        if (x && x + w > inner) { x = 0; y += ch + SL_SP_S; }
         lv_obj_t *chip = box(row);
-        lv_obj_set_size(chip, LV_SIZE_CONTENT, ch);
-        lv_obj_set_style_max_width(chip, SET_INNER - 2 * SL_INSET, 0);
-        lv_obj_set_style_pad_hor(chip, SL_GUTTER + 2, 0);
+        lv_obj_set_size(chip, w, h);
+        set_place(chip, SL_INSET + x, y, w);
         lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
         press_motion(chip);
-        lv_obj_t *l = text(chip, names[i], &ss_semibold_18, C_TEXT);
-        /* a Hebrew or Arabic name that starts with a Latin word ("DAC ב-USB") reads from the right all the same */
-        for (const unsigned char *q = (const unsigned char *)lv_label_get_text(l); set_rtl() && *q; q++)
-            if (*q >= 0xd6 && *q <= 0xdb) { lv_obj_set_style_base_dir(l, LV_BASE_DIR_RTL, 0); break; }
-        lv_obj_center(l);
-        sl_label_deep(l);
+        lv_obj_center(opt_words(chip, names[i], w - 2 * SL_GUTTER));
         on_click(chip, opt_chip_cb, (void *)(intptr_t)i);
-        lv_obj_set_ext_click_area(chip, SL_SP_S / 2);   /* the gaps between chips count too */
+        lv_obj_set_ext_click_area(chip, SL_SP_S / 2);   /* the gaps between them count too */
+        x += w + SL_SP_S;
+        if (h > ch) y += h - ch;
     }
-    opt_chips_mark(row, sel);
-    uint32_t kids = lv_obj_get_child_count(row);
+    lv_obj_set_size(row, lv_pct(100), y + ch + SET_PAD_V);
     set_sep(c, row, SL_INSET);
-    /* the hairline lines up with the card's other rules: the row's padding
-     * would have moved it in and down by its own inset */
-    if (lv_obj_get_child_count(row) > kids)
-        lv_obj_align(lv_obj_get_child(row, -1), LV_ALIGN_TOP_LEFT, (set_rtl() ? 0 : SL_INSET) - SL_INSET,
-                     -lv_obj_get_style_pad_top(row, 0));
+    return row;
+}
+/* the one chosen alone; a tap opens the rest in a sheet */
+static lv_obj_t *opt_line_open;          /* the row whose sheet is up */
+static void opt_line_pick(int i) { if (opt_line_open) opt_picked(opt_line_open, i); }
+static void opt_line_cb(lv_event_t *e)
+{
+    lv_obj_t *r = lv_event_get_current_target(e), *c = lv_obj_get_parent(r);
+    struct opt_pick *k = lv_obj_get_user_data(r);
+    const char *title = "Choices";
+    if (k->named) title = lv_label_get_text(lv_obj_get_child(r, 0));
+    else if (lv_obj_get_index(c) > 0)    /* its card's header */
+    {
+        lv_obj_t *h = lv_obj_get_child(lv_obj_get_parent(c), lv_obj_get_index(c) - 1);
+        if (lv_obj_check_type(h, &lv_label_class)) title = lv_label_get_text(h);
+    }
+    opt_line_open = r;
+    pick_sheet(title, k->names, k->n, k->sel, opt_line_pick);
+}
+static lv_obj_t *opt_line(lv_obj_t *c, const char *const *names, int n, bool joined)
+{
+    const char *wide = "Not set";        /* room for the longest, so a pick never has to make some */
+    for (int i = 0; i < n; i++) if (set_text_w(sl_tr(names[i]), &ss_regular_18) > set_text_w(sl_tr(wide), &ss_regular_18)) wide = names[i];
+    if (!joined) return set_action(c, NULL, 0, wide, NULL, opt_line_cb, NULL);
+    lv_obj_delete(lv_obj_get_child(c, -1));   /* the name goes on the row itself */
+    lv_obj_set_user_data(c, (void *)((intptr_t)lv_obj_get_user_data(c) & ~(intptr_t)1));
+    int room = SET_INNER - 2 * SL_INSET - set_chevron_w() - SL_SP_S;
+    /* beside the name, or under it when both would not be whole */
+    return (set_text_w(sl_tr(wide), &ss_regular_18) > room * 45 / 100 ? set_action_sub : set_action)(c, NULL, 0, opt_name, wide, opt_line_cb, NULL);
+}
+static void opt_pick_deleted(lv_event_t *e)
+{
+    lv_obj_t *r = lv_event_get_current_target(e);
+    if (r == opt_line_open) opt_line_open = NULL;
+    free(lv_obj_get_user_data(r));
+}
+/* A choice of a few, one chosen, in the look Customization has for them. apply gets the chosen index; the
+ * names stay where they are while the row is there. Children, but for the one-line look: the choices in order. */
+static lv_obj_t *opt_chips(lv_obj_t *c, const char *const *names, int n, int sel, opt_apply_fn apply)
+{
+    static lv_obj_t *(*const make[])(lv_obj_t *, const char *const *, int, bool) = { opt_bar, opt_list, opt_line, opt_pills };
+    int look = global_settings.sloppy_choices >= 0 && global_settings.sloppy_choices < (int)ARRAYLEN(make) ? global_settings.sloppy_choices : OPT_BLOCKS;
+    bool joined = (intptr_t)lv_obj_get_user_data(c) & 1;
+    struct opt_pick *k = malloc(sizeof *k);
+    lv_obj_t *row = make[look](c, names, n, joined);
+    if (k) *k = (struct opt_pick){ apply, names, n, sel, look, joined };
+    lv_obj_set_user_data(row, k);
+    lv_obj_add_event_cb(row, opt_pick_deleted, LV_EVENT_DELETE, NULL);
+    opt_chips_mark(row, sel);
     return row;
 }
 
@@ -885,29 +1084,35 @@ static const char *set_v_library(void)
     return b;
 }
 static const char *set_v_update(void);
-struct set_entry { const char *sym; uint32_t tint; const char *name; const char *(*value)(void); intptr_t act; };
+static const char *set_v_battery(void)
+{
+    static char b[8];
+    int l = battery_level();
+    if (l < 0) return "";
+    snprintf(b, sizeof b, "%d%%", l);
+    return b;
+}
+static const char *lang_name_now(void);
+/* line: what is inside, under the name, where the name alone does not say it */
+struct set_entry { const char *sym; uint32_t tint; const char *name; const char *(*value)(void); intptr_t act; const char *line; };
 struct set_section { const char *label; uint8_t first, n; };
 static const struct set_entry set_entries[] = {
-    { LV_SYMBOL_BLUETOOTH, 0x2d7ff0, "Bluetooth", set_v_bluetooth, ACT_BLUETOOTH },
-    { LV_SYMBOL_WIFI, 0x0aa9c7, "Wi-Fi", wf_row_text, 0x20012 },
-    { LV_SYMBOL_UPLOAD, 0xeb743b, "Scrobbling", set_v_scrobble, 0x2001b },
-    { LV_SYMBOL_DRIVE, 0x2f9e8f, "Music servers", set_v_servers, 0x2002a },
-    { LV_SYMBOL_PLAY, 0xe8408a, "Playback", NULL, 0x20002 },
-    { LV_SYMBOL_VOLUME_MAX, 0xf0602f, "Sound", NULL, 0x2000d },
-    { LV_SYMBOL_BELL, 0x8b6fd6, "Sound effects", set_v_sounds, 0x2000a },
-    { LV_SYMBOL_COPY, 0x9b5de5, "Themes", set_v_themes, 0x2002f },
-    { LV_SYMBOL_IMAGE, 0xd93fa0, "Customization", set_v_theme, 0x20003 },
-    { LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Screen sleep", screen_sleep_row_text, 0x2000c },
-    { LV_SYMBOL_KEYBOARD, 0xb8894f, "Buttons", NULL, 0x2000e },
-    { LV_SYMBOL_BARS, 0x1fb39a, "Notification Center", set_v_notes, 0x2000f },
-    { LV_SYMBOL_POWER, 0xe89a1c, "Time and power", NULL, 0x20010 },
-    { LV_SYMBOL_AUDIO, 0x4f7fe0, "Library", set_v_library, ACT_LIBRARY },
-    { LV_SYMBOL_REFRESH, 0x2f9e8f, "Software update", set_v_update, 0x2002b },
-    { LV_SYMBOL_SETTINGS, 0x66738a, "Advanced", NULL, 0x20017 },
-    { LV_SYMBOL_HOME, 0x1a3665, "About", NULL, 0x2002e },
+    { LV_SYMBOL_BLUETOOTH, 0x2d7ff0, "Bluetooth", set_v_bluetooth, ACT_BLUETOOTH, NULL },
+    { LV_SYMBOL_WIFI, 0x0aa9c7, "Wi-Fi", wf_row_text, 0x20012, NULL },
+    { LV_SYMBOL_USB, 0x7a5bd6, "USB and car", NULL, 0x20034, "What the cable does, Car mode" },
+    { LV_SYMBOL_UPLOAD, 0xeb743b, "Accounts", NULL, 0x20033, "Last.fm, ListenBrainz, music servers" },
+    { LV_SYMBOL_VOLUME_MAX, 0xf0602f, "Sound", NULL, 0x2000d, "Equalizer, volume, headphones" },
+    { LV_SYMBOL_PLAY, 0xe8408a, "Playback", NULL, 0x20002, "Crossfade, speed, what plays next" },
+    { LV_SYMBOL_AUDIO, 0x4f7fe0, "Library", NULL, 0x2001e, "Scanning, artists, lyrics and covers" },
+    { LV_SYMBOL_IMAGE, 0xd93fa0, "Customization", NULL, 0x20003, "Themes, home, Now Playing, lock screen" },
+    { LV_SYMBOL_EYE_OPEN, 0x3aa856, "Screen", NULL, 0x2000c, "Brightness, when it turns off" },
+    { LV_SYMBOL_KEYBOARD, 0xb8894f, "Buttons and gestures", NULL, 0x2000e, "Keys, headset, swipes" },
+    { LV_SYMBOL_BATTERY_FULL, 0xe89a1c, "Battery and power", set_v_battery, 0x20010, "Charging, low battery, sleep" },
+    { SL_SYM_GLOBE, 0x0aa9c7, "Language and time", lang_name_now, 0x2003e, "Keyboards and the clock too" },
+    { LV_SYMBOL_SETTINGS, 0x66738a, "System", NULL, 0x20040, "Updates, add-ons, reset, About" },
 };
 static const struct set_section set_sections[] = {
-    { "CONNECTIONS", 0, 4 }, { "SOUND", 4, 3 }, { "DISPLAY AND CONTROLS", 7, 4 }, { "DEVICE", 11, 6 },
+    { "CONNECTIONS", 0, 4 }, { "MUSIC", 4, 3 }, { "Look and controls", 7, 3 }, { "THIS PLAYER", 10, 3 },
 };
 /* Customization and Library are hubs too, mostly ways on to other pages:
  * drawn from tables as Settings is, so the Tiles layout carries through */
@@ -927,39 +1132,77 @@ static const char *set_v_lock_player(void)   /* the names on its page */
     return global_settings.sloppy_lock_off ? "Off" : n[v >= 0 && v < 4 ? v : 0];
 }
 static const char *set_v_np(void) { return global_settings.sloppy_np_style == 3 ? "Waveform" : global_settings.sloppy_np_style == 2 ? "Centred" : global_settings.sloppy_np_style ? "Classic" : "Glass"; }
+static bool qp_cover_on(void);
+static const char *set_v_panel(void) { return qp_cover_on() ? "Cover" : "Compact"; }
 static const char *set_v_cf(void)
 {
     int v = global_settings.sloppy_cf_vertical;
     return v == 1 ? "Vertical" : v == 2 ? "Horizontal, the other way" : "Horizontal";   /* as Cover Flow reads it */
 }
-static const char *lang_name_now(void);
 static const char *set_v_text_size(void) { return text_size_names[sl_text_step]; }
 static const char *kb_v_now(void);
 static const char *lyr_v_now(void);
 static const char *set_v_saver(void);
 static const char *set_v_bootlogo(void);
+static const char *set_v_offlogo(void);
+static const char *set_v_wall(bool lock) { return wall_names[LV_CLAMP(0, wall_set_id(lock), WALL_LAST)]; }
+static const char *set_v_home_wall(void) { return set_v_wall(false); }
+static const char *set_v_lock_wall(void) { return set_v_wall(true); }
 static const struct set_entry set_custom_entries[] = {
-    { LV_SYMBOL_COPY, 0x9b5de5, "Themes", set_v_themes, 0x2002f },
-    { LV_SYMBOL_EYE_OPEN, 0x6c63ff, "Colours", set_v_theme, 0x20004 },
-    { LV_SYMBOL_TINT, 0xf0602f, "Accent color", NULL, 0x20005 },
-    { LV_SYMBOL_HOME, 0x1fb39a, "Home layout", set_v_home, 0x20009 },
-    { LV_SYMBOL_LIST, 0x4f7fe0, "Settings layout", set_v_set_layout, 0x2001d },
-    { LV_SYMBOL_SETTINGS, 0x66738a, "Settings icon", set_v_icon, 0x20008 },
-    { LV_SYMBOL_USB, 0x7a5bd6, "USB mode screen", set_v_usb, 0x2002c },
-    { LV_SYMBOL_IMAGE, 0xd93fa0, "Home wallpaper", NULL, 0x20006 },
-    { LV_SYMBOL_IMAGE, 0x2d7ff0, "Lock wallpaper", NULL, 0x20007 },
-    { LV_SYMBOL_PLAY, 0xe8408a, "Lock screen", set_v_lock_player, 0x2000b },
-    { LV_SYMBOL_AUDIO, 0x2f8de4, "Now Playing", set_v_np, 0x20016 },
-    { LV_SYMBOL_IMAGE, 0xb8743a, "Cover Flow", set_v_cf, 0x2001a },
-    { LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Screensaver", set_v_saver, 0x20028 },
-    { LV_SYMBOL_IMAGE, 0x8a5cf0, "Start picture", set_v_bootlogo, 0x2002d },
-    { SL_SYM_GLOBE, 0x0aa9c7, "Language", lang_name_now, 0x20013 },
-    { LV_SYMBOL_EDIT, 0xe89a1c, "Text size", set_v_text_size, 0x20014 },
-    { LV_SYMBOL_KEYBOARD, 0x4f7fe0, "Keyboards", kb_v_now, 0x20020 },
-    { LV_SYMBOL_AUDIO, 0x8b6fd6, "Lyrics", lyr_v_now, 0x20011 },
+    { LV_SYMBOL_COPY, 0x9b5de5, "Themes", set_v_themes, 0x2002f, "Change the whole look at once" },
+    { LV_SYMBOL_TINT, 0x6c63ff, "Colors and corners", set_v_theme, 0x20004, NULL },
+    { LV_SYMBOL_EDIT, 0xe89a1c, "Text", set_v_text_size, 0x20014, NULL },
+    { LV_SYMBOL_BATTERY_3, 0x2f8de4, "Status bar", NULL, 0x20035, "Clock and battery at the top" },
+    { LV_SYMBOL_BARS, 0x1fb39a, "Control Center", set_v_panel, 0x2000f, NULL },
+    { LV_SYMBOL_AUDIO, 0x4f7fe0, "Music pages", NULL, 0x20036, "Albums, artists, loved songs" },
+    { LV_SYMBOL_IMAGE, 0xb8743a, "Cover Flow", set_v_cf, 0x2001a, NULL },
+    { LV_SYMBOL_LIST, 0x8b6fd6, "Lyrics", lyr_v_now, 0x20011, NULL },
+    { LV_SYMBOL_SETTINGS, 0x66738a, "Settings", set_v_set_layout, 0x2001d, NULL },
+    { LV_SYMBOL_IMAGE, 0x8a5cf0, "Start picture", set_v_bootlogo, 0x2002d, "When it turns on" },
+    { LV_SYMBOL_POWER, 0xe8408a, "Turn-off screen", set_v_offlogo, 0x20032, "When it shuts down" },
+    { LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Screensaver", set_v_saver, 0x20028, NULL },
+    { LV_SYMBOL_USB, 0x7a5bd6, "USB mode screen", set_v_usb, 0x2002c, NULL },
+    { LV_SYMBOL_IMAGE, 0x2f9e8f, "Home wallpaper", set_v_home_wall, 0x20043, NULL },
+    { LV_SYMBOL_IMAGE, 0x2f8de4, "Lock wallpaper", set_v_lock_wall, 0x20044, NULL },
 };
 static const struct set_section set_custom_sections[] = {
-    { "APPEARANCE", 0, 7 }, { "WALLPAPERS", 7, 7 }, { "TEXT", 14, 4 },
+    { "Wallpapers", 13, 2 }, { "Everywhere", 0, 4 }, { "Other screens", 4, 5 }, { "Turning on and off", 9, 4 },
+};
+/* The other hubs: Sound, Accounts, Language and time, System */
+static const char *set_v_eq(void) { return global_settings.eq_enabled ? "On" : "Off"; }
+static const char *const rg_names[] = { "Off", "Track", "Album", "Smart" };
+static int rg_choice(void);
+static const char *set_v_rg(void) { return rg_names[rg_choice()]; }
+static const struct set_entry set_sound_entries[] = {
+    { SL_SYM_EQ, 0xf0602f, "Equalizer", set_v_eq, 0x20001, "Presets, bands, headphone profiles" },
+    { LV_SYMBOL_AUDIO, 0xe8408a, "Tone", NULL, 0x20037, "Bass, treble, balance" },
+    { LV_SYMBOL_VOLUME_MID, 0x3aa856, "ReplayGain", set_v_rg, 0x20038, "Songs at the same loudness" },
+    { LV_SYMBOL_SHUFFLE, 0x8b6fd6, "Stereo and crossfeed", NULL, 0x20039, "Mono, width, softer on headphones" },
+    { LV_SYMBOL_VOLUME_MAX, 0x2d7ff0, "Volume and outputs", NULL, 0x2003a, "Limits, gain, Line out, USB-C" },
+    { LV_SYMBOL_SETTINGS, 0x66738a, "DAC", NULL, 0x2003b, "Filter and dither" },
+};
+static const struct set_section set_sound_sections[] = { { "Shape the sound", 0, 4 }, { "Outputs", 4, 2 } };
+static const struct set_entry set_account_entries[] = {
+    { LV_SYMBOL_UPLOAD, 0xeb743b, "Scrobbling", set_v_scrobble, 0x2001b, "Last.fm and ListenBrainz" },
+    { LV_SYMBOL_DRIVE, 0x2f9e8f, "Music servers", set_v_servers, 0x2002a, "Jellyfin, Navidrome, Audiobookshelf" },
+};
+static const struct set_section set_account_sections[] = { { "What you listen to", 0, 1 }, { "Your music elsewhere", 1, 1 } };
+static const struct set_entry set_lang_entries[] = {
+    { SL_SYM_GLOBE, 0x0aa9c7, "Language", lang_name_now, 0x20013, NULL },
+    { LV_SYMBOL_KEYBOARD, 0x4f7fe0, "Keyboards", kb_v_now, 0x20020, NULL },
+    { LV_SYMBOL_GPS, 0xe89a1c, "Time and date", NULL, 0x2003f, "24-hour, time zone, set it yourself" },
+};
+static const struct set_section set_lang_sections[] = { { NULL, 0, 2 }, { "Clock", 2, 1 } };
+static const struct set_entry set_system_entries[] = {
+    { LV_SYMBOL_REFRESH, 0x2f9e8f, "Software update", set_v_update, 0x2002b, NULL },
+    { LV_SYMBOL_PLUS, 0x9b5de5, "Add-ons", NULL, 0x20031, "Themes and pictures" },
+    { LV_SYMBOL_WARNING, 0xeb743b, "Bug reports", NULL, 0x20041, NULL },
+    { LV_SYMBOL_TRASH, 0xe5484d, "Reset", NULL, 0x20042, "Every setting, or everything" },
+    { LV_SYMBOL_SETTINGS, 0x66738a, "Advanced", NULL, 0x20017, "Classic Rockbox, start menu" },
+    { LV_SYMBOL_HOME, 0x1a3665, "About", NULL, 0x2002e, NULL },
+};
+static const struct set_section set_system_sections[] = {
+    { NULL, 0, 2 }, { "If something goes wrong", 2, 2 }, { "More", 4, 2 },
 };
 static const char *set_v_count(int n)
 {
@@ -974,20 +1217,20 @@ static const char *set_v_artists(void) { return set_v_count(tg_n_artists()); }
 static const char *set_v_album_artists(void) { return set_v_count(sl_lib.n_artists); }
 static const char *lb_v_row(void);   /* sloppy_libjob.inc: where a lyrics or covers job is */
 static const struct set_entry set_library_entries[] = {
-    { LV_SYMBOL_AUDIO, 0x4f7fe0, "All songs", set_v_songs, ACT_ALL },
-    { LV_SYMBOL_IMAGE, 0xe8408a, "Albums", set_v_albums, ACT_ALBUMS },
-    { LV_SYMBOL_EYE_OPEN, 0x8b6fd6, "Artists", set_v_artists, ACT_ARTISTS },
-    { LV_SYMBOL_EYE_OPEN, 0x1fb39a, "Album artists", set_v_album_artists, ACT_ALBUMARTISTS },
-    { LV_SYMBOL_DIRECTORY, 0xe89a1c, "Files", NULL, ACT_FILES },
-    { LV_SYMBOL_SETTINGS, 0x66738a, "Library options", NULL, 0x2001e },
-    { LV_SYMBOL_DOWNLOAD, 0x8b6fd6, "Lyrics and covers", lb_v_row, 0x20025 },
-    { LV_SYMBOL_REFRESH, 0x3aa856, "Update database", NULL, ACT_REBUILD },
+    { LV_SYMBOL_AUDIO, 0x4f7fe0, "All songs", set_v_songs, ACT_ALL, NULL },
+    { LV_SYMBOL_IMAGE, 0xe8408a, "Albums", set_v_albums, ACT_ALBUMS, NULL },
+    { LV_SYMBOL_EYE_OPEN, 0x8b6fd6, "Artists", set_v_artists, ACT_ARTISTS, NULL },
+    { LV_SYMBOL_EYE_OPEN, 0x1fb39a, "Album artists", set_v_album_artists, ACT_ALBUMARTISTS, NULL },
+    { LV_SYMBOL_DIRECTORY, 0xe89a1c, "Files", NULL, ACT_FILES, NULL },
+    { LV_SYMBOL_SETTINGS, 0x66738a, "Library options", NULL, 0x2001e, NULL },
+    { LV_SYMBOL_DOWNLOAD, 0x8b6fd6, "Lyrics and covers", lb_v_row, 0x20025, NULL },
+    { LV_SYMBOL_REFRESH, 0x3aa856, "Update library", NULL, ACT_REBUILD, NULL },
 };
 static const struct set_section set_library_sections[] = { { "EXPLORE", 0, 5 }, { "OPTIONS", 5, 1 }, { "MAINTENANCE", 6, 2 } };
 
 /* Settings as tiles: two across (one when the words won't fit), all as tall as
  * the tallest, an odd group's first spanning the row. Children: name, value
- * (when given), icon, as set_row's, for screen_sleep_row_track(). */
+ * (when given), icon, as set_row's. */
 #define SET_METRO_PAD 12                     /* a tile's edge to its words, as the home's names */
 #define SET_METRO_FOOT 10                    /* the words' foot to the tile's */
 static int set_tile_across;
@@ -1014,8 +1257,9 @@ static void set_tiles_measure(const struct set_entry *entries, int n)
 }
 static lv_obj_t *set_tiles(lv_obj_t *body, const char *label)
 {
-    set_header(body, label);
+    if (label) set_header(body, label);
     lv_obj_t *g = box(body);
+    if (!label) lv_obj_set_style_margin_top(g, SL_SP_S, 0);
     lv_obj_set_size(g, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(g, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_style_base_dir(g, set_rtl() ? LV_BASE_DIR_RTL : LV_BASE_DIR_LTR, 0);
@@ -1075,14 +1319,16 @@ static int set_metro_icon(const char *name)
 {
     static const struct { const char *name; uint8_t ic; } k[] = {
         { "Bluetooth", IC_BLUETOOTH }, { "Wi-Fi", IC_WIFI }, { "Scrobbling", IC_SCROBBLE }, { "Music servers", IC_SERVER },
-        { "Playback", IC_PLAYBACK }, { "Sound", IC_SOUND }, { "Sound effects", IC_BELL }, { "Customization", IC_CUSTOMIZE },
-        { "Themes", IC_THEMES },
-        { "Screen sleep", IC_MOON }, { "Buttons", IC_BUTTONS }, { "Notification Center", IC_NOTES },
-        { "Time and power", IC_POWER }, { "Library", IC_LIBRARY }, { "Software update", IC_UPDATE },
+        { "Playback", IC_PLAYBACK }, { "Sound", IC_SOUND }, { "Interface sounds", IC_BELL }, { "Customization", IC_CUSTOMIZE },
+        { "Themes", IC_THEMES }, { "Add-ons", IC_ADDONS },
+        { "Library", IC_LIBRARY }, { "Software update", IC_UPDATE },
         { "Advanced", IC_COG }, { "About", IC_ABOUT },
         { "All songs", IC_SONGS }, { "Albums", IC_ALBUMS }, { "Artists", IC_ARTISTS }, { "Album artists", IC_ARTISTS },
-        { "Files", IC_FILES }, { "Library options", IC_COG }, { "Update database", IC_UPDATE },
-        { "Theme", IC_SUN }, { "Colours", IC_SUN }, { "Lock screen", IC_LOCK }, { "Now Playing", IC_ALBUMS }, { "Equalizer", IC_SPECTRUM },
+        { "Files", IC_FILES }, { "Library options", IC_COG }, { "Update library", IC_UPDATE },
+        { "Accounts", IC_SCROBBLE }, { "Screen", IC_SUN }, { "Buttons and gestures", IC_BUTTONS }, { "Battery and power", IC_POWER },
+        { "Language and time", IC_GLOBE }, { "Language", IC_GLOBE }, { "Time and date", IC_CLOCK }, { "System", IC_COG }, { "Settings", IC_COG },
+        { "Colors and corners", IC_SUN }, { "Control Center", IC_NOTES }, { "Music pages", IC_ALBUMS }, { "Cover Flow", IC_COVERFLOW },
+        { "Screensaver", IC_MOON }, { "Stereo and crossfeed", IC_HEADPHONES }, { "Volume and outputs", IC_SOUND }, { "Lock screen", IC_LOCK }, { "Now Playing", IC_ALBUMS }, { "Equalizer", IC_SPECTRUM },
         { "Headphones", IC_HEADPHONES }, { "Podcasts", IC_PODCAST },
     };
     for (unsigned i = 0; i < ARRAYLEN(k); i++) if (!strcmp(k[i].name, name)) return k[i].ic;
@@ -1244,18 +1490,18 @@ static void set_group_clean(lv_obj_t *g)
  * Wi-Fi join changes them: each hub row or tile keeps its value's function here,
  * read again while its page is on top (periodic_ui). */
 #define SET_LIVE_MAX 40
-static struct { lv_obj_t *r; const char *(*fn)(void); bool tile; } set_live[SET_LIVE_MAX];
+static struct { lv_obj_t *r; const char *(*fn)(void); bool tile, line; } set_live[SET_LIVE_MAX];
 static void set_live_deleted(lv_event_t *e)
 {
     lv_obj_t *r = lv_event_get_current_target(e);
     for (int i = 0; i < SET_LIVE_MAX; i++) if (set_live[i].r == r) set_live[i].r = NULL;
 }
-static void set_live_add(lv_obj_t *r, const char *(*fn)(void), bool tile)
+static void set_live_add(lv_obj_t *r, const char *(*fn)(void), bool tile, bool line)
 {
     for (int i = 0; i < SET_LIVE_MAX; i++)
         if (!set_live[i].r)
         {
-            set_live[i].r = r; set_live[i].fn = fn; set_live[i].tile = tile;
+            set_live[i].r = r; set_live[i].fn = fn; set_live[i].tile = tile; set_live[i].line = line;
             lv_obj_add_event_cb(r, set_live_deleted, LV_EVENT_DELETE, NULL);
             return;
         }
@@ -1268,7 +1514,7 @@ static void set_live_row(lv_obj_t *r, const char *v)
     lv_label_set_text(b, v);
     if (sl_zune()) return;                 /* the value under the name, full width */
     int tx = SET_TEXT_X, end = SL_INSET + set_chevron_w() + SL_SP_S, room = SET_INNER - tx - end;
-    int vw = v[0] ? LV_MIN(set_text_w(v, &ss_regular_18), room * 45 / 100) : 0;
+    int vw = v[0] ? LV_MIN(set_text_w(v, &ss_regular_18), set_val_most(room, 45, lv_label_get_text(a), "")) : 0;
     int lw = room - (vw ? vw + SL_GUTTER : 0);
     int h = lv_obj_get_height(r);
     int lh = lv_font_get_line_height(&ss_semibold_21), vh = lv_font_get_line_height(&ss_regular_18);
@@ -1276,6 +1522,24 @@ static void set_live_row(lv_obj_t *r, const char *v)
     set_place(b, SET_INNER - end - vw, (h - vh) / 2, vw);
     lv_obj_set_size(a, lw, lh);
     set_place(a, tx, (h - lh) / 2, lw);
+}
+/* the same for a row with a line: name, line, then the value last */
+static void set_live_line(lv_obj_t *r, const char *v)
+{
+    lv_obj_t *b = lv_obj_get_child(r, -1);
+    if (!strcmp(lv_label_get_text(b), v)) return;
+    lv_label_set_text(b, v);
+    int tx = SET_TEXT_X, vw = set_val_w(v, tx, lv_label_get_text(lv_obj_get_child(r, 0)), lv_label_get_text(lv_obj_get_child(r, 1))), end = SL_INSET + set_chevron_w() + SL_SP_S;
+    int lw = SET_INNER - tx - end - (vw ? vw + SL_GUTTER : 0), y = 0;
+    lv_obj_set_width(b, vw);
+    set_place(b, SET_INNER - end - vw, (lv_obj_get_height(r) - lv_font_get_line_height(&ss_regular_18)) / 2, vw);
+    for (int i = 0; i < 2; i++)
+    {
+        lv_obj_t *l = lv_obj_get_child(r, i);
+        y = lv_obj_get_style_y(l, 0);
+        lv_obj_set_width(l, lw);
+        set_place(l, tx, y, lw);
+    }
 }
 static void set_live_refresh(void)
 {
@@ -1299,6 +1563,7 @@ static void set_live_refresh(void)
             lv_obj_t *b = lv_obj_get_child(r, 1);
             if (b && lv_obj_check_type(b, &lv_label_class) && strcmp(lv_label_get_text(b), v)) lv_label_set_text(b, v);
         }
+        else if (set_live[i].line && !sl_zune()) set_live_line(r, v);
         else set_live_row(r, v);
     }
 }
@@ -1314,10 +1579,11 @@ static void set_hub(lv_obj_t *body, const struct set_section *sec, int nsec, con
         for (int i = 0; i < sec[s].n; i++)
         {
             const struct set_entry *e = &entries[sec[s].first + i];
+            const char *v = e->value ? e->value() : NULL;
             lv_obj_t *r = tiles ? set_tile(g, e)
-                                : set_row(g, e->sym, e->tint, e->name, e->value ? e->value() : NULL, e->act);
-            if (e->act == 0x2000c) screen_sleep_row_track(r);
-            if (e->value && e->value()) set_live_add(r, e->value, tiles);   /* no value: a tile has no line for one */
+                        : e->line ? set_action_val(g, e->sym, e->tint, e->name, e->line, v, card_row_cb, (void *)e->act)
+                        : set_row(g, e->sym, e->tint, e->name, v, e->act);
+            if (v) set_live_add(r, e->value, tiles, e->line != NULL);   /* no value: a tile has no line for one */
         }
         if (tiles) set_grid_lay(g, set_tile_across);   /* every group of the hub two across, or all one */
     }
@@ -1381,6 +1647,217 @@ static lv_obj_t *about_pic(lv_obj_t *parent, lv_image_dsc_t *d, const uint8_t *p
 }
 /* Settings > About: GabagoolOS's logo and its wordmark, the version, who
  * made it (Small Gaps' own logo small at the side), what it is built on */
+/* About's card of the memory card: the room left, how much is used of the whole under it, and a
+ * bar as full as the card is. Nothing when the card can't be read. */
+static void sub_size(char *b, size_t n, long long bytes);   /* sloppy_subsonic.inc */
+bool sl_abs_card_space(long long *total, long long *room);  /* sloppy_absjob.inc */
+#define ABOUT_BAR_H 8
+/* "12 MB" stays in that order inside a Hebrew or Arabic line (U+200E, no width) */
+static void about_size(char *b, size_t n, long long bytes)
+{
+    int k = sl_ui_rtl() ? snprintf(b, n, "\xe2\x80\x8e") : 0;
+    sub_size(b + k, n - k, bytes);
+}
+/* a line that starts with a number reads right to left all the same when its words do. words: its whole words, as the
+ * label's own are cut to dots until it has its width */
+static void about_dir(lv_obj_t *l, const char *words)
+{
+    if (!sl_ui_rtl()) return;
+    for (const unsigned char *s = (const unsigned char *)words; *s; s++)
+        if ((*s >= 0xd6 && *s <= 0xdb) || *s == 0xef) { lv_obj_set_style_base_dir(l, LV_BASE_DIR_RTL, 0); return; }
+}
+/* a word's width as a label draws it: Arabic letters are joined there, and wider or narrower for it */
+static int about_w(lv_obj_t *g, const char *s, const lv_font_t *f)
+{
+    if (!sl_has_arabic(s)) return set_text_w(s, f);
+    lv_obj_t *l = text(g, s, f, C_TEXT);
+    int w = set_text_w(lv_label_get_text(l), f) + 1;
+    lv_obj_delete(l);
+    return w;
+}
+static lv_obj_t *about_card_bar;                 /* its filled part: the tests look at it */
+static void about_card(lv_obj_t *body, long long total, long long room)
+{
+    about_card_bar = NULL;
+    if (total <= 0 || room < 0) return;
+    if (room > total) room = total;
+    char f[24], u[24], t[24], t1[64], t2[96];
+    about_size(f, sizeof f, room);
+    about_size(u, sizeof u, total - room);
+    about_size(t, sizeof t, total);
+    snprintf(t1, sizeof t1, sl_tr("%s free"), f);
+    snprintf(t2, sizeof t2, sl_tr("%s used of %s"), u, t);
+    lv_obj_t *r = set_info(set_group(body, "Card"), NULL, 0, t1, t2, true);
+    about_dir(lv_obj_get_child(r, 0), t1);
+    about_dir(lv_obj_get_child(r, 1), t2);
+    lv_obj_update_layout(r);
+    int rh = lv_obj_get_height(r), w = SET_INNER - 2 * SL_INSET;
+    int fill = (int)((total - room) * w / total);
+    if (fill < ABOUT_BAR_H && total > room) fill = ABOUT_BAR_H;   /* something on it: a dot at least */
+    lv_obj_set_height(r, rh + ABOUT_BAR_H + 14);
+    lv_obj_t *bar = box(r);
+    lv_obj_set_size(bar, w, ABOUT_BAR_H);
+    lv_obj_set_pos(bar, SL_INSET, rh - 2);
+    lv_obj_set_style_radius(bar, ABOUT_BAR_H / 2, 0);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(C_TEXT), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_20, 0);
+    lv_obj_t *in = about_card_bar = box(r);
+    lv_obj_set_size(in, fill, ABOUT_BAR_H);
+    lv_obj_set_pos(in, set_rtl() ? SL_INSET + w - fill : SL_INSET, rh - 2);
+    lv_obj_set_style_radius(in, ABOUT_BAR_H / 2, 0);
+    lv_obj_set_style_bg_color(in, lv_color_hex(C_ACCENT_TXT), 0);
+    lv_obj_set_style_bg_opa(in, fill ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+}
+/* A fact about the player: its name, and what it is at the far edge, or under the name where both don't fit a line */
+static lv_obj_t *about_row(lv_obj_t *g, const char *name, const char *is)
+{
+    int vw = about_w(g, sl_tr(is), &ss_regular_18), room = SET_INNER - 2 * SL_INSET - SL_GUTTER;
+    if (sl_zune() || vw + about_w(g, sl_tr(name), &ss_semibold_21) > room)
+    {
+        lv_obj_t *r2 = set_info(g, NULL, 0, name, is, !sl_zune());
+        about_dir(lv_obj_get_child(r2, 1), sl_tr(is));
+        return r2;
+    }
+    lv_obj_t *r = set_info(g, NULL, 0, name, is, false), *a = lv_obj_get_child(r, 0), *b = lv_obj_get_child(r, 1);
+    about_dir(b, sl_tr(is));
+    lv_obj_set_width(a, room - vw);              /* no chevron here: the words have its place */
+    lv_obj_set_width(b, vw);
+    set_place(a, SL_INSET, lv_obj_get_style_y(a, 0), room - vw);
+    set_place(b, SET_INNER - SL_INSET - vw, lv_obj_get_style_y(b, 0), vw);
+    return r;
+}
+/* the first line of a small system file, "" when there is none (the desk). about_root: the tests' own files */
+static const char *about_root = "";
+static bool about_line(char *b, size_t n, const char *path)
+{
+    char p[256];
+    snprintf(p, sizeof p, "%s%s", about_root, path);
+    FILE *f = fopen(p, "r");
+    if (!f || !fgets(b, (int)n, f)) b[0] = '\0';
+    if (f) fclose(f);
+    b[strcspn(b, "\r\n")] = '\0';
+    return b[0] != '\0';
+}
+/* KiB of memory: all the player has, and what is free now, less what the music has yet to fill */
+static long sl_music_unfilled_kb(void);
+static bool about_memory(long *all, long *room)
+{
+    char p[256], line[96];
+    snprintf(p, sizeof p, "%s/proc/meminfo", about_root);
+    FILE *f = fopen(p, "r");
+    *all = *room = -1;
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "MemTotal: %ld", all) != 1 && sscanf(line, "MemAvailable: %ld", room) == 1) break;
+    if (f) fclose(f);
+    if (*all <= 0 || *room < 0) return false;
+    *room = LV_MAX(0, *room - sl_music_unfilled_kb());
+    return true;
+}
+/* how the card is formatted, as a computer names it */
+static const char *about_card_format(void)
+{
+    char p[256], line[256], dir[96], type[24];
+    snprintf(p, sizeof p, "%s/proc/mounts", about_root);
+    FILE *f = fopen(p, "r");
+    const char *is = NULL;
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "%*s %95s %23s", dir, type) == 2 && !strcmp(dir, "/data/mnt/sd_0"))
+            is = !strcmp(type, "exfat") ? "exFAT" : !strcmp(type, "vfat") ? "FAT32" : !strcmp(type, "ntfs") ? "NTFS" : NULL;
+    if (f) fclose(f);
+    return is;
+}
+static void about_on_for(char *b, size_t n, long s)
+{
+    long m = s / 60;
+    if (m < 60) snprintf(b, n, sl_tr("%d min"), (int)m);
+    else if (m < 24 * 60) snprintf(b, n, sl_tr("%d h %d min"), (int)(m / 60), (int)(m % 60));
+    else snprintf(b, n, sl_tr("%d d %d h"), (int)(m / 1440), (int)(m / 60 % 24));
+}
+static struct sl_wifi_status wf_st;              /* sloppy_wifi.inc */
+/* The addresses, only once asked for: a photo or screenshot of About gives none away */
+static void about_addresses_cb(lv_event_t *e)
+{
+    lv_obj_t *r = lv_event_get_current_target(e), *g = lv_obj_get_parent(r);
+    char wifi[32], bt[32];
+    lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    if (wf_st.connected && wf_st.ssid[0]) about_row(g, "Network name", wf_st.ssid);
+    if (wf_st.connected && wf_st.ip[0]) about_row(g, "IP address", wf_st.ip);
+    if (about_line(wifi, sizeof wifi, "/sys/class/net/wlan0/address")) about_row(g, "Wi-Fi address", sl_upper(wifi, wifi, sizeof wifi));
+    if (about_line(bt, sizeof bt, "/sys/class/bluetooth/hci0/address")) about_row(g, "Bluetooth address", sl_upper(bt, bt, sizeof bt));
+}
+static bool about_has_addresses(void)
+{
+    char b[32];
+    return (wf_st.connected && (wf_st.ssid[0] || wf_st.ip[0])) || about_line(b, sizeof b, "/sys/class/net/wlan0/address") ||
+           about_line(b, sizeof b, "/sys/class/bluetooth/hci0/address");
+}
+/* What the player is and how it is doing. Only what it can tell: a value that can't be read has no row. All of it
+ * small system files and what is in memory already, nothing asked over the air. */
+static void about_player(lv_obj_t *body)
+{
+    char b[128], x[32], y[32];
+    long all, room;
+    int soc = sl_net_soc_id();
+    lv_obj_t *g = set_group(body, "Player");
+    about_row(g, "Model", "HiBy R1");
+    snprintf(b, sizeof b, "Ingenic %s", soc == 0x0a00 || soc == 0x4a00 || soc == 0x4900 ? sl_net_soc_name(soc) : "X1600");
+    about_row(g, "Processor", b);
+    if (about_memory(&all, &room))
+    {
+        about_size(x, sizeof x, room * 1024LL);
+        about_size(y, sizeof y, all * 1024LL);
+        snprintf(b, sizeof b, sl_tr("%s free of %s"), x, y);
+        about_row(g, "Memory", b);
+    }
+    snprintf(b, sizeof b, "%d \xc3\x97 %d", W, H);
+    about_row(g, "Screen", b);
+    about_row(g, "Sound chip", "Cirrus Logic CS43131");
+    int pct = battery_level(), mv = battery_voltage();
+    if (pct >= 0)
+    {
+        int n = snprintf(b, sizeof b, "%d%%", pct > 100 ? 100 : pct);
+        if (charger_inserted()) snprintf(b + n, sizeof b - n, " \xc2\xb7 %s", sl_tr("charging"));
+        else if (mv > 0) snprintf(b + n, sizeof b - n, " \xc2\xb7 %d.%02d V", mv / 1000, mv % 1000 / 10);
+        about_row(g, "Battery", b);
+    }
+    if (about_line(x, sizeof x, "/proc/uptime") && atol(x) > 0)   /* time asleep counts */
+    {
+        about_on_for(b, sizeof b, atol(x));
+        about_row(g, "On for", b);
+    }
+}
+static void about_library(lv_obj_t *body)
+{
+    char n[24];
+    if (!sl_lib.n_tracks) return;
+    lv_obj_t *g = set_group(body, "Library");
+    about_row(g, "Songs", sl_fmt_count(n, sizeof n, sl_lib.n_tracks));
+    about_row(g, "Albums", sl_fmt_count(n, sizeof n, sl_lib.n_albums));
+    if (sl_lib.n_artists) about_row(g, "Artists", sl_fmt_count(n, sizeof n, sl_lib.n_artists));
+}
+static void about_network(lv_obj_t *body)
+{
+    lv_obj_t *g = set_group(body, "Network");
+    about_row(g, "Wi-Fi", !global_settings.sloppy_wifi ? "Off" : wf_st.connected ? "Connected" : "Not connected");
+    about_row(g, "Bluetooth", !sl_bt_state.enabled ? "Off" : sl_bt_state.connected ? "Connected" : "Not connected");
+    about_row(g, "Wireless chip", sl_net_wireless_aic() ? "AIC8800D40" : "Broadcom");
+    if (!about_has_addresses()) return;
+    lv_obj_t *r = about_row(g, "Addresses", "Tap to show");
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    on_click(r, about_addresses_cb, NULL);
+}
+static void about_software(lv_obj_t *body)
+{
+    static struct sl_ota_status st;
+    char b[96];
+    lv_obj_t *g = set_group(body, "Software");
+    about_row(g, "Version", SL_VERSION);
+    about_row(g, "Build", rbversion);
+    sl_ota_status(&st);
+    if (st.bm_built[0]) about_row(g, "Boot menu", st.bm_built);
+    if (about_line(b, sizeof b, "/proc/sys/kernel/osrelease")) about_row(g, "Linux", b);
+}
 static void about_page(void)
 {
     static lv_image_dsc_t gab, studio;
@@ -1397,6 +1874,15 @@ static void about_page(void)
     snprintf(vb, sizeof vb, "%s %s \xc2\xb7 %s", sl_tr("Version"), SL_VERSION, SL_UPDATE_NAME);
     lv_obj_t *v = text(top, vb, &ss_regular_18, C_SUB);
     lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
+    about_dir(v, lv_label_get_text(v));
+    long long card_total = 0, card_room = 0;
+    if (sl_abs_card_space(&card_total, &card_room)) about_card(body, card_total, card_room);
+    const char *fmt = about_card_bar ? about_card_format() : NULL;
+    if (fmt) about_row(lv_obj_get_parent(lv_obj_get_parent(about_card_bar)), "Format", fmt);
+    about_player(body);
+    about_library(body);
+    about_network(body);
+    about_software(body);
     lv_obj_t *g = set_group(body, "Made by");
     lv_obj_t *sg = set_info(g, NULL, 0, "Small Gaps", "hello@smallgapsstudio.com", true);
     lv_obj_t *lg = about_pic(sg, &studio, sl_studio_logo_px, sizeof sl_studio_logo_px, SL_STUDIO_LOGO_N, 12);
@@ -1414,8 +1900,12 @@ static void about_page(void)
     snprintf(ty, sizeof ty, "%s\n%s", sl_tr("Drew the tape on Now Playing"), "reddit.com/u/TyElam");
     set_info(g, NULL, 0, "TyElam", ty, true);
     g = set_group(body, "Built on");
-    set_info(g, NULL, 0, "Rockbox", "The music player underneath", true);
-    set_info(g, NULL, 0, "LVGL", "Draws everything you see", true);
+    char rb[128], lv[128];
+    snprintf(rb, sizeof rb, "%s \xc2\xb7 GNU GPL 2+", sl_tr("The music player underneath"));
+    set_info(g, NULL, 0, "Rockbox", rb, true);
+    snprintf(lv, sizeof lv, "%s \xc2\xb7 MIT", sl_tr("Draws everything you see"));
+    set_info(g, NULL, 0, "LVGL", lv, true);
+    set_info(g, NULL, 0, "Source Sans 3", "Adobe \xc2\xb7 SIL Open Font License 1.1", true);
     set_info(g, NULL, 0, "WillNHT and bahusoid", "Where GabagoolOS started", true);
     opt_note(body, "Free and open source under the GNU GPL, version 2 or later. Source code, the install guide and help: github.com/SmallGaps/gabagoolOS");
     page_push(p);
@@ -1557,33 +2047,50 @@ static void dev_reveal_cb(lv_event_t *e)
     toast("Developer options unlocked");
 }
 static void reset_all_settings_open_cb(lv_event_t *e);
-/* The rows almost nobody needs twice: out of the way, in one place. */
 static void er_open_cb(lv_event_t *e);
-static void advanced_page(void)
+/* A page that is only ways on to others */
+#define SET_HUB_PAGE(title, sec, entries) \
+    lv_obj_t *p, *body = page_new(title, &p); \
+    set_hub(body, sec, ARRAYLEN(sec), entries, ARRAYLEN(entries)); \
+    page_push(p)
+static void accounts_page(void) { SET_HUB_PAGE("Accounts", set_account_sections, set_account_entries); }
+static void lang_time_page(void) { SET_HUB_PAGE("Language and time", set_lang_sections, set_lang_entries); }
+static void system_hub_page(void) { SET_HUB_PAGE("System", set_system_sections, set_system_entries); }
+/* a file the user posts, or sent over Wi-Fi when they ask (sloppy_report.inc) */
+static void bugs_page(void)
 {
-    lv_obj_t *p, *body = page_new("Advanced", &p);
-    lv_obj_t *g = set_group(body, "OTHER SYSTEMS");
-    set_row(g, LV_SYMBOL_HOME, 0x66738a, "Open Classic Rockbox", NULL, ACT_CLASSIC);
-    set_row(g, LV_SYMBOL_POWER, 0x8b6fd6, "Dual boot screen", NULL, 0x20015);
-    /* for a bug report: a file the user posts, or sent over Wi-Fi when they ask (sloppy_report.inc) */
-    g = set_group(body, "TROUBLESHOOTING");
+    lv_obj_t *p, *body = page_new("Bug reports", &p);
+    lv_obj_t *g = set_group(body, NULL);
     /* their lines under them: beside, at the biggest text, both were cut to a word */
     set_action_sub(g, LV_SYMBOL_FILE, 0x2d7ff0, "Make a bug report", "A file on the card for a GitHub issue", report_make_cb, NULL);
     set_action_sub(g, LV_SYMBOL_UPLOAD, 0x2d7ff0, "Send a report now", "Your newest logs, over Wi-Fi, for a bug you're telling us about", report_send_cb, NULL);
     set_switch(g, "Send crash reports", "After a crash or freeze, its report goes out by itself over Wi-Fi", global_settings.sloppy_crash_send, rs_set);
     set_switch(g, "Record lag", "Every slow moment and audio dropout goes in the log", lag_rec, lag_set);
     opt_note(body, "A report leaves out network names, passwords, accounts and server addresses. Song and file names stay, so we can see what played.");
-    /* what cannot be undone: last, in its own card, as on every page */
-    g = set_group(body, NULL);
+    page_push(p);
+}
+static void reset_page(void)
+{
+    lv_obj_t *p, *body = page_new("Reset", &p);
+    lv_obj_t *g = set_group(body, NULL);
     set_danger(g, LV_SYMBOL_TRASH, "Reset all settings", reset_all_settings_open_cb, NULL);
     set_danger(g, LV_SYMBOL_TRASH, "Erase GabagoolOS data", er_open_cb, NULL);
     opt_note(body, "Reset puts every setting back. Erase also clears history, taste, games and caches. Your music and files always stay.");
     page_push(p);
 }
+static void advanced_page(void)
+{
+    lv_obj_t *p, *body = page_new("Advanced", &p);
+    lv_obj_t *g = set_group(body, "OTHER SYSTEMS");
+    set_row(g, LV_SYMBOL_HOME, 0x66738a, "Open Classic Rockbox", NULL, ACT_CLASSIC);
+    set_link_sub(g, LV_SYMBOL_POWER, 0x8b6fd6, "Start menu", "Restarts to choose GabagoolOS or the HiBy player", NULL,
+                 card_row_cb, (void *)(intptr_t)0x20015);
+    page_push(p);
+}
 
 /* Settings: search, whose player this is, then everything there is to
  * set, as a list (one row each, its value at the end) or as tiles. The
- * rarely used things wait under Advanced. */
+ * rarely used things wait under System. */
 static void system_page(void)
 {
     lv_obj_t *p, *body = page_new("Settings", &p);
@@ -1608,7 +2115,91 @@ static void system_page(void)
     page_push(p);
 }
 
-/* Customization: each row says what it is set to now, nothing more */
+/* Customization > Turn-off screen: its own page (sloppy.c), with what holding Power opens under it */
+static void turn_off_page(void)
+{
+    int n = npages;
+    offlogo_page();
+    if (npages > n) power_menu_picks(lv_obj_get_child(pages[npages - 1], 1));
+}
+/* The home, Now Playing and the lock screen in small, side by side; a tap opens that one's page. The last
+ * two are their pages' own sketches, grown to the size of the home's. */
+#define CZ_PIC_W 130
+static void cz_grow(lv_obj_t *o)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++)
+    {
+        lv_obj_t *c = lv_obj_get_child(o, i);
+        int w = lv_obj_get_style_width(c, 0), h = lv_obj_get_style_height(c, 0);
+        if (!LV_COORD_IS_PCT(w)) lv_obj_set_size(c, w * CZ_PIC_W / SET_PIC_W, h * CZ_PIC_W / SET_PIC_W);
+        lv_obj_set_pos(c, lv_obj_get_style_x(c, 0) * CZ_PIC_W / SET_PIC_W, lv_obj_get_style_y(c, 0) * CZ_PIC_W / SET_PIC_W);
+        cz_grow(c);
+    }
+}
+static void cz_pics(lv_obj_t *body)
+{
+    static const struct { const char *name; intptr_t act; } to[] = {
+        { "Home", 0x20009 }, { "Now Playing", 0x20016 }, { "Lock screen", 0x2000b } };
+    int h = SET_PIC_H * CZ_PIC_W / SET_PIC_W, cw = (W - 2 * SL_GUTTER) / 3, tall = 0;
+    for (int i = 0; i < 3; i++)              /* the buttons under them stand in one line */
+    {
+        bool fit = set_words_fit(sl_tr(to[i].name), &ss_semibold_18, cw);
+        tall = LV_MAX(tall, !fit && !set_words_fit(sl_tr(to[i].name), &ss_regular_16, cw) ? lv_font_get_line_height(&ss_regular_16) :
+                                set_text_h(sl_tr(to[i].name), fit ? &ss_semibold_18 : &ss_regular_16, cw));
+    }
+    lv_obj_t *row = box(body);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_base_dir(row, set_rtl() ? LV_BASE_DIR_RTL : LV_BASE_DIR_LTR, 0);
+    for (int i = 0; i < 3; i++)
+    {
+        lv_obj_t *c = box(row);
+        lv_obj_set_size(c, cw, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_ver(c, SL_SP_S, 0);
+        lv_obj_set_style_radius(c, SL_R_SM, 0);
+        lv_obj_add_style(c, &st_row_pr, LV_STATE_PRESSED);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(c, SL_SP_S, 0);
+        lv_obj_t *pic = box(c);
+        lv_obj_set_size(pic, CZ_PIC_W, h);
+        lv_obj_remove_flag(pic, LV_OBJ_FLAG_CLICKABLE);
+        if (i)
+        {
+            if (i == 1) np_style_sketch(pic, LV_CLAMP(0, global_settings.sloppy_np_style, 3));
+            else lock_player_sketch(pic, LV_CLAMP(0, global_settings.sloppy_lock_player, 3));
+            cz_grow(pic);
+            lv_obj_center(lv_obj_get_child(pic, 0));
+        }
+        else
+        {
+            for (int k = 0; k < TH_NF; k++) th_own[k] = th_get(k);
+            lv_obj_t *s = box(set_pic_screen(pic, CZ_PIC_W, h, 0x000000));   /* on a child, so the corners clip it */
+            lv_obj_set_size(s, lv_pct(100), lv_pct(100));
+            lv_obj_add_event_cb(s, th_preview_draw, LV_EVENT_DRAW_MAIN, (void *)(intptr_t)TH_OWN);
+        }
+        lv_obj_t *l = text(c, to[i].name, set_words_fit(sl_tr(to[i].name), &ss_semibold_18, cw) ? &ss_semibold_18 : &ss_regular_16, C_TEXT);
+        lv_obj_set_width(l, cw);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        if (!set_words_fit(sl_tr(to[i].name), &ss_regular_16, cw)) sl_fit_now(l, cw);   /* never a word cut in two */
+        lv_obj_set_height(l, tall);
+        /* says that all of it is a button */
+        lv_obj_t *b = box(c);
+        lv_obj_set_size(b, CZ_PIC_W, 38);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_radius(b, sl_zune() ? 0 : SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(C_CARD), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        hairline(b);
+        lv_obj_t *t = text(b, sl_case("Customize"), set_text_w(sl_tr("Customize"), &ss_semibold_18) <= CZ_PIC_W - 2 * SL_SP_S ? &ss_semibold_18 : &ss_regular_16, C_ACCENT_TXT);
+        sl_fit(t);
+        lv_obj_center(t);
+        press_motion(c);
+        on_click(c, card_row_cb, (void *)to[i].act);
+    }
+}
+/* Customization: the three screens seen most, as they look now, then the rest */
 static void appearance_page(void)
 {
     lv_obj_t *p, *body = page_new("Customization", &p);
@@ -1624,6 +2215,7 @@ static void appearance_page(void)
         else strlcpy(line, tr, sizeof line);
         set_switch(set_group(body, sl_trk("December (heading)", "December")), "Happy Holiday mode", line, global_settings.sloppy_holiday != 0, holiday_apply);
     }
+    cz_pics(body);
     set_hub(body, set_custom_sections, ARRAYLEN(set_custom_sections), set_custom_entries, ARRAYLEN(set_custom_entries));
     page_push(p);
 }
@@ -1660,18 +2252,19 @@ static const char *lo_v_seps(void)
             n += snprintf(b + n, sizeof b - n, "%s%s", n ? "  " : "", tg_seps[i].name);
     return n ? b : sl_tr("Nothing");
 }
+/* Settings > Library: what is read from the card, and how it is sorted */
 static void library_options_page(void)
 {
-    lv_obj_t *p, *body = page_new("Library options", &p);
+    lv_obj_t *p, *body = page_new("Library", &p);
     lv_obj_add_event_cb(p, lo_page_deleted, LV_EVENT_DELETE, NULL);
-    lv_obj_t *c = opt_card(body, "Album covers", NULL);
-    set_switch(c, "Quality badges", "Lossy, CD, Hi-Res or DSD on each cover", global_settings.sloppy_album_badges, lo_badges);
-    set_switch(c, "Show artist", "Under each album's title", !global_settings.sloppy_album_no_artist, lo_artist);
-    opt_note(body, "Hi-Res is more than 16 bits or 48 kHz, read from each album's first song.");
-    c = opt_card(body, "Album page", NULL);
-    static const char *const layouts[] = { "Cover and colour", "Big cover" };
-    opt_chips(c, layouts, 2, global_settings.sloppy_album_layout == 1, lo_layout);
-    opt_note(body, "Big cover shows an album's cover across the page, its words beneath.");
+    lv_obj_t *c = opt_card(body, "Finding your music", NULL);
+    set_action_sub(c, NULL, 0, "Update library", "Scans everything from the start", card_row_cb, (void *)(intptr_t)ACT_REBUILD);
+    set_switch(c, "Look for changes at start-up", "New, changed and removed songs, without scanning everything again",
+               global_settings.sloppy_db_auto, tp_db_auto);
+    set_action_sub(c, NULL, 0, "Folders to scan", lo_v_folders(), card_row_cb, (void *)(intptr_t)0x20024);
+    opt_note(body, "Changes are also picked up after USB mode and after Files or Wi-Fi transfer add music.");
+    c = opt_card(body, NULL, NULL);
+    set_action_sub(c, NULL, 0, "Lyrics and covers", "Fetch the missing ones over Wi-Fi", card_row_cb, (void *)(intptr_t)0x20025);
     c = opt_card(body, "Artists and genres", NULL);
     set_switch(c, "Split artists", "\"Artist feat. Guest\" lists the song under each of them",
                !global_settings.sloppy_artists_whole, lo_split_artists);
@@ -1684,11 +2277,6 @@ static void library_options_page(void)
                !global_settings.sloppy_albums_apart, lo_join);
     set_switch(c, "Ignore The, A and An", "The Beatles under B", !global_settings.sloppy_sort_articles, lo_articles);
     opt_note(body, "These two read your library again when you leave this page. The music keeps playing.");
-    c = opt_card(body, "Scanning", NULL);
-    set_action_sub(c, NULL, 0, "Folders to scan", lo_v_folders(), card_row_cb, (void *)(intptr_t)0x20024);
-    set_switch(c, "Look for changes at start-up", "New, changed and removed songs, without scanning everything again",
-               global_settings.sloppy_db_auto, tp_db_auto);
-    opt_note(body, "Changes are also picked up after USB mode and after Files or Wi-Fi transfer add music. Update database scans everything from the start.");
     /* off unless asked for: Files can then delete, and asks every time */
     c = opt_card(body, "Files", NULL);
     set_switch(c, "Allow deleting files", "Delete in Files, on a held file and when picking",
@@ -1696,7 +2284,26 @@ static void library_options_page(void)
     opt_note(body, "Every delete asks first and can't be undone. GabagoolOS's own folder, .rockbox, is never deleted.");
     page_push(p);
 }
-/* Library options > Folders to scan: the tag database's exclude list (its
+/* Customization > Music pages: how albums and loved songs look */
+static void music_look_page(void)
+{
+    lv_obj_t *p, *body = page_new("Music pages", &p);
+    lv_obj_t *c = opt_card(body, "Albums", NULL);
+    static const char *const layouts[] = { "Cover and color", "Big cover" };
+    opt_label(c, "Album page");
+    opt_chips(c, layouts, 2, global_settings.sloppy_album_layout == 1, lo_layout);
+    set_switch(c, "Quality badges", "Lossy, CD, Hi-Res or DSD on each cover", global_settings.sloppy_album_badges, lo_badges);
+    set_switch(c, "Show artist", "Under each album's title", !global_settings.sloppy_album_no_artist, lo_artist);
+    opt_note(body, "Big cover shows an album's cover across the page, its words beneath.");
+    opt_note(body, "Hi-Res is more than 16 bits or 48 kHz, read from each album's first song.");
+    static const char *const marks[] = { "Heart", "Star" };
+    c = opt_card(body, "Loved songs", "How a loved song is marked, in Now Playing and in your lists");
+    opt_chips(c, marks, 2, global_settings.sloppy_love_star == 1, np_love_mark_set);
+    c = set_group(body, "Order");
+    set_link(c, LV_SYMBOL_LIST, 0x4f7fe0, "Arrange Music", NULL, mu_arrange_cb, NULL);
+    page_push(p);
+}
+/* Library > Folders to scan: the tag database's exclude list (its
  * Audiobooks switch for the audiobook folder). Leaving the page looks for changes. */
 static bool lo_folders_changed;
 static int lo_cmp_name(const void *a, const void *b) { return sl_sort_cmp(*(const char *const *)a, *(const char *const *)b); }
@@ -1900,19 +2507,19 @@ static void sl_library_page(void)
     page_push(p);
 }
 
-/* Customization > Settings layout */
+/* Customization > Settings */
 static void set_layout_cb(lv_event_t *e)
 {
     int choice = (int)(intptr_t)lv_event_get_user_data(e);
     if (choice == global_settings.sloppy_settings_tiles) return;
     global_settings.sloppy_settings_tiles = choice;
-    appearance_changed();                  /* Settings again, in the new layout */
+    appearance_changed_on(settings_layout_page, false);   /* Settings again, in the new layout */
 }
 /* Big icons: Settings again at the new size, this page with it */
 static void set_big_icons_apply(int on)
 {
     global_settings.sloppy_big_icons = on ? 1 : 0;
-    appearance_changed();
+    appearance_changed_on(settings_layout_page, false);
 }
 /* a little Settings: rows in a card, or squares two by two */
 static void set_layout_sketch(lv_obj_t *pic, bool tiles)
@@ -1958,18 +2565,57 @@ static void set_layout_sketch(lv_obj_t *pic, bool tiles)
         }
     }
 }
+/* how a choice of a few looks, everywhere there is one: pages made from now on */
+static void choices_cb(lv_event_t *e)
+{
+    global_settings.sloppy_choices = (int)(intptr_t)lv_event_get_user_data(e);
+    set_check_mark(lv_event_get_current_target(e));
+    if (settings_save() != 0) toast_warn("Could not save customization settings");
+}
+static void choices_sketch(lv_obj_t *pic, int look)
+{
+    lv_obj_t *s = set_pic_screen(pic, 60, 100, C_BG), *card = box(s);
+    lv_obj_set_size(card, 50, 60);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_style_bg_color(card, lv_color_hex(C_CARD), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, sl_zune() ? 0 : SL_R_XS, 0);
+    /* x, y, w, h, 1 round, 2 the accent */
+    static const uint8_t blocks[][5] = { { 4, 12, 20, 17, 2 }, { 25, 12, 21, 17, 0 }, { 4, 30, 20, 17, 0 }, { 25, 30, 21, 17, 0 } },
+        list[][5] = { { 5, 10, 24, 4, 0 }, { 5, 22, 18, 4, 0 }, { 5, 34, 26, 4, 0 }, { 5, 46, 20, 4, 0 }, { 40, 9, 6, 6, 3 } },
+        line[][5] = { { 5, 28, 18, 4, 0 }, { 29, 28, 12, 4, 2 }, { 43, 28, 3, 4, 0 } },
+        pills[][5] = { { 4, 14, 18, 14, 3 }, { 25, 14, 21, 14, 1 }, { 4, 32, 23, 14, 1 }, { 30, 32, 16, 14, 1 } };
+    static const struct { const uint8_t (*r)[5]; int n; } of[] = { { blocks, 4 }, { list, 5 }, { line, 3 }, { pills, 4 } };
+    for (int i = 0; i < of[look].n; i++)
+    {
+        const uint8_t *q = of[look].r[i];
+        lv_obj_t *b = box(card);
+        lv_obj_set_size(b, q[2], q[3]);
+        lv_obj_align(b, LV_ALIGN_TOP_LEFT, set_rtl() ? 50 - q[0] - q[2] : q[0], q[1]);
+        lv_obj_set_style_radius(b, q[4] & 1 ? LV_RADIUS_CIRCLE : 0, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(q[4] & 2 ? C_ACCENT_UI : look == OPT_BLOCKS || look == OPT_PILLS ? C_SUB : C_TEXT), 0);
+        lv_obj_set_style_bg_opa(b, q[4] & 2 ? LV_OPA_COVER : look == OPT_BLOCKS || look == OPT_PILLS ? LV_OPA_40 : LV_OPA_70, 0);
+    }
+}
 static void settings_layout_page(void)
 {
     static const char *const names[] = { "List", "Tiles" };
     static const char *const notes[] = { "Grouped rows, each with what it is set to",
                                          "Big squares, two across" };
-    lv_obj_t *p, *body = page_new("Settings layout", &p);
+    lv_obj_t *p, *body = page_new("How Settings looks", &p);
     int choice = global_settings.sloppy_settings_tiles == 1 ? 1 : 0;
     lv_obj_t *g = set_group(body, "Layout");
     for (int i = 0; i < 2; i++)
         set_layout_sketch(lv_obj_get_child(set_pick(g, names[i], notes[i], i == choice, set_layout_cb, (void *)(intptr_t)i), 2),
                           i == 1);
     set_switch(set_group(body, "Size"), "Big icons", "Larger icons and rows in Settings", set_big(), set_big_icons_apply);
+    static const char *const looks[] = { "Blocks", "List with a tick", "One line", "Pills" };
+    static const char *const says[] = { "Side by side in one bar", "One under another", "The one you chose; a tap opens the rest", "Loose round buttons" };
+    g = set_group(body, "Choices");
+    int look = global_settings.sloppy_choices >= 0 && global_settings.sloppy_choices <= OPT_PILLS ? global_settings.sloppy_choices : OPT_BLOCKS;
+    for (int i = 0; i <= OPT_PILLS; i++)
+        choices_sketch(lv_obj_get_child(set_pick(g, looks[i], says[i], i == look, choices_cb, (void *)(intptr_t)i), 2), i);
+    settings_icon_picks(set_group(body, "Settings icon"));
     page_push(p);
 }
 
@@ -2186,7 +2832,7 @@ static const struct opt_slider snd_cf_direct_o = { snd_cf_direct, fmt_half_db, t
 #define SND_OUT_NUMS (8 + EQ_NUM_BANDS * 4)
 struct snd_out
 {
-    char key[18];                           /* "jack", "usb" or a Bluetooth address */
+    char key[18];                           /* "jack", "usb", "usb-05ac:110a" (its USB ids) or a Bluetooth address */
     char profile[64], ir[64];
     int n[SND_OUT_NUMS];
 };
@@ -2430,11 +3076,12 @@ static int speed_kept_pct(void)
 static int vol_from_pct(int p) { return volume_from_pct(p); }
 /* The Volume card sets one output at a time: the one playing when it
  * opens, or the other when its chip is picked. */
-static int vol_edit_out;                 /* SL_OUT_JACK, SL_OUT_BT or SL_OUT_DAC */
+static int vol_edit_out;                 /* SL_OUT_JACK, SL_OUT_BT ... */
 static lv_obj_t *vol_limit_row, *vol_step_row;
 static void vol_limit(int p)
 {
-    if (vol_edit_out == SL_OUT_DAC) global_settings.sloppy_dac_limit = p;
+    if (vol_edit_out == SL_OUT_USBC) global_settings.sloppy_usbc_limit = p;
+    else if (vol_edit_out == SL_OUT_DAC) global_settings.sloppy_dac_limit = p;
     else if (vol_edit_out == SL_OUT_BT) global_settings.sloppy_bt_limit = p;
     else global_settings.sloppy_jack_limit = p;
     sl_out_limit_apply();                /* only the output in use changes what plays */
@@ -2446,7 +3093,8 @@ static void vol_boot(int p) { global_settings.sloppy_boot_volume = p; }
 /* each step is half a decibel; the classic perceptual mode counts its own steps */
 static void vol_step(int p)
 {
-    if (vol_edit_out == SL_OUT_DAC) global_settings.sloppy_dac_step = p;
+    if (vol_edit_out == SL_OUT_USBC) global_settings.sloppy_usbc_step = p;
+    else if (vol_edit_out == SL_OUT_DAC) global_settings.sloppy_dac_step = p;
     else if (vol_edit_out == SL_OUT_BT) global_settings.sloppy_bt_step = p;
     else global_settings.sloppy_volume_step = p;
 }
@@ -2506,19 +3154,19 @@ static void vol_edit_pick(int i)
 /* output level on the R1's own headphone jack */
 static void out_gain(int i) { global_settings.sloppy_gain = i; setvol(); }
 static void out_digital_max(int on) { global_settings.sloppy_digital_max = on; setvol(); }
+static void out_usbc(int on) { global_settings.sloppy_usbc_out = on; }
 static void out_dsd_gain(int on) { global_settings.sloppy_dsd_gain = on; }
 static void out_dither(int on) { global_settings.dithering_enabled = on; dsp_dither_enable(on); }
 
-/* Rows the two switches below hold, while the Sound page is open */
-static lv_obj_t *lo_sw, *lo_held[5], *ut_held[12], *ut_line;
-static int ut_n;
-static void snd_held_deleted(lv_event_t *e)
+/* Rows Line out holds, while Volume and outputs is open */
+static lv_obj_t *lo_sw, *lo_held[5], *ut_line;
+static void lo_held_deleted(lv_event_t *e)
 {
     (void)e;
-    lo_sw = ut_line = NULL;
+    lo_sw = NULL;
     memset(lo_held, 0, sizeof lo_held);
-    ut_n = 0;
 }
+static void ut_line_deleted(lv_event_t *e) { (void)e; ut_line = NULL; }
 /* Line out: the jack at full level (setvol, and the DAC at 0 dB in hibylinux_codec.c),
  * the volume fixed. It asks first, since headphones would be very loud, and
  * keeps the jack's level for when it ends. */
@@ -2578,9 +3226,7 @@ static void out_line_out(int on)
  * changes, so each comes back as it was. A book or a podcast keeps its own speed. */
 static void ut_held_show(void)
 {
-    bool on = global_settings.sloppy_untouched;
-    for (int i = 0; i < ut_n; i++) set_held(ut_held[i], on);
-    if (ut_line) lv_obj_update_flag(lv_obj_get_parent(ut_line), LV_OBJ_FLAG_HIDDEN, !on);
+    if (ut_line) lv_obj_update_flag(lv_obj_get_parent(ut_line), LV_OBJ_FLAG_HIDDEN, !global_settings.sloppy_untouched);
 }
 static void sl_untouched_apply(void)
 {
@@ -2597,7 +3243,8 @@ static void snd_untouched(int on)
     sl_untouched_apply();
     sl_log("untouched %s", on ? "on" : "off");
 }
-static void ut_hold(lv_obj_t *o) { if (o && ut_n < (int)ARRAYLEN(ut_held)) ut_held[ut_n++] = o; }
+/* a card or a row it holds back, on a page opened while it is on */
+static void ut_hold(lv_obj_t *o) { if (o && global_settings.sloppy_untouched) set_held(o, true); }
 
 /* The CS43131's own digital filter, set through the driver's "Digital
  * Filter" control. Only the responses the driver accepts are offered. */
@@ -2662,7 +3309,7 @@ static void signal_path_text(char *b, int n)
         len = snprintf(b, n, sl_tr("DSD, converted to PCM at %s."), out);
     else if (id3->frequency == rate)
         len = snprintf(b, n, sl_tr("%s at %s. The DAC runs at %s too: no resampling."), what, src, out);
-    else if (id3->frequency > rate)
+    else if (id3->frequency > rate && !sl_usbc_on())   /* there it is the DAC that takes no more */
         len = snprintf(b, n, sl_tr("%s at %s, resampled down to %s, the highest rate "
                                    "the player's audio path takes."), what, src, out);
     else
@@ -2678,6 +3325,8 @@ static void signal_path_text(char *b, int n)
         if (sl_bt_state.codec[0]) snprintf(b + len, n - len, sl_tr("Then over Bluetooth as %s."), sl_bt_state.codec);
         else strlcpy(b + len, sl_tr("Then over Bluetooth."), n - len);
     }
+    else if (sl_usbc_on())
+        snprintf(b + len, n - len, sl_tr("Then over USB-C to %s."), sl_usbc_name());
     else if (held && id3->codectype == AFMT_DSD)
         strlcpy(b + len, sl_tr("DSD is still converted to PCM."), n - len);
     else if (held && id3->frequency == rate)   /* resampled, the line above has said so */
@@ -2694,28 +3343,105 @@ static void signal_path_tick(lv_timer_t *t)
     label_if_changed(lv_timer_get_user_data(t), b);
 }
 static void signal_path_deleted(lv_event_t *e) { lv_timer_delete(lv_event_get_user_data(e)); }
-static void signal_path_card(lv_obj_t *body)
+static void signal_path_page(void)
 {
-    lv_obj_t *c = set_group(body, "Signal path");
+    lv_obj_t *p, *body = page_new("Signal path", &p);
+    lv_obj_t *c = set_group(body, NULL);
     char b[512];
     signal_path_text(b, sizeof b);
     lv_obj_t *l = set_text(c, b, C_TEXT);
     /* only while the page is open, and once a second: songs change rarely */
     lv_timer_t *t = lv_timer_create(signal_path_tick, 1000, l);
     lv_obj_add_event_cb(l, signal_path_deleted, LV_EVENT_DELETE, t);
+    page_push(p);
 }
 
 static void tone_snd_row_deleted(lv_event_t *e) { (void)e; tone_snd_row = NULL; }
+/* Settings > Sound: what shapes it, where it goes, then Untouched, which holds the shaping back */
 static void sound_page(void)
 {
     lv_obj_t *p, *body = page_new("Sound", &p);
-    lv_obj_add_event_cb(p, snd_held_deleted, LV_EVENT_DELETE, NULL);
-    /* what is changed most first; how the sound gets to the DAC last */
+    set_hub(body, set_sound_sections, ARRAYLEN(set_sound_sections), set_sound_entries, ARRAYLEN(set_sound_entries));
+    lv_obj_t *c = set_group(body, "More");
+    set_switch(c, "Untouched", "Plays the file exactly as it is: nothing in the player changes the sound. "
+                               "Volume and balance stay; the DAC sets them itself.", global_settings.sloppy_untouched, snd_untouched);
+    ut_line = set_text(c, "Held back: EQ, Tone tuning, bass and treble, ReplayGain, speed, mono, swap, stereo width, "
+                          "crossfeed, impulse response, dither and crossfade. Each comes back as it was when you turn this off.", C_SUB);
+    lv_obj_add_event_cb(ut_line, ut_line_deleted, LV_EVENT_DELETE, NULL);
+    ut_held_show();
+    set_link_sub(c, LV_SYMBOL_LIST, 0x2f9e8f, "Signal path", "What happens to the sound right now", NULL, card_row_cb, (void *)(intptr_t)0x2003c);
+    set_link_sub(c, LV_SYMBOL_BELL, 0x8b6fd6, "Interface sounds", "Taps, effects and games", set_v_sounds(), card_row_cb, (void *)(intptr_t)0x2000a);
+    page_push(p);
+}
+#define UT_KEPT "What you set here is kept and comes back when you turn it off"
+static void tone_controls_page(void)
+{
+    lv_obj_t *p, *body = page_new("Tone", &p);
+    untouched_note(body, UT_KEPT);
+    lv_obj_t *c = opt_card(body, NULL, NULL);
+    tone_snd_row = set_row(c, LV_SYMBOL_AUDIO, 0xf0602f, "Tone tuning", tone_row_text(), 0x2001f);
+    lv_obj_add_event_cb(tone_snd_row, tone_snd_row_deleted, LV_EVENT_DELETE, NULL);
+    ut_hold(tone_snd_row);
+#ifdef AUDIOHW_HAVE_BASS
+    ut_hold(opt_slider(c, "Bass", sound_min(SOUND_BASS), sound_max(SOUND_BASS), global_settings.bass, &snd_bass_o));
+#endif
+#ifdef AUDIOHW_HAVE_TREBLE
+    ut_hold(opt_slider(c, "Treble", sound_min(SOUND_TREBLE), sound_max(SOUND_TREBLE), global_settings.treble, &snd_treble_o));
+#endif
+    opt_slider(c, "Balance", sound_min(SOUND_BALANCE), sound_max(SOUND_BALANCE), global_settings.balance, &snd_balance_o);
+    page_push(p);
+}
+static void rg_page(void)
+{
+    lv_obj_t *p, *body = page_new("ReplayGain", &p);
+    lv_obj_t *held = untouched_note(body, UT_KEPT);
+    lv_obj_t *c = opt_card(body, "Songs at the same loudness", NULL);
+    opt_label(c, "Even out by");
+    opt_chips(c, rg_names, 4, rg_choice(), rg_type);
+    opt_slider(c, "Preamp", -12, 12, global_settings.replaygain_settings.preamp / 10, &rg_preamp_o);
+    opt_switch(c, "Prevent clipping", global_settings.replaygain_settings.noclip, rg_noclip);
+    opt_note(body, "Smart evens out by album when one plays in order, and by song when shuffled.");
+    untouched_hold_below(body, held);
+    page_push(p);
+}
+static void stereo_page(void)
+{
+    lv_obj_t *p, *body = page_new("Stereo and crossfeed", &p);
+    lv_obj_t *held = untouched_note(body, UT_KEPT);
+    lv_obj_t *c = opt_card(body, "Stereo", NULL);
+    snd_width_row = opt_slider(c, "Stereo width", sound_min(SOUND_STEREO_WIDTH), sound_max(SOUND_STEREO_WIDTH),
+                               global_settings.stereo_width, &snd_width_o);
+    lv_obj_add_event_cb(snd_width_row, snd_width_row_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_update_flag(snd_width_row, LV_OBJ_FLAG_HIDDEN, global_settings.channel_config == SOUND_CHAN_MONO);
+    opt_switch(c, "Mono", global_settings.channel_config == SOUND_CHAN_MONO, snd_mono);
+    opt_switch(c, "Swap left and right", global_settings.sloppy_swap_channels, snd_swap);
+    c = opt_card(body, "On headphones", "Crossfeed blends the two sides a little, so headphones sound more like speakers.");
+    opt_switch(c, "Crossfeed", global_settings.crossfeed != 0 || global_settings.sloppy_ir_on, snd_crossfeed);
+    {
+        static const char *const kinds[] = { "Standard", "Custom", "From a file" };
+        if (global_settings.sloppy_ir_on) snd_cf_kind = SND_CF_FILE;
+        else if (global_settings.crossfeed) snd_cf_kind = global_settings.crossfeed == CROSSFEED_TYPE_CUSTOM ? CROSSFEED_TYPE_CUSTOM : CROSSFEED_TYPE_MEIER;
+        snd_cf_kind_row = opt_chips(c, kinds, 3, snd_cf_kind - 1, snd_cf_kind_pick);
+        lv_obj_add_event_cb(snd_cf_kind_row, snd_cf_rows_deleted, LV_EVENT_DELETE, NULL);
+        snd_cf_rows[0] = opt_slider(c, "Direct sound", -12, 0, (int)global_settings.crossfeed_direct_gain / 5, &snd_cf_direct_o);
+        snd_cf_rows[1] = opt_slider(c, "Crossfeed level", -24, -6, (int)global_settings.crossfeed_cross_gain / 5, &snd_cf_cross_o);
+        snd_cf_rows[2] = opt_slider(c, "Treble cut", -48, -12, (int)global_settings.crossfeed_hf_attenuation / 5, &snd_cf_hf_o);
+        snd_cf_rows[3] = opt_slider(c, "Treble cut from", 5, 20, (int)global_settings.crossfeed_hf_cutoff / 100, &snd_cf_cut_o);
+        snd_ir_row = set_action_sub(c, NULL, 0, "Response", ir_row_text(), ir_open_cb, NULL);
+        snd_cf_show();
+    }
+    untouched_hold_below(body, held);
+    page_push(p);
+}
+static void outputs_page(void)
+{
+    lv_obj_t *p, *body = page_new("Volume and outputs", &p);
+    lv_obj_add_event_cb(p, lo_held_deleted, LV_EVENT_DELETE, NULL);
     lv_obj_t *c;
     c = opt_card(body, "Volume", NULL);
     vol_edit_out = global_status.sloppy_volume_on_bt;
 #ifdef HAVE_HOST_USB_AUDIO
-    static const char *const out_names[] = { "Headphone jack", "Bluetooth", "USB DAC" };
+    static const char *const out_names[] = { "Headphone jack", "Bluetooth", "USB DAC", "USB-C" };
 #else
     static const char *const out_names[] = { "Headphone jack", "Bluetooth" };
 #endif
@@ -2731,81 +3457,31 @@ static void sound_page(void)
 #endif
     lo_held[0] = vol_limit_row;
     lo_held[1] = vol_step_row;
-    c = lo_held[2] = opt_card(body, "Power-on", NULL);
+    c = lo_held[2] = opt_card(body, "When it turns on", NULL);
     bool fixed = global_settings.sloppy_boot_volume >= 0;
     opt_switch(c, "Fixed power-on volume", fixed, vol_boot_fixed);
     vol_boot_row = opt_slider(c, "Power-on volume", 0, 100, fixed ? global_settings.sloppy_boot_volume : volume_pct(), &vol_boot_o);
     lv_obj_add_event_cb(vol_boot_row, vol_boot_row_deleted, LV_EVENT_DELETE, NULL);
     lv_obj_update_flag(vol_boot_row, LV_OBJ_FLAG_HIDDEN, !fixed);
 
-    c = opt_card(body, "Output", NULL);
-    lo_sw = set_switch(c, "Line out", "Full level on the headphone jack, for an amplifier or powered speakers. "
-                                      "The volume stays fixed while it's on.", global_settings.sloppy_line_out, out_line_out);
+    c = opt_card(body, "Headphone jack", NULL);
     static const char *const gain_names[] = { "Low gain", "High gain" };
     lo_held[3] = opt_chips(c, gain_names, 2, global_settings.sloppy_gain ? 1 : 0, out_gain);
+    lo_sw = set_switch(c, "Line out", "Full level on the headphone jack, for an amplifier or powered speakers. "
+                                      "The volume stays fixed while it's on.", global_settings.sloppy_line_out, out_line_out);
     lo_held[4] = lv_obj_get_parent(opt_switch(c, "Maximum digital volume", global_settings.sloppy_digital_max, out_digital_max));
-    opt_switch(c, "DSD gain compensation (+6 dB)", global_settings.sloppy_dsd_gain, out_dsd_gain);
+#ifdef HAVE_HOST_USB_AUDIO
+    set_switch(opt_card(body, "USB-C", NULL), "Sound through USB-C", "Earphones, adapters and DACs play when you plug them in",
+               global_settings.sloppy_usbc_out, out_usbc);
+#endif
     lo_held_show();
-
-    c = opt_card(body, NULL, NULL);   /* no heading: it only said the row's own name again */
-    set_switch(c, "Untouched", "Plays the file exactly as it is: nothing in the player changes the sound. "
-                               "Volume and balance stay; the DAC sets them itself.", global_settings.sloppy_untouched, snd_untouched);
-    ut_line = set_text(c, "Held back: EQ, Tone tuning, bass and treble, ReplayGain, speed, mono, swap, stereo width, "
-                          "crossfeed, impulse response, dither and crossfade. Each comes back as it was when you turn this off.", C_SUB);
-
-    c = opt_card(body, "Tone", NULL);
-    tone_snd_row = set_row(c, LV_SYMBOL_AUDIO, 0xf0602f, "Tone tuning", tone_row_text(), 0x2001f);
-    lv_obj_add_event_cb(tone_snd_row, tone_snd_row_deleted, LV_EVENT_DELETE, NULL);
-    ut_hold(tone_snd_row);
-#ifdef AUDIOHW_HAVE_BASS
-    ut_hold(opt_slider(c, "Bass", sound_min(SOUND_BASS), sound_max(SOUND_BASS), global_settings.bass, &snd_bass_o));
-#endif
-#ifdef AUDIOHW_HAVE_TREBLE
-    ut_hold(opt_slider(c, "Treble", sound_min(SOUND_TREBLE), sound_max(SOUND_TREBLE), global_settings.treble, &snd_treble_o));
-#endif
-    opt_slider(c, "Balance", sound_min(SOUND_BALANCE), sound_max(SOUND_BALANCE), global_settings.balance, &snd_balance_o);
-
-
-    c = opt_card(body, "ReplayGain", NULL);
-    ut_hold(c);
-    static const char *const rg_names[] = { "Off", "Track", "Album", "Smart" };
-    opt_chips(c, rg_names, 4, rg_choice(), rg_type);
-    opt_slider(c, "Preamp", -12, 12, global_settings.replaygain_settings.preamp / 10, &rg_preamp_o);
-    opt_switch(c, "Prevent clipping", global_settings.replaygain_settings.noclip, rg_noclip);
-
-    c = opt_card(body, "Playback speed", NULL);
-    ut_hold(c);
-    static const char *const speed_names[] = { "0.75x", "1x", "1.25x", "1.5x", "2x" };
-    int sel = 1;
-    for (int i = 0; i < (int)ARRAYLEN(speed_steps); i++)
-        if (speed_steps[i] == speed_kept_pct()) sel = i;
-    opt_chips(c, speed_names, ARRAYLEN(speed_steps), sel, speed_chip);
-
-    c = opt_card(body, "Soundfield", NULL);
-    ut_hold(c);
-    opt_switch(c, "Mono", global_settings.channel_config == SOUND_CHAN_MONO, snd_mono);
-    opt_switch(c, "Swap left and right", global_settings.sloppy_swap_channels, snd_swap);
-    snd_width_row = opt_slider(c, "Stereo width", sound_min(SOUND_STEREO_WIDTH), sound_max(SOUND_STEREO_WIDTH),
-                               global_settings.stereo_width, &snd_width_o);
-    lv_obj_add_event_cb(snd_width_row, snd_width_row_deleted, LV_EVENT_DELETE, NULL);
-    lv_obj_update_flag(snd_width_row, LV_OBJ_FLAG_HIDDEN, global_settings.channel_config == SOUND_CHAN_MONO);
-    opt_switch(c, "Crossfeed", global_settings.crossfeed != 0 || global_settings.sloppy_ir_on, snd_crossfeed);
-    {
-        static const char *const kinds[] = { "Standard", "Custom", "From a file" };
-        if (global_settings.sloppy_ir_on) snd_cf_kind = SND_CF_FILE;
-        else if (global_settings.crossfeed) snd_cf_kind = global_settings.crossfeed == CROSSFEED_TYPE_CUSTOM ? CROSSFEED_TYPE_CUSTOM : CROSSFEED_TYPE_MEIER;
-        snd_cf_kind_row = opt_chips(c, kinds, 3, snd_cf_kind - 1, snd_cf_kind_pick);
-        lv_obj_add_event_cb(snd_cf_kind_row, snd_cf_rows_deleted, LV_EVENT_DELETE, NULL);
-        snd_cf_rows[0] = opt_slider(c, "Direct sound", -12, 0, (int)global_settings.crossfeed_direct_gain / 5, &snd_cf_direct_o);
-        snd_cf_rows[1] = opt_slider(c, "Crossfeed level", -24, -6, (int)global_settings.crossfeed_cross_gain / 5, &snd_cf_cross_o);
-        snd_cf_rows[2] = opt_slider(c, "Treble cut", -48, -12, (int)global_settings.crossfeed_hf_attenuation / 5, &snd_cf_hf_o);
-        snd_cf_rows[3] = opt_slider(c, "Treble cut from", 5, 20, (int)global_settings.crossfeed_hf_cutoff / 100, &snd_cf_cut_o);
-        snd_ir_row = set_action_sub(c, NULL, 0, "Response", ir_row_text(), ir_open_cb, NULL);
-        snd_cf_show();
-    }
-
-    /* the DAC: NOS and its filter (each when the driver has it) and dither, together */
-    c = opt_card(body, "DAC", NULL);
+    page_push(p);
+}
+/* NOS and the DAC's filter (each when the driver has it), dither and DSD's level */
+static void dac_page(void)
+{
+    lv_obj_t *p, *body = page_new("DAC", &p);
+    lv_obj_t *c = opt_card(body, NULL, NULL);
     bool nos = dac_has_nos();
     if (nos) set_switch(c, "NOS", "Turns off the DAC's oversampling filter", global_settings.sloppy_dac_nos, dac_nos);
 #ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF
@@ -2820,10 +3496,19 @@ static void sound_page(void)
     }
 #endif
     ut_hold(lv_obj_get_parent(opt_switch(c, "Dither to 16-bit", global_settings.dithering_enabled, out_dither)));
-    ut_held_show();                      /* the held rows dim, the held line shows */
-
-    signal_path_card(body);
+    opt_switch(c, "DSD gain compensation (+6 dB)", global_settings.sloppy_dsd_gain, out_dsd_gain);
     page_push(p);
+}
+/* Playback's own card, held back by Untouched as crossfade is */
+static void speed_card(lv_obj_t *body)
+{
+    lv_obj_t *c = opt_card(body, "Playback speed", NULL);
+    static const char *const speed_names[] = { "0.75x", "1x", "1.25x", "1.5x", "2x" };
+    int sel = 1;
+    for (int i = 0; i < (int)ARRAYLEN(speed_steps); i++)
+        if (speed_steps[i] == speed_kept_pct()) sel = i;
+    opt_chips(c, speed_names, ARRAYLEN(speed_steps), sel, speed_chip);
+    ut_hold(c);
 }
 
 /* play order */
@@ -2864,7 +3549,7 @@ static void sl_flip_apply(bool on);
 static void btn_flip(int on) { global_settings.sloppy_flip = on; sl_flip_apply(on); }
 static void buttons_page(void)
 {
-    lv_obj_t *p, *body = page_new("Buttons", &p);
+    lv_obj_t *p, *body = page_new("Buttons and gestures", &p);
     lv_obj_t *c = opt_card(body, "Play key", NULL);
     static const char *const names[] = { "Play/pause", "Next song", "Previous song", "Now Playing" };
     opt_label(c, "Press");
@@ -2896,10 +3581,37 @@ static void buttons_page(void)
 
     c = opt_card(body, "Screen off", "Volume and track keys work while the screen is off or locked, without waking it. Press the power key to wake the screen.");
     opt_switch(c, "Keys work with the screen off", global_settings.sloppy_keys_dark, btn_dark);
-    opt_switch(c, "Double tap to wake", global_settings.sloppy_tap_wake, btn_tap_wake);
 
-    c = opt_card(body, "Orientation", "Turns the screen round for the keys on the other side. The volume keys swap, so the upper one is still louder.");
-    opt_switch(c, "Upside down", global_settings.sloppy_flip == 1, btn_flip);
+    c = opt_card(body, "Swipes", NULL);
+    set_switch(c, "Swipe left for Now Playing", "From any screen. Swipe right from the left edge to put it away.", global_settings.sloppy_np_side, np_side_set);
+    /* off by default: a pull past the top only springs back */
+    opt_switch(c, "Pull down to refresh", global_settings.sloppy_pull_refresh, home_pull_refresh);
+    page_push(p);
+}
+
+/* Settings > Screen: how bright, when it turns off, what wakes it */
+static void screen_page(void)
+{
+    lv_obj_t *p, *body = page_new("Screen", &p);
+    lv_obj_t *g = set_group(body, NULL);
+    lv_obj_t *r = set_slider_row(g, "Brightness", "", C_ACCENT_TXT);
+    lv_obj_add_flag(lv_obj_get_child(r, 1), LV_OBJ_FLAG_HIDDEN);   /* the screen itself shows how bright */
+    lv_obj_t *slider = lv_obj_get_child(r, 2);
+    lv_slider_set_range(slider, MIN_BRIGHTNESS_SETTING - SL_NIGHT_STEPS, MAX_BRIGHTNESS_SETTING);
+    lv_slider_set_value(slider, sl_bright_value(), LV_ANIM_OFF);
+    lv_obj_add_event_cb(slider, qp_display_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(slider, qp_display_bright_cb, LV_EVENT_RELEASED, NULL);
+    opt_steps_add(r);
+    opt_note(body, "The last steps at the dark end go below the lowest backlight, for reading in bed.");
+    screen_sleep_picks(body);
+    g = set_group(body, "Waking and turning");
+    set_action_sub(g, LV_SYMBOL_POWER, 0x3aa856, "Lock now", "Turn off the screen and lock", qp_lock_now_cb, NULL);
+    opt_switch(g, "Double tap to wake", global_settings.sloppy_tap_wake, btn_tap_wake);
+    set_switch(g, "Upside down", "Turns the screen round for the keys on the other side. The volume keys swap, so the upper one is still louder.",
+               global_settings.sloppy_flip == 1, btn_flip);
+    g = set_group(body, "See also");
+    set_link(g, LV_SYMBOL_IMAGE, 0x2d7ff0, "Lock screen", NULL, card_row_cb, (void *)(intptr_t)0x2000b);
+    set_link(g, LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Screensaver", set_v_saver(), card_row_cb, (void *)(intptr_t)0x20028);
     page_push(p);
 }
 
@@ -3090,7 +3802,7 @@ static void scc_in_row(lv_obj_t *g, int place, int f)
     int h = scc.d.row_h, lw = SET_INNER - SET_TEXT_X - 52 - 48 - 2 * SL_SP_S;
     lv_obj_t *r = scc.d.rows[place] = set_row_box(g, h);
     lv_obj_t *a = text(r, qp_fn_names[f], &ss_semibold_21, C_TEXT);
-    lv_obj_set_width(a, lw);
+    lv_obj_set_size(a, lw, lv_font_get_line_height(&ss_semibold_21));
     lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
     set_align(a);
     set_place(a, SET_TEXT_X, (h - lv_font_get_line_height(&ss_semibold_21)) / 2, lw);
@@ -3106,7 +3818,7 @@ static void scc_more_row(lv_obj_t *g, int f)
     int h = scc.d.row_h, lw = SET_INNER - SET_TEXT_X - 48 - 2 * SL_SP_S;
     lv_obj_t *r = set_row_box(g, h);
     lv_obj_t *a = text(r, qp_fn_names[f], &ss_semibold_21, C_TEXT);
-    lv_obj_set_width(a, lw);
+    lv_obj_set_size(a, lw, lv_font_get_line_height(&ss_semibold_21));
     lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
     set_align(a);
     set_place(a, SET_TEXT_X, (h - lv_font_get_line_height(&ss_semibold_21)) / 2, lw);
@@ -3145,23 +3857,80 @@ static void notes_switch(int on)
     if (on) pop_hide_now();
     else nbanner_hide_now();
     qp_notes_refresh();
-    if (on) notify_ex(NS_SETTINGS, NOTE_INFO, 0, NA_NONE, "notes", "Notifications on. They wait for you in the Notification Center.");
+    if (on) notify_ex(NS_SETTINGS, NOTE_INFO, 0, NA_NONE, "notes", "Notifications on. They wait for you in the Control Center.");
     else notify_ex(NS_SETTINGS, NOTE_INFO, 0, NA_NONE, "notes", "Toasts it is. Messages pop up here and go.");
 }
+/* the panel's player: the song's cover on it, or the slim one under two rows of shortcuts */
+static lv_obj_t *scc_note;
+static const char *scc_note_text(void)
+{
+    return qp_cover_on() ? "The first 4 are there when it opens, the rest when you pull it further, 16 to a page. "
+                           "Drag one by its handle to move it. Touch and hold one there for its settings."
+                         : "The first 8 are there when it opens, the rest when you pull it further, 16 to a page. "
+                           "Drag one by its handle to move it. Touch and hold one there for its settings.";
+}
+static void panel_layout_cb(lv_event_t *e)
+{
+    global_settings.sloppy_panel = (int)(intptr_t)lv_event_get_user_data(e);
+    set_check_mark(lv_event_get_current_target(e));
+    lv_label_set_text(scc_note, sl_tr(scc_note_text()));
+    quick_panel_rebuild();
+    if (settings_save() != 0) toast_warn("Could not save customization settings");
+}
+static void panel_layout_sketch(lv_obj_t *pic, bool cov)
+{
+    lv_obj_t *s = set_pic_screen(pic, SET_PIC_W, SET_PIC_H, C_BG);
+    int rows = cov ? 1 : 2, y = 12;
+    for (int i = 0; i < rows * 4; i++)
+    {
+        lv_obj_t *d = box(s);
+        lv_obj_set_size(d, 10, 10);
+        lv_obj_set_pos(d, 9 + i % 4 * 15, y + i / 4 * 15);
+        lv_obj_set_style_radius(d, SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(d, lv_color_hex(C_ACCENT), 0);
+        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    }
+    y += rows * 15 + 3;
+    /* the sliders, the player's card, and on it the cover and two lines */
+    const int at[][4] = { { 9, y, 54, 3 }, { 9, y + 8, 54, 3 }, { 6, y + 17, 60, cov ? 36 : 16 },
+                          { 10, y + 21, cov ? 28 : 0, 28 }, { cov ? 42 : 10, y + (cov ? 27 : 21), cov ? 20 : 30, 3 },
+                          { cov ? 42 : 10, y + (cov ? 34 : 27), cov ? 14 : 20, 3 } };
+    for (int i = 0; i < (int)ARRAYLEN(at); i++)
+    {
+        if (!at[i][2]) continue;
+        lv_obj_t *o = box(s);
+        lv_obj_set_pos(o, at[i][0], at[i][1]);
+        lv_obj_set_size(o, at[i][2], at[i][3]);
+        lv_obj_set_style_radius(o, i == 2 || i == 3 ? SL_R_MINI : SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(o, lv_color_hex(i == 2 ? C_CARD_P : i == 3 ? C_ACCENT : C_TEXT), 0);
+        lv_obj_set_style_bg_opa(o, i < 2 || i == 5 ? LV_OPA_50 : LV_OPA_COVER, 0);
+    }
+}
+static void home_pull_panel(int on) { global_settings.sloppy_home_pull = on; }
 static void shortcuts_page(void)
 {
-    lv_obj_t *p, *body = page_new("Notification Center", &p);
+    static const char *const lay[] = { "Compact", "Cover" };
+    static const char *const lay_note[] = { "Two rows of shortcuts and a slim player", "One row of shortcuts and the song's cover on the player" };
+    lv_obj_t *p, *body = page_new("Control Center", &p);
+    lv_obj_t *lg = set_group(body, "Style");
+    for (int k = 1; k >= 0; k--)
+        panel_layout_sketch(lv_obj_get_child(set_pick(lg, lay[k], lay_note[k], qp_cover_on() == k, panel_layout_cb, (void *)(intptr_t)k), 2), k);
+    bool refresh = global_settings.sloppy_pull_refresh;   /* it has the pull */
+    set_held(set_switch(set_group(body, NULL), "Open from anywhere on Home",
+                        refresh ? "Not used while Pull down to refresh is on: sliding down refreshes Home instead."
+                                : "At the top of Home, slide down anywhere to open the Control Center. Off: only from the top edge of the screen.",
+                        global_settings.sloppy_home_pull, home_pull_panel), refresh);
     lv_obj_t *nc = set_group(body, "Notifications");
     set_switch(nc, "Notification history", "Off: messages pop up as a little toast at the top, then go. "
-               "On: they also wait in the Notification Center until you clear them.", notes_on(), notes_switch);
+               "On: they also wait in the Control Center until you clear them.", notes_on(), notes_switch);
     scc.d.body = body;
     scc.d.row_h = LV_MAX(SET_ROW_H, lv_font_get_line_height(&ss_semibold_21) + 2 * SET_PAD_V);
     scc.d.drag = NULL;
     scc.d.moved = scc_move;
     scc.d.fill = scc_fill;
     scc.d.in = set_group(body, "IN THE CONTROL CENTER");
-    opt_note(body, "The first 8 are there when it opens, the rest when you pull it further, 16 to a page. "
-                   "Drag one by its handle to move it. Touch and hold one there for its settings.");
+    opt_note(body, scc_note_text());
+    scc_note = lv_obj_get_child(body, -1);
     scc.more = set_group(body, "MORE SHORTCUTS");
     lv_obj_add_event_cb(scc.d.in, scc_gone, LV_EVENT_DELETE, NULL);
     scc_fill();
@@ -3201,7 +3970,7 @@ static void mua_row(struct sdl *d, int id)
     int h = d->row_h, lw = SET_INNER - SL_INSET - 52 - 48 - 2 * SL_SP_S;
     lv_obj_t *r = d->rows[d->n++] = set_row_box(d->in, h);
     lv_obj_t *a = text(r, mu_defs[id].name, &ss_semibold_21, mu_hidden[id] ? C_SUB : C_TEXT);
-    lv_obj_set_width(a, lw);
+    lv_obj_set_size(a, lw, lv_font_get_line_height(&ss_semibold_21));
     lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
     set_align(a);
     set_place(a, SL_INSET, (h - lv_font_get_line_height(&ss_semibold_21)) / 2, lw);
@@ -3276,7 +4045,7 @@ static void haa_row(int id)
     int h = haa.row_h, lw = SET_INNER - SL_INSET - 52 - 48 - 2 * SL_SP_S;
     lv_obj_t *r = haa.rows[haa.n++] = set_row_box(haa.in, h);
     lv_obj_t *a = text(r, ha_defs[id].name, &ss_semibold_21, ha_hidden[id] ? C_SUB : C_TEXT);
-    lv_obj_set_width(a, lw);
+    lv_obj_set_size(a, lw, lv_font_get_line_height(&ss_semibold_21));
     lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
     set_align(a);
     set_place(a, SL_INSET, (h - lv_font_get_line_height(&ss_semibold_21)) / 2, lw);
@@ -3326,7 +4095,7 @@ static void zpa_row(int id)
     int h = zpa.row_h, lw = SET_INNER - SL_INSET - 52 - 48 - 2 * SL_SP_S;
     lv_obj_t *r = zpa.rows[zpa.n++] = set_row_box(zpa.in, h);
     lv_obj_t *a = text(r, zp_name(id), &ss_semibold_21, zp_hidden[id] ? C_SUB : C_TEXT);
-    lv_obj_set_width(a, lw);
+    lv_obj_set_size(a, lw, lv_font_get_line_height(&ss_semibold_21));
     lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
     set_align(a);
     set_place(a, SL_INSET, (h - lv_font_get_line_height(&ss_semibold_21)) / 2, lw);
@@ -3415,6 +4184,7 @@ static void tp_gentle(int on)
 /* The fourth choice makes the player a USB sound card: charge-only USB
  * with the vendor kernel's audio function on top, so the computer's sound
  * plays through the CS43131. */
+static void tp_dac_charge(int on) { global_settings.sloppy_dac_charge = on; }
 static void tp_usb(int i)
 {
 #ifdef HAVE_HOST_USB_AUDIO
@@ -3432,34 +4202,31 @@ static void tp_usb(int i)
 
 static lv_obj_t *tz_card(lv_obj_t *body);
 static void bl_card(lv_obj_t *body);
-static const char *set_v_car(void);
-static void car_page(void);
-static void tp_car_cb(lv_event_t *e) { (void)e; car_page(); }
-static void time_power_page(void)
+static void car_cards(lv_obj_t *body);
+/* Language and time > Time and date */
+static void time_date_page(void)
 {
-    lv_obj_t *p, *body = page_new("Time and power", &p);
-    /* one card per subject: the clock, power off, the battery, USB */
-    lv_obj_t *c = tz_card(body);
-    opt_switch(c, "24-hour clock", global_settings.timeformat == 0, tp_clock);
+    lv_obj_t *p, *body = page_new("Time and date", &p);
+    opt_switch(tz_card(body), "24-hour clock", global_settings.timeformat == 0, tp_clock);
+    page_push(p);
+}
+/* Customization > Status bar */
+static void status_bar_page(void)
+{
+    lv_obj_t *p, *body = page_new("Status bar", &p);
+    lv_obj_t *c = opt_card(body, "Clock", NULL);
+    static const char *const clock_names[] = { "Left", "Center", "Right" };
     opt_label(c, "Clock position");
-    static const char *const clock_names[] = { "Left", "Centre", "Right" };
     opt_chips(c, clock_names, 3, sb_clock_pos(), tp_clock_pos);
-
-    c = opt_card(body, "Auto power off", NULL);
-    static const char *const off_names[] = { "Never", "5 min", "10 min", "15 min", "30 min", "60 min" };
-    int sel = 0;
-    for (int i = 0; i < (int)ARRAYLEN(tp_off_minutes); i++)
-        if (tp_off_minutes[i] == global_settings.poweroff) sel = i;
-    opt_chips(c, off_names, ARRAYLEN(tp_off_minutes), sel, tp_poweroff);
-    opt_switch(c, "Sleep when the screen is off", global_settings.sloppy_deep_sleep != 0, tp_sleep);
-    opt_note(body, "Dark and silent for five minutes, the player sleeps and uses far less battery. The power key wakes it, a tap does not.");
-    opt_note(body, "A paused song keeps it awake for half an hour, so Play still works.");
-
-    c = set_group(body, "In the car");
-    set_link(c, LV_SYMBOL_CHARGE, 0x2d7ff0, "Car mode", set_v_car(), tp_car_cb, NULL);
-
-    c = opt_card(body, "Battery", NULL);
+    c = opt_card(body, "Show", NULL);
     opt_switch(c, "Battery percentage", global_settings.battery_display != 0, tp_battery);
+    set_switch(c, "Over Now Playing too", "Volume, the clock and the battery stay at the top, over the cover", global_settings.sloppy_np_status, np_status_set);
+    page_push(p);
+}
+static void battery_page(void)
+{
+    lv_obj_t *p, *body = page_new("Battery and power", &p);
+    lv_obj_t *c = opt_card(body, "Low battery", NULL);
     opt_switch(c, "Low Battery Mode", global_settings.sloppy_lowbat != 0, tp_lowbat);
     opt_label(c, "Turn it on by itself at");
     {
@@ -3469,9 +4236,9 @@ static void time_power_page(void)
             if (tp_lowbat_at[i] == global_settings.sloppy_lowbat_auto) at = i;
         opt_chips(c, at_names, ARRAYLEN(tp_lowbat_at), at, tp_lowbat_auto);
     }
-#ifdef HAVE_GENERAL_PURPOSE_LED
-    opt_switch(c, "LED indicator", global_settings.use_led_indicators, tp_led);
-    opt_switch(c, "Charging light", global_settings.sloppy_charge_light != 0, tp_charge_light);
+    opt_note(body, "Low Battery Mode dims the screen, turns it off after 30 seconds, lets the player sleep sooner and stops the snow. When it turns on by itself, it turns off again once charged past 80%.");
+#if defined(HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT) || defined(HAVE_GENERAL_PURPOSE_LED)
+    c = opt_card(body, "Charging", NULL);
 #endif
 #ifdef HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT
     opt_label(c, "Charge to");
@@ -3481,19 +4248,38 @@ static void time_power_page(void)
         if (tp_care_limit[i] == global_settings.hiby_charge_limit_voltage) care = i;
     opt_chips(c, care_names, ARRAYLEN(tp_care_limit), care, tp_care);
     opt_switch(c, "Gentle charging", global_settings.hiby_charge_current != 0, tp_gentle);
+#endif
+#ifdef HAVE_GENERAL_PURPOSE_LED
+    opt_switch(c, "LED indicator", global_settings.use_led_indicators, tp_led);
+    opt_switch(c, "Charging light", global_settings.sloppy_charge_light != 0, tp_charge_light);
+#endif
+#ifdef HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT
     opt_note(body, "Gentle charging fills the battery at 500 mA instead of 700: slower, and easier on it.");
 #endif
-    opt_note(body, "Low Battery Mode dims the screen, turns it off after 30 seconds, lets the player sleep sooner and stops the snow. When it turns on by itself, it turns off again once charged past 80%.");
+    c = opt_card(body, "When you're not using it", NULL);
+    opt_label(c, "Auto power off");
+    static const char *const off_names[] = { "Never", "5 min", "10 min", "15 min", "30 min", "60 min" };
+    int sel = 0;
+    for (int i = 0; i < (int)ARRAYLEN(tp_off_minutes); i++)
+        if (tp_off_minutes[i] == global_settings.poweroff) sel = i;
+    opt_chips(c, off_names, ARRAYLEN(tp_off_minutes), sel, tp_poweroff);
+    opt_switch(c, "Sleep when the screen is off", global_settings.sloppy_deep_sleep != 0, tp_sleep);
+    opt_note(body, "Dark and silent for five minutes, the player sleeps and uses far less battery. The power key wakes it, a tap does not.");
+    opt_note(body, "A paused song keeps it awake for up to half an hour, so Play still works. If Auto power off is shorter, it turns off then.");
     bl_card(body);
-
-
+    page_push(p);
+}
+static void usb_car_page(void)
+{
+    lv_obj_t *p, *body = page_new("USB and car", &p);
+    lv_obj_t *c;
 #if defined(HAVE_USB_POWER) && !defined(USB_NONE) && !defined(SIMULATOR)
 #ifdef HAVE_HOST_USB_AUDIO
-    c = opt_card(body, "USB", NULL);
+    c = opt_card(body, "When plugged into a computer", NULL);
     static const char *const usb_names[] = { "Transfer files", "Charge only", "Debugging (ADB)", "USB DAC" };
     int usb_count = 4;
 #else
-    c = opt_card(body, "USB", NULL);
+    c = opt_card(body, "When plugged into a computer", NULL);
     static const char *const usb_names[] = { "Transfer files", "Charge only", "Debugging (ADB)" };
     int usb_count = 3;
 #endif
@@ -3502,12 +4288,18 @@ static void time_power_page(void)
 #ifdef HAVE_HOST_USB_AUDIO
     if (usb == 1 && global_settings.usb_audio == 2) usb = 3;
 #endif
+    opt_label(c, "What the cable does");
     opt_chips(c, usb_names, usb_count, usb, tp_usb);
+#ifdef HAVE_HOST_USB_AUDIO
+    opt_switch(c, "Charge as a USB DAC", global_settings.sloppy_dac_charge != 0, tp_dac_charge);
+    opt_note(body, "Turn it off, and a phone or computer that plays through the player doesn't charge it. A charger always does.");
+#endif
     /* Debugging is HiBy's adbd, which lets any computer in as root with no
      * question asked: said where it is chosen */
     opt_note(body, "With Debugging on, any computer you plug into gets full control of the player. Use it only with your own computer.");
 #endif
-
+    (void)c;
+    car_cards(body);
     page_push(p);
 }
 
@@ -3587,7 +4379,7 @@ static void lyrics_color_page(void)
         lv_label_set_long_mode(lyr_sample[i], LV_LABEL_LONG_DOT);
     }
     lv_obj_add_event_cb(stage, lyr_sample_gone, LV_EVENT_DELETE, NULL);
-    lv_obj_t *r = set_slider_row(g, "Size", "", C_ACCENT_TXT);
+    lv_obj_t *r = set_slider_row(g, "Lyrics size", "", C_ACCENT_TXT);
     lyr_size_value = lv_obj_get_child(r, 1);
     lv_obj_t *sl = lv_obj_get_child(r, 2);
     lv_slider_set_range(sl, 0, 3);
@@ -3627,7 +4419,7 @@ static void language_cb(lv_event_t *e)
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (i == global_settings.sloppy_language) return;
     global_settings.sloppy_language = i;
-    appearance_changed();                  /* every page again, in the new language */
+    appearance_changed_on(lang_time_page, true);   /* every page again, in the new language */
 }
 
 static void language_page(void)
@@ -3717,13 +4509,12 @@ static void text_size_cb(lv_event_t *e)
     if (lv_event_get_code(e) != LV_EVENT_RELEASED || i == global_settings.sloppy_text_size) return;
     global_settings.sloppy_text_size = i;
     sl_text_step = i;
-    text_size_reopen = true;
-    appearance_changed();
+    appearance_changed_on(text_size_page, false);
 }
 
 static void text_size_page(void)
 {
-    lv_obj_t *p, *body = page_new("Text size", &p);
+    lv_obj_t *p, *body = page_new("Text", &p);
     lv_obj_t *c = set_group(body, "PREVIEW");
     /* a fixed height, so the slider under it stays put as the sample grows */
     lv_obj_t *sample = box(c);
@@ -3735,7 +4526,7 @@ static void text_size_page(void)
                           set_rtl() ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START);
     text_size_sample[0] = text(sample, "Night Tide", sl_fonts[0][5], C_TEXT);
     text_size_sample[1] = text(sample, "Mira Sol", sl_fonts[0][1], C_SUB);
-    lv_obj_t *r = set_slider_row(c, "Size", "", C_ACCENT_TXT);
+    lv_obj_t *r = set_slider_row(c, "Text size", "", C_ACCENT_TXT);
     text_size_value = lv_obj_get_child(r, 1);
     lv_obj_t *s = lv_obj_get_child(r, 2);
     lv_slider_set_range(s, 0, SL_TEXT_STEPS - 1);

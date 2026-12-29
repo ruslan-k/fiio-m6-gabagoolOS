@@ -69,6 +69,10 @@ void dsp_sample_output_format_change(struct sample_io_data *this,
 void dsp_sample_output_hold_dither(struct sample_io_data *this, bool hold);
 #endif
 
+#ifdef HAVE_PCM_LOW_BITS
+void dsp_sample_output_low(bool on);
+#endif
+
 /* Sample IO watches the format setting from the codec */
 void dsp_sample_io_init(struct sample_io_data *this, unsigned int dsp_id) INIT_ATTR;
 bool dsp_sample_io_configure(struct sample_io_data *this,

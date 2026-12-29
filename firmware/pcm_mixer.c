@@ -26,6 +26,10 @@
 #include "pcm-internal.h"
 #include "pcm_mixer.h"
 #include "pcm_sampr.h"
+#ifdef HAVE_PCM_LOW_BITS
+#include "pcm_low.h"
+#include <sys/mman.h>
+#endif
 
 /* Channels use standard-style PCM callback interface but a latency of one
    frame by double-buffering is introduced in order to facilitate mixing and
@@ -89,6 +93,69 @@ static unsigned int idle_counter = 0;
 #include "asm/pcm-mixer.c"
 
 /** Private generic routines **/
+
+#ifdef HAVE_PCM_LOW_BITS
+static uint16_t downmix_low[2][MAX_MIX_FRAME_SAMPLES * 2];
+struct pcm_low_plane pcm_low_planes[PCM_LOW_PLANES] =
+{
+    [PCM_LOW_MIXER] = { (const char *)downmix_buf, sizeof (downmix_buf), downmix_low[0] },
+};
+volatile bool pcm_low_on = false;
+
+void pcm_low_set(bool on)
+{
+    if (on && !pcm_low_on)
+        for (int i = 0; i < PCM_LOW_PLANES; i++)
+            if (pcm_low_planes[i].low)
+                memset(pcm_low_planes[i].low, 0, pcm_low_planes[i].size);
+    if (!on && pcm_low_on)
+        for (int i = 0; i < PCM_LOW_PLANES; i++)
+        {
+            /* their pages go back to the system */
+            uintptr_t a = ALIGN_UP((uintptr_t)pcm_low_planes[i].low, 4096);
+            uintptr_t b = ALIGN_DOWN((uintptr_t)pcm_low_planes[i].low + pcm_low_planes[i].size, 4096);
+            if (pcm_low_planes[i].low && b > a)
+                madvise((void *)a, b - a, MADV_DONTNEED);
+        }
+    pcm_low_on = on;
+}
+
+/* The mix again with the bits under the 16. One channel at unity: its own */
+static void mix_low(int16_t *out, size_t size)
+{
+    uint16_t *out_low = pcm_low_of(out);
+    const uint16_t *low[PCM_MIXER_NUM_CHANNELS];
+    int n = 0;
+
+    for (; active_channels[n]; n++)
+        low[n] = pcm_low_of(active_channels[n]->start);
+
+    if (n == 1 && active_channels[0]->amplitude == MIX_AMP_UNITY)
+    {
+        if (low[0])
+            memcpy(out_low, low[0], size);
+        else
+            memset(out_low, 0, size);
+        return;
+    }
+
+    for (size_t i = 0; i < size / sizeof (int16_t); i++)
+    {
+        int64_t sum = 0;
+
+        for (int c = 0; c < n; c++)
+        {
+            const struct mixer_channel *chan = active_channels[c];
+            int32_t s = ((const int16_t *)chan->start)[i] * 65536 + (low[c] ? low[c][i] : 0);
+            sum += chan->amplitude == MIX_AMP_UNITY ? s : (int64_t)s * (int32_t)chan->amplitude >> 16;
+        }
+
+        sum = sum > INT32_MAX ? INT32_MAX : sum < INT32_MIN ? INT32_MIN : sum;
+        out[i] = sum >> 16;
+        out_low[i] = sum & 0xffff;
+    }
+}
+#endif /* HAVE_PCM_LOW_BITS */
 
 /* Mark channel active to mix its data */
 static void mixer_activate_channel(struct mixer_channel *chan)
@@ -248,6 +315,10 @@ fill_frame:
         }
 
         chan->last_size = mixsize;
+#ifdef HAVE_PCM_LOW_BITS
+        if (pcm_low_on)
+            mix_low(mixptr, mixsize);
+#endif
         next_size += mixsize;
 
         if (next_size < mix_frame_size)
@@ -262,7 +333,12 @@ fill_frame:
     {
         /* Pad incomplete frames with silence */
         if (idle_counter <= 3)
+        {
             memset(mixptr, 0, mix_frame_size - next_size);
+#ifdef HAVE_PCM_LOW_BITS
+            pcm_low_zero(mixptr, mix_frame_size - next_size);
+#endif
+        }
 
         next_size = mix_frame_size;
     }

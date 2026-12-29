@@ -141,7 +141,7 @@ static void zn_np_update(void)
 static void zn_tick(lv_timer_t *t)
 {
     (void)t;
-    if (npages == 1 && !overlay_visible()) zn_np_update();
+    if (home_shown() && !overlay_visible()) zn_np_update();
 }
 static void zn_np_cb(lv_event_t *e) { (void)e; np_show(); }
 static void zn_deleted(lv_event_t *e)
@@ -159,6 +159,7 @@ static void zune_home_page(void)
     lv_obj_add_style(p, &st_page, 0);
     lv_obj_set_size(p, W, H);
     lv_obj_add_event_cb(p, sl_wallpaper_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(p, sl_wallpaper_first, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
     lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(p, wallpaper_nexus_tap_cb, LV_EVENT_PRESSED, NULL);
 

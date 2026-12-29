@@ -1053,7 +1053,7 @@ static void cf_open(void)
     lv_obj_remove_style_all(cf.done);
     lv_obj_set_size(cf.done, 84, 40);
     lv_obj_set_pos(cf.done, 10, 10);
-    lv_obj_set_style_radius(cf.done, 8, 0);
+    lv_obj_set_style_radius(cf.done, SL_R_XS, 0);
     lv_obj_set_style_bg_color(cf.done, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(cf.done, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(cf.done, 40, LV_STATE_PRESSED);

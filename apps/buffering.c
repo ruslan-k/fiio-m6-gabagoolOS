@@ -43,6 +43,10 @@
 #endif
 #include "buffering.h"
 #include "linked_list.h"
+#ifdef HAVE_SLOPPY_UI
+#include "audio.h"
+#include "sloppy/sloppy_stream.h"
+#endif
 
 /* Define LOGF_ENABLE to enable logf output in this file */
 /* #define LOGF_ENABLE */
@@ -100,6 +104,11 @@ struct memory_handle {
     off_t   start;          /* Offset at which we started reading the file */
     off_t   pos;            /* Read position in file */
     off_t volatile end;     /* Offset at which we stopped reading the file */
+#ifdef HAVE_SLOPPY_UI
+    int     stream;         /* The file is still coming down (sloppy_stream.h) */
+    bool    guess;          /* and filesize is not known yet */
+    bool    guessed;        /* nor was it when its tags were read */
+#endif
     char    path[];         /* Path if data originated in a file */
 };
 
@@ -420,6 +429,13 @@ add_handle(unsigned int flags, size_t data_size, const char *path,
     h->flags    = flags;
     h->pinned   = 0; /* Can be moved */
     h->signaled = 0; /* Data can be waited for */
+#ifdef HAVE_SLOPPY_UI
+    /* what an earlier song left here would have a song's tags take the
+       length of its whole file: unreadable, and the song passed over */
+    h->stream   = 0;
+    h->guess    = false;
+    h->guessed  = false;
+#endif
 
     /* Save the provided path */
     if (path)
@@ -625,6 +641,117 @@ static int update_data_counters(struct data_counters *dc)
     return num;
 }
 
+#ifdef HAVE_SLOPPY_UI
+/* GabagoolOS: a song that is still coming down. Its bytes are read up to where
+   the download is, and it stays open for the rest: this thread only looks
+   again a little later, so it still answers a close or a seek at once. */
+static bool stream_dry; /* the last look found one that waits for its download */
+
+/* A song's file, or the part of it that is here. stream: 0, or it is coming */
+int buf_song_open(const char *path, int *stream)
+{
+    int fd = open(path, O_RDONLY);
+    *stream = 0;
+    if (fd < 0) {
+        char part[MAX_PATH];
+        *stream = sl_stream_of(path);
+        if (sl_stream_where(path, part, sizeof(part)))
+            fd = open(part, O_RDONLY);
+        if (fd < 0) { /* it took its own name between the two */
+            *stream = 0;
+            fd = open(path, O_RDONLY);
+        }
+    }
+    return fd;
+}
+
+/* No tags in it, or at its end: the names that came with it */
+static void song_words(struct mp3entry *id3, int stream)
+{
+    if (!stream)
+        return;
+    char **to[] = { &id3->title, &id3->artist, &id3->album };
+    char *room = id3->id3v2buf, *stop = room + sizeof(id3->id3v2buf);
+    char *has[] = { id3->title, id3->artist, id3->album, id3->genre_string,
+                    id3->track_string, id3->disc_string, id3->year_string,
+                    id3->composer, id3->comment, id3->albumartist,
+                    id3->grouping, id3->mb_track_id };
+    for (unsigned i = 0; i < ARRAYLEN(has); i++) {
+        if (has[i] >= room && has[i] < stop)
+            room = has[i] + strlen(has[i]) + 1;
+    }
+    for (int i = 0; i < 3; i++) {
+        char word[96];
+        if ((*to[i] && **to[i]) || !sl_stream_word(stream, i, word, sizeof(word)))
+            continue;
+        size_t n = strlen(word) + 1;
+        if (room + n > stop)
+            break;
+        *to[i] = memcpy(room, word, n);
+        room += n;
+    }
+}
+
+/* The tags of one: read against the length the whole will have, then what a
+   reader could only take from the end of the file is put right */
+void sl_meta_total(int fd, off_t total); /* metadata.c */
+bool buf_song_id3(struct mp3entry *id3, int fd, const char *path, int flags,
+                  int stream)
+{
+    if (!stream) {
+        if (!get_metadata_ex(id3, fd, path, flags))
+            return false;
+        song_words(id3, sl_stream_was(path));
+        return true;
+    }
+
+    sl_stream_tagged(stream); /* before its length is asked for */
+    off_t here = filesize(fd), all = sl_stream_size(stream, here);
+    sl_meta_total(fd, all);
+    bool ok = get_metadata_ex(id3, fd, path, flags);
+    sl_meta_total(-1, 0);
+    if (!ok)
+        return false;
+
+    /* an Ogg's length is on its last page, and one that is guessed at from
+       the size is as wrong as the size */
+    unsigned long len = id3->length, ms = sl_stream_ms(stream);
+    if (ms) {
+        unsigned long off = len > ms ? len - ms : ms - len;
+        if (off > 2000 && off > ms / 32)
+            len = ms;
+    } else if (here < all && (id3->codectype == AFMT_OGG_VORBIS ||
+                              id3->codectype == AFMT_OPUS ||
+                              id3->codectype == AFMT_SPEEX)) {
+        len = (unsigned long)((uint64_t)len * all / (here ?: 1));
+    }
+    if (len && len != id3->length) {
+        id3->length = len;
+        id3->samples = (uint64_t)len * id3->frequency / 1000;
+        id3->bitrate = (uint64_t)all * 8 / len;
+    }
+
+    song_words(id3, stream);
+    return true;
+}
+#endif /* HAVE_SLOPPY_UI */
+
+#ifdef HAVE_SLOPPY_UI
+/* The length of a song that is coming may only be known now, and is a guess
+   before that; or no more of it comes. After it is known it only shrinks: the
+   tags at its end are trimmed off */
+static void stream_resize(struct memory_handle *h)
+{
+    bool guess = sl_stream_guess(h->stream);
+    off_t size = sl_stream_size(h->stream, h->filesize);
+    if (sl_stream_room(h->stream, h->end) == SL_STREAM_END)
+        size = h->end;
+    if (size < h->filesize || h->guess)
+        h->filesize = MAX(size, h->end);
+    h->guess = guess;
+}
+#endif
+
 /* Q_BUFFER_HANDLE event and buffer data for the given handle.
    Return whether or not the buffering should continue explicitly.  */
 static bool buffer_handle(int handle_id, size_t to_buffer)
@@ -636,14 +763,45 @@ static bool buffer_handle(int handle_id, size_t to_buffer)
 
     logf("  type: %d", (int)h->type);
 
+#ifdef HAVE_SLOPPY_UI
+    if (h->stream && h->type != TYPE_ID3 && h->end < h->filesize) {
+        stream_resize(h);
+        if (h->end >= h->filesize) {
+            h->stream = 0;
+            close_fd(&h->fd);
+            send_event(BUFFER_EVENT_FINISHED, &handle_id);
+            return true;
+        }
+    }
+#endif
+
     if (h->end >= h->filesize) {
         /* nothing left to buffer */
         return true;
     }
 
     if (h->fd < 0) { /* file closed, reopen */
+#ifdef HAVE_SLOPPY_UI
+        if (h->path[0] != '\0')
+            h->fd = buf_song_open(h->path, &h->stream);
+        if (h->fd >= 0 && h->guess && !h->stream) { /* it became whole since */
+            h->guess = false;
+            h->filesize = MAX(filesize(h->fd), h->end);
+        }
+
+        if (h->fd < 0 && h->type == TYPE_ID3) {
+            /* gone since it was asked for: said as one with no tags, which
+               is passed over. Its user waits for the word */
+            wipe_mp3entry(ringbuf_ptr(h->data));
+            h->widx = ringbuf_add(h->data, h->filesize);
+            h->end  = h->filesize;
+            send_event(BUFFER_EVENT_FINISHED, &handle_id);
+            return true;
+        }
+#else
         if (h->path[0] != '\0')
             h->fd = open(h->path, O_RDONLY);
+#endif
 
         if (h->fd < 0) {
             /* could not open the file, truncate it where it is */
@@ -658,8 +816,13 @@ static bool buffer_handle(int handle_id, size_t to_buffer)
     trigger_cpu_boost();
 
     if (h->type == TYPE_ID3) {
+#ifdef HAVE_SLOPPY_UI
+        buf_song_id3(ringbuf_ptr(h->data), h->fd, h->path,
+                     METADATA_CLOSE_FD_ON_EXIT, h->stream);
+#else
         get_metadata_ex(ringbuf_ptr(h->data),
                         h->fd, h->path, METADATA_CLOSE_FD_ON_EXIT);
+#endif
         h->fd = -1; /* with above, behavior same as close_fd */
         h->widx = ringbuf_add(h->data, h->filesize);
         h->end  = h->filesize;
@@ -675,6 +838,22 @@ static bool buffer_handle(int handle_id, size_t to_buffer)
         ssize_t copy_n = h->filesize - h->end;
         copy_n = MIN(copy_n, BUFFERING_DEFAULT_FILECHUNK);
         copy_n = MIN(copy_n, (off_t)(buffer_len - widx));
+
+#ifdef HAVE_SLOPPY_UI
+        if (h->stream) {
+            long long room = sl_stream_room(h->stream, h->end);
+            if (room == 0) {
+                stream_dry = true;
+                return true; /* the rest when it is here */
+            }
+            if (room == SL_STREAM_END) {
+                h->filesize = h->end;
+                break;
+            }
+            if (room > 0)
+                copy_n = MIN(copy_n, room);
+        }
+#endif
 
         mutex_lock(&llist_mutex);
 
@@ -726,6 +905,11 @@ static bool buffer_handle(int handle_id, size_t to_buffer)
             to_buffer -= rc;
         }
     }
+
+#ifdef HAVE_SLOPPY_UI
+    if (h->stream && h->guess && h->end >= h->filesize)
+        stream_resize(h); /* that was only the end of the guess */
+#endif
 
     if (h->end >= h->filesize) {
         /* finished buffering the file */
@@ -827,6 +1011,10 @@ static bool fill_buffer(void)
     struct memory_handle *m = shrink_handle(HLIST_FIRST);
 
     mutex_unlock(&llist_mutex);
+
+#ifdef HAVE_SLOPPY_UI
+    stream_dry = false;
+#endif
 
     while (queue_empty(&buffering_queue) && m) {
         if (m->end < m->filesize && !buffer_handle(m->id, 0)) {
@@ -953,6 +1141,9 @@ int bufopen(const char *file, off_t offset, enum data_type type,
 
             h->type     = type;
             h->fd       = -1;
+#ifdef HAVE_SLOPPY_UI
+            h->stream   = 0;
+#endif
             h->data     = data;
             h->ridx     = data;
             h->widx     = data;
@@ -979,7 +1170,13 @@ int bufopen(const char *file, off_t offset, enum data_type type,
         return ERR_UNSUPPORTED_TYPE;
 #endif
     /* Other cases: there is a little more work. */
+#ifdef HAVE_SLOPPY_UI
+    int stream;
+    int fd = buf_song_open(file, &stream);
+    bool guess = stream && sl_stream_guess(stream);
+#else
     int fd = open(file, O_RDONLY);
+#endif
     if (fd < 0)
         return ERR_FILE_ERROR;
 
@@ -1008,7 +1205,11 @@ int bufopen(const char *file, off_t offset, enum data_type type,
 #endif /* HAVE_ALBUMART */
 
     if (size == 0)
+#ifdef HAVE_SLOPPY_UI
+        size = sl_stream_size(stream, filesize(fd));
+#else
         size = filesize(fd);
+#endif
 
     unsigned int hflags = 0;
     if (type == TYPE_PACKET_AUDIO || type == TYPE_CODEC)
@@ -1045,6 +1246,11 @@ int bufopen(const char *file, off_t offset, enum data_type type,
 
     h->type = type;
     h->fd   = -1;
+#ifdef HAVE_SLOPPY_UI
+    h->stream = type == TYPE_BITMAP ? 0 : stream;
+    h->guess = h->stream && guess;
+    h->guessed = type != TYPE_BITMAP && sl_stream_reckoned(file);
+#endif
 
 #ifdef STORAGE_WANTS_ALIGN
     /* Don't bother to storage align bitmaps because they are not
@@ -1145,6 +1351,9 @@ int bufalloc(const void *src, size_t size, enum data_type type)
 
         h->type      = type;
         h->fd        = -1;
+#ifdef HAVE_SLOPPY_UI
+        h->stream    = 0;
+#endif
         h->data      = data;
         h->ridx      = data;
         h->widx      = ringbuf_add(data, size);
@@ -1213,7 +1422,12 @@ bool buf_bitmap_load(int handle_id, const char *file,
     mutex_unlock(&llist_mutex);
 
     int rc = -1;
+#ifdef HAVE_SLOPPY_UI
+    int stream; /* a song's own cover is ahead of its music, so it is here */
+    int fd = buf_song_open(file, &stream);
+#else
     int fd = open(file, O_RDONLY);
+#endif
     if (fd >= 0) {
         rc = load_image(fd, file, data, bufidx, max_size);
         close(fd);
@@ -1445,6 +1659,9 @@ static struct memory_handle *prep_bufdata(int handle_id, size_t *size,
     if (end < wait_end && end < h->filesize) {
         /* Wait for the data to be ready */
         unsigned int request = 1;
+#ifdef HAVE_SLOPPY_UI
+        bool dry = false; /* what is missing is not on the card yet */
+#endif
 
         do
         {
@@ -1455,7 +1672,11 @@ static struct memory_handle *prep_bufdata(int handle_id, size_t *size,
                 queue_send(&buffering_queue, Q_START_FILL, handle_id);
             }
 
+#ifdef HAVE_SLOPPY_UI
+            sleep(dry ? HZ/50 : 0);
+#else
             sleep(0);
+#endif
             /* it is not safe for a non-buffering thread to sleep while
              * holding a handle */
             h = find_handle(handle_id);
@@ -1465,6 +1686,20 @@ static struct memory_handle *prep_bufdata(int handle_id, size_t *size,
             if (h->signaled != 0)
                 return NULL; /* Wait must be abandoned */
 
+#ifdef HAVE_SLOPPY_UI
+            if (h->stream) {
+                if (sl_stream_room(h->stream, h->end) == 0)
+                    dry = true;
+                /* a song that ran dry goes on once there is enough to keep
+                   going, not at every few bytes; nothing for a minute and
+                   it is given up, which ends it where it is */
+                if (dry && sl_stream_starved(h->stream, audio_status() & AUDIO_STATUS_PAUSE) &&
+                    !sl_stream_go(h->stream, h->pos)) {
+                    end = h->pos;
+                    continue;
+                }
+            }
+#endif
             end = h->end;
         }
         while (end < wait_end && end < h->filesize);
@@ -1515,6 +1750,11 @@ off_t bufstripsize(int handle_id, off_t size)
     struct memory_handle *h = find_handle(handle_id);
     if (!h || h->filesize < size)
         return ERR_INVALID_VALUE;
+
+#ifdef HAVE_SLOPPY_UI
+    if (h->guessed)
+        return ERR_INVALID_VALUE; /* where the tags at its end begin was reckoned from a guess */
+#endif
 
     h->filesize = size;
     return size;
@@ -1691,7 +1931,12 @@ static void NORETURN_ATTR buffering_thread(void)
             if (!filling) {
                 cancel_cpu_boost();
             }
+#ifdef HAVE_SLOPPY_UI
+            queue_wait_w_tmo(&buffering_queue, &ev,
+                             !filling ? HZ/2 : stream_dry ? HZ/20 : 1);
+#else
             queue_wait_w_tmo(&buffering_queue, &ev, filling ? 1 : HZ/2);
+#endif
         } else {
             filling = false;
             cancel_cpu_boost();

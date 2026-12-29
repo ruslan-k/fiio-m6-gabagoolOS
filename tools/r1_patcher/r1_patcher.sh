@@ -189,6 +189,20 @@ EOF
 fi
 
 ################################################################################
+### The start picture (start_picture.c, built beside the boot menu)
+################################################################################
+
+if [[ "$do_inject" -eq 1 ]]; then
+    tool="$(dirname "$(realpath "$bootloader")")/start_picture"
+    if [[ -f "$tool" ]]; then
+        bash "$(dirname "$(realpath "$0")")/start_picture_inject.sh" "$tool" "$workingdir_in/rootfs/extracted"
+    else
+        echo "no start_picture beside $bootloader: build it first (start_picture.c)" >&2
+        exit 1
+    fi
+fi
+
+################################################################################
 ### Rockbox Hotplug Logic
 ################################################################################
 

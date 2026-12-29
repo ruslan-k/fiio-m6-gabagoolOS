@@ -173,6 +173,13 @@ unsigned int power_input_status(void)
     usb_enable(present ? true : false);
 #endif
 
+#if defined(HIBY_R1) && !defined(BOOTLOADER)
+    /* the player powering earphones on its USB-C port is no charger */
+    extern bool usb_out_hosting(void);
+    if (present && usb_out_hosting())
+        present = 0;
+#endif
+
     result = present ? POWER_INPUT_USB_CHARGER : POWER_INPUT_NONE;
     return result;
 }

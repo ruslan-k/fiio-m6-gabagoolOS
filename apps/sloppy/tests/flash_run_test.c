@@ -1,6 +1,6 @@
 /* cc -I firmware/target/hosted/hiby apps/sloppy/tests/flash_run_test.c -o /tmp/flash_run_test. The
  * player started from flash (flash-run.c), run in a folder: a start is never held up or lost, only
- * a whole and true copy runs, and a flash start that fails isn't tried again for that build. */
+ * a whole and true copy runs, and a build whose flash starts fail twice isn't tried again. */
 #include <assert.h>
 #include <setjmp.h>
 #include <stdbool.h>
@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
@@ -39,16 +40,31 @@ static int fake_statvfs(const char *path, struct statvfs *v)
         if (fake_packs)
         {
             unsigned long long used = (unsigned long long)(fake_on_flash("rockbox.r1") + fake_on_flash("rockbox.r1.new")) / 2;
+            used += (unsigned long long)(fake_on_flash("start.gif") + fake_on_flash("start.pic") + fake_on_flash("start.gif.new") + fake_on_flash("start.pic.new"));   /* these don't pack */
             f = f > used ? f - used : 0;
         }
         v->f_frsize = 1024; v->f_bavail = (fsblkcnt_t)(f / 1024);
     }
     return r;
 }
+static long full_at = -1;                /* the flash runs out while it is written: after this many bytes more */
+static ssize_t fake_write(int fd, const void *b, size_t n)
+{
+    if (full_at < 0 || n < 1000) return write(fd, b, n);
+    if (!full_at) { errno = ENOSPC; return -1; }
+    if ((long)n > full_at) n = (size_t)full_at;
+    full_at -= (long)n;
+    return write(fd, b, n);
+}
 #define FR_KEEP_KB 256                   /* a test-sized room for the stock player */
 #define execv fake_execv
 #define statvfs(p, v) fake_statvfs(p, v)
+#define SP_KEEP_KB FR_KEEP_KB
+#define SP_GIF_KEEP_KB (FR_KEEP_KB * 4 / 3)      /* 8 MB to its 6 */
+#include "start-picture.c"
+#define write(fd, b, n) fake_write(fd, b, n)
 #include "flash-run.c"
+#undef write
 #undef statvfs
 #undef execv
 
@@ -106,9 +122,30 @@ int main(void)
     /* the next start (the boot menu has copied it to /tmp again) runs it again */
     put(src, "build-one", big);
     assert(start() && !access(mark, F_OK));
-    /* this time its screen never comes up (a crash, a bad page): the start after that stays in
-     * /tmp, the copy is gone and that build is not tried from the flash again */
+    /* this time its screen never comes up: the battery, or Power held. The start after that stays in
+     * /tmp, with nothing copied anew; the copy is kept, and the one after runs it again */
     flash_start(false);
+    assert(!start() && flash_run_state() == FLASH_RUN_CUT && same(src, dst) && access(mark, F_OK) && !access(src, F_OK));
+    assert(flash_run_copy(src, dir) == 1);
+    assert(start() && !access(mark, F_OK));
+    /* that one comes up, so the cut start is forgotten: the next one is a first again */
+    flash_start(true);
+    put(src, "build-one", big);
+    assert(start()); flash_start(false);
+    assert(!start() && flash_run_state() == FLASH_RUN_CUT);
+    /* a start cut short, and then another build on the card: neither is blamed */
+    assert(start()); flash_start(true); put(src, "build-one", big);
+    assert(start()); flash_start(false);
+    put(src, "build-other", big + 55);
+    assert(start() && same(src, dst)); flash_start(true);
+    put(src, "build-one", big);
+    assert(start() && same(src, dst)); flash_start(true);
+    put(src, "build-one", big);
+    /* two in a row that never come up (a crash, a bad page), one start from /tmp between them: the
+     * copy is gone and that build is not tried from the flash again */
+    assert(start()); flash_start(false);
+    assert(!start() && flash_run_state() == FLASH_RUN_CUT);
+    assert(start()); flash_start(false);
     assert(!start() && flash_run_state() == FLASH_RUN_GAVE_UP && access(dst, F_OK) && access(mark, F_OK) && !access(src, F_OK));
     assert(flash_run_copy(src, dir) == 1);
     assert(!start() && flash_run_state() == FLASH_RUN_BAD && flash_run_copy(src, dir) == 1 && access(dst, F_OK));
@@ -163,6 +200,8 @@ int main(void)
     put(src, "build-six", big);
     assert(flash_run_prepare(prog, dir) == 0);
     assert(start()); flash_start(false);
+    assert(!start() && flash_run_state() == FLASH_RUN_CUT && flash_run_prepare(prog, dir) == 0);
+    assert(start()); flash_start(false);
     assert(!start() && flash_run_state() == FLASH_RUN_GAVE_UP);
     assert(flash_run_prepare(prog, dir) == 7 && access(dst, F_OK));
     /* no room: nothing is written, and the new build starts from /tmp as before */
@@ -193,13 +232,57 @@ int main(void)
     /* the owner makes room: tried again, and made */
     fake_free += big + 2048 * 1024ull;
     assert(flash_run_copy(src, dir) == 0 && same(src, dst) && access(room, F_OK));
+    /* The start picture's copies in the same folder (a 24th of the real sizes: 15 and 20 MB free, a player of 14 that
+     * packs to 7): the next build is larger and must still get its place, whatever they took; nothing else goes. */
+    char gif[300], pic[300], own[300], card[300]; static uint16_t px[480 * 100];
+    snprintf(gif, sizeof gif, "%s/start.gif", dir); snprintf(pic, sizeof pic, "%s/start.pic", dir); snprintf(own, sizeof own, "%s/settings.xml", dir); snprintf(card, sizeof card, "%s/card.gif", root);
+    put(own, "the stock player's", 5000);
+    for (int mb = 14; mb <= 24; mb++)
+    {
+        int given = 0;
+        fake_free = mb * 1024ull * 1024 / 24;
+        put(prog, "build-now", 14 * 1024 * 1024 / 24); sp_copy_remove(dir);
+        if (flash_run_prepare(prog, dir)) { assert(mb == 14 - 1); continue; }
+        assert(sp_copy_put(dir, px, 480, 34, 9) != SP_FAILED);
+        size_t n = 6 * 1024 * 1024 / 24; int g = SP_NO_ROOM;
+        for (; n > 1024 && g != SP_OK; n -= 1024) { put(card, "GIF89a", n); g = sp_gif_put(dir, card, 480, 34, 9); }   /* the largest that fits */
+        put(prog, "build-next", 16 * 1024 * 1024 / 24);
+        bool had = !access(gif, F_OK) || !access(pic, F_OK);
+        int r = flash_run_prepare(prog, dir);
+        given = had && access(gif, F_OK) && access(pic, F_OK);
+        bool fits = mb * 1024 >= 8 * 1024 + 6 * 1024;       /* without any picture */
+        if ((r == 0) != fits) { printf("%d MB free: %d\n", mb, r); assert(0); }
+        assert(size_of(own) == 5000);
+        if (!r) assert(same(prog, dst));
+        if (mb == 20) assert(g == SP_OK);
+        if (mb == 24) assert(!given);
+    }
+    /* a player that would not fit without them either: they go once, are made again, and are left alone from then on */
+    sp_copy_remove(dir); fake_free = 20 * 1024ull * 1024 / 24; put(prog, "build-huge", 40 * 1024 * 1024 / 24);
+    assert(sp_copy_put(dir, px, 480, 34, 9) == SP_OK && flash_run_prepare(prog, dir) == 4 && access(pic, F_OK));
+    assert(sp_copy_put(dir, px, 480, 34, 9) == SP_OK);
+    for (int k = 0; k < 3; k++) assert(flash_run_prepare(prog, dir) == 4 && !access(pic, F_OK) && size_of(own) == 5000);
+    sp_copy_remove(dir); unlink(room);
     fake_packs = false; fake_free = ~0ull;
+
+    /* it runs out in the middle of writing (statvfs said there was room): the pictures go and it is tried again; and
+     * when it doesn't fit without them either, that is noted, and not written again at every start */
+    unlink(room); put(prog, "build-full", big);
+    assert(sp_copy_put(dir, px, 480, 34, 9) == SP_OK); full_at = 100000;
+    assert(flash_run_prepare(prog, dir) == 4 && access(pic, F_OK) && access(dst, F_OK) && !access(room, F_OK));
+    char half[310]; snprintf(half, sizeof half, "%s.new", dst); assert(access(half, F_OK));
+    unlink(room); full_at = -1; assert(sp_copy_put(dir, px, 480, 34, 9) == SP_OK);
+    assert(flash_run_prepare(prog, dir) == 0 && same(prog, dst) && !access(pic, F_OK));      /* with room: they stay */
+    put(prog, "build-full-2", big); full_at = 100000;
+    fake_free = 20 * 1024ull * 1024; assert(flash_run_prepare(prog, dir) == 4); full_at = 50000;
+    assert(flash_run_prepare(prog, dir) == 4 && full_at == 50000);                            /* the note alone: nothing written */
+    full_at = -1; fake_free = ~0ull; unlink(room); sp_copy_remove(dir);
 
     /* no player on the card at all: nothing happens */
     unlink(prog);
     assert(flash_run_prepare(prog, dir) == 2);
 
     char cmd[300]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); if (system(cmd)) {}
-    printf("PASS: the player runs from the flash only as a whole, true copy of the build in /tmp; a start that fails is not tried again; a new build's first start makes the copy and runs it; an update's new player is copied before its restart.\n");
+    printf("PASS: the player runs from the flash only as a whole, true copy of the build in /tmp; one start cut short is forgiven, two in a row are not; a new build's first start makes the copy and runs it; an update's new player is copied before its restart.\n");
     return 0;
 }

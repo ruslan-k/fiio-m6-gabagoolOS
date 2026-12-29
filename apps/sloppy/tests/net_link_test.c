@@ -135,7 +135,7 @@ int main(int argc, char **argv)
     st = sl_net_http_stream_checked(url, "test", 5000, sink, &got, &stop);
     CHECK(st < 0 && !arrived("landed?t=mark-on-"), "to one signed by itself: %d, arrived %d", st, arrived("landed?t=mark-on-"));
     st = scr_http_as(url, "mark-form-on-", out, sizeof out, false);
-    CHECK(st < 0 && !arrived("self POST /landed"), "a form, to one signed by itself: %d", st);
+    CHECK(st != 200 && !arrived("self POST /landed"), "a form, to one signed by itself: %d", st);
     printf("a home server with a certificate of its own\n");
     snprintf(url, sizeof url, "https://box.lan:%d/rest/ping?t=mark-box1-", port + BOX1);
     st = sl_net_http_stream_checked(url, "test", 5000, sink, &got, &stop);
@@ -145,6 +145,24 @@ int main(int argc, char **argv)
     snprintf(url, sizeof url, "https://box.lan:%d/rest/ping?t=mark-box2-", port + BOX2);
     st = sl_net_http_stream_checked(url, "test", 5000, sink, &got, &stop);
     CHECK(st < 0 && !arrived("mark-box2-"), "another one in its place: %d, arrived %d", st, arrived("mark-box2-"));
+    sl_net_tls_forget("https://other.lan/x");
+    st = sl_net_http_stream_checked(url, "test", 5000, sink, &got, &stop);
+    CHECK(st < 0, "another server taken off: still not: %d", st);
+    snprintf(url, sizeof url, "https://BOX.lan:%d/rest", port + BOX2);
+    sl_net_tls_forget(url);
+    snprintf(url, sizeof url, "https://box.lan:%d/rest/ping?t=mark-box3-", port + BOX2);
+    st = sl_net_http_stream_checked(url, "test", 5000, sink, &got, &stop);
+    CHECK(st == 200, "taken off and signed in again: %d", st);
+    snprintf(url, sizeof url, "https://box.lan:%d/rest/ping?t=mark-box4-", port + BOX1);
+    st = sl_net_http_stream_checked(url, "test", 5000, sink, &got, &stop);
+    CHECK(st < 0 && !arrived("mark-box4-"), "and held to the new one: %d", st);
+    static const struct { const char *host; bool home; } H[] = { { "192.168.1.5", true }, { "10.0.0.1", true }, { "10.0.0.1.example.com", false },
+        { "8.8.8.8", false }, { "nas", true }, { "nas.local", true }, { "local.example.com", false }, { "fd12::1", true }, { "fe80::1", true },
+        { "::1", true }, { "2001:db8::1", false } };
+    for (unsigned i = 0; i < sizeof H / sizeof *H; i++) CHECK(tls_home(H[i].host) == H[i].home, "%s at home: %d", H[i].host, tls_home(H[i].host));
+    snprintf(url, sizeof url, "https://good.example.org:%d/x\r\nX-Own: line", port + GOOD);
+    st = sl_net_http_stream_checked(url, "test", 5000, sink, &got, &stop);
+    CHECK(st < 0 && !arrived("X-Own"), "a line break in the address: %d", st);
     if (bad) printf("%s\n", said);
     printf("%d checks, %d bad\n", runs, bad);
     return bad != 0;

@@ -4,6 +4,7 @@
  * network. Feeds are parsed as they arrive, never kept. */
 #include <stdarg.h>
 #include "sloppy_podcast.h"
+#include "sloppy_keyfiles.h"
 void sl_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   /* sloppy.c */
 
 char sl_pod_folder[64] = "/Podcasts";
@@ -68,6 +69,12 @@ static bool pj_real(char *out, size_t n, const char *rb)
 {
     const char *root = sl_net_card_root();
     return root && snprintf(out, n, "%s%s", root, rb) < (int)n;
+}
+/* a server removed: no copy of its password stays on the card either */
+static void pj_keys_gone(int who)
+{
+    char p[512];
+    if (pj_real(p, sizeof p, "/.rockbox")) sl_keyfiles_signed_out(p, who);
 }
 static void pj_mkdirs(const char *rb)
 {
@@ -433,6 +440,8 @@ static bool px_attr(const char *tag, const char *a, char *out, size_t n)
         memcpy(out, v + 1, k);
         out[k] = '\0';
         px_unescape(out);
+        /* a line end in an address would be one in the request it goes into, and the feed could write lines of its own there */
+        for (char *c = out; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
         return true;
     }
     return false;

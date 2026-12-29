@@ -359,7 +359,10 @@ keymaps/keymap-hibyr1.c
 #ifdef HAVE_SLOPPY_UI
 sloppy/sloppy.c
 sloppy/sloppy_net.c
+sloppy/sloppy_stream.c
 sloppy/sloppy_ota.c
+sloppy/sloppy_addon.c
+sloppy/sloppy_script.c
 sloppy/sloppy_epub.c
 sloppy/sloppy_share.c
 sloppy/sloppy_libjob.c

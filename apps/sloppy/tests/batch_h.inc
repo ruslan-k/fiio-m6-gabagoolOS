@@ -1153,6 +1153,7 @@ static void h_report_tests(void)
         global_settings.sloppy_crash_asked = 0; global_settings.sloppy_crash_send = 0;
         rs_ask(); frame(600);
         assert(acts && global_settings.sloppy_crash_asked == 1 && has_text(acts, "Yes, send reports"));
+        assert(has_text(acts, "A report leaves out network names, passwords, accounts and server addresses. Song and file names stay, so we can see what played."));
         shot("report-ask.ppm");
         lv_obj_t *yes = find_label(acts, "Yes, send reports");
         assert(yes);
@@ -1191,7 +1192,7 @@ static void h_report_tests(void)
             if (lang == 5) shot("report-ask-ar-largest.ppm");
             if (lang == 12) shot("report-ask-ru-largest.ppm");
             acts_close(); frame(500);
-            advanced_page(); frame(400);
+            bugs_page(); frame(400);
             if (lang == 4) shot("advanced-he-largest.ppm");
             if (lang == 5)
             {   /* "Send a report now" ends in الآن: lam and alef madda join into one letter */

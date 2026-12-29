@@ -83,8 +83,8 @@ static void f_clock_tests(void) {
     assert(c.x2 == W - 16 - 1 && b.x2 == c.x1 - 12 - 1);
     wf_st.connected = conn0; global_settings.battery_display = 0;
     global_settings.sloppy_clock_pos = was; statusbar_update(); frame(100);
-    time_power_page(); frame(400);
-    assert(find_label(pages[npages - 1], sl_tr("Clock position")) && find_label(pages[npages - 1], sl_tr("Centre")));
+    status_bar_page(); frame(400);
+    assert(find_label(pages[npages - 1], sl_tr("Clock position")) && find_label(pages[npages - 1], sl_tr("Center")));
     while (npages > 1) { page_pop(); frame(300); }
     printf("PASS: status bar: the clock at the left, in the middle or at the right, the battery and the rest kept clear of it.\n");
 }
@@ -119,7 +119,7 @@ static void f_corner_tests(void) {
     global_settings.sloppy_round_corners = 0; sl_corners_apply(); lv_obj_invalidate(lv_screen_active()); frame(100);
     for (int k = 0; k < 4; k++) assert(lv_obj_has_flag(sl_corner[k], LV_OBJ_FLAG_HIDDEN));
     assert(!memcmp(before, pixels, sizeof before));   /* off: the screen as it was */
-    assert(find_label(pages[npages - 1], sl_tr("Rounded corners")));
+    assert(find_label(pages[npages - 1], sl_tr("Round screen corners")));
     while (npages > 1) { page_pop(); frame(300); }
     global_settings.sloppy_theme = th0; appearance_reload((void *)2); frame(700);
     printf("PASS: rounded corners: the four corners masked smooth and black over every page, nothing else touched; off again leaves the screen as it was.\n");
@@ -197,6 +197,10 @@ static void f_batlog_tests(void) {
         assert(sl_sleep_secs(10, 60) == 540);                        /* wakes when Auto power off is due */
         assert(sl_sleep_secs(60, 60) == SL_SLEEP_MAX_S);
         assert(sl_sleep_secs(10, 600) == 0 && sl_sleep_secs(10, 900) == 0);
+        /* the shown percentage after a sleep: put right when it stands above the gauge's (76 % over a gauge of 63) */
+        assert(sl_sleep_level_late(600, 76, 63) && sl_sleep_level_late(60, 67, 63));
+        assert(!sl_sleep_level_late(600, 66, 63) && !sl_sleep_level_late(600, 50, 63));   /* right, or below: it never rises off the charger */
+        assert(!sl_sleep_level_late(59, 76, 63) && !sl_sleep_level_late(600, 5, 0) && !sl_sleep_level_late(600, 5, -1));
 
         bool dark_was = wallpaper_screen_dark; uint32_t at_was = sl_power_dark_ms; int off_was = global_settings.poweroff;
         int status_was = test_status, lib_was = lib_state; bool ch_was = test_charging, wifi_was = global_settings.sloppy_wifi, bt_was = sl_bt_state.enabled;
@@ -246,6 +250,14 @@ static void f_batlog_tests(void) {
         global_settings.poweroff = 0; sl_power_dark_ms = sl_ms() - SL_SLEEP_PAUSED_MS; sl_sleep_next_ms = sl_ms(); test_sleep_for = -1;
         sl_sleep_tick(); assert(test_sleeps == s1 + 1);
         test_status = 0; s0++;   /* that sleep counts below */
+        /* 40 minutes played with the screen off, then paused: the time to Auto power off starts at the pause
+         * (it turned off at once, a Reddit report on 1.6.3), for the sleep's own count and the backstop's */
+        global_settings.poweroff = 10; test_status = AUDIO_STATUS_PLAY; int off2 = poweroffs;
+        sl_power_dark_ms = sl_ms() - 40 * 60000u; sl_sleep_next_ms = sl_ms(); sl_sleep_tick();
+        test_status = AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE; sl_sleep_tick(); sl_poweroff_late();
+        assert(poweroffs == off2 && test_sleeps == s1 + 1);
+        sl_power_dark_ms -= 10 * 60000u; sl_sleep_next_ms = sl_ms(); sl_sleep_tick(); assert(poweroffs == off2 + 1);   /* ten minutes on */
+        test_status = 0;
         /* a key wakes it: the screen lights, the stretch ends */
         global_settings.poweroff = 0; sl_power_dark_ms = sl_ms() - 70000; sl_sleep_next_ms = sl_ms();
         test_sleep_for = 42; sl_sleep_tick();
@@ -294,22 +306,22 @@ static void f_batlog_tests(void) {
     free(pt);
     f_bl_day(now);
     global_settings.sloppy_battery_log = 1;
-    time_power_page(); frame(500);
+    battery_page(); frame(500);
     char want[160]; snprintf(want, sizeof want, sl_tr("About %d.%d%% an hour lately: %d h %02d min left at %d%%"), 6, 1, 13, 46, 84);
     assert(find_label(pages[npages - 1], want) && find_label(pages[npages - 1], sl_tr("Keep a battery log")));
     while (npages > 1) { page_pop(); frame(300); }
     /* charging now */
     { char b[200]; long t = now - 120; int k = snprintf(b, sizeof b, "%ld,60,3900,1,1,0\n%ld,61,3910,1,1,0\n", t, t + 60); fake_put(BL_FILE, b, k); }
-    time_power_page(); frame(500);
+    battery_page(); frame(500);
     snprintf(want, sizeof want, sl_tr("Charging, %d%% now"), 61);
     assert(find_label(pages[npages - 1], want));
     while (npages > 1) { page_pop(); frame(300); }
     remove(BL_FILE); remove(BL_PREV);
-    time_power_page(); frame(500);
+    battery_page(); frame(500);
     assert(find_label(pages[npages - 1], sl_tr("No history yet. A reading is kept every minute.")));
     while (npages > 1) { page_pop(); frame(300); }
     global_settings.sloppy_battery_log = was;
-    printf("PASS: battery log: a line a minute on the card (none in USB mode, none when off, started again past 512 KB), the last day drawn in Time and power with the drain and the time left.\n");
+    printf("PASS: battery log: a line a minute on the card (none in USB mode, none when off, started again past 512 KB), the last day drawn in Battery and power with the drain and the time left.\n");
 }
 
 /* erase GabagoolOS data */
@@ -329,17 +341,25 @@ static void f_erase_tests(void) {
     fake_put(FAKE_CARD "/.rockbox/gabagool/thumbs/g0001/1.bin", "px", 2);
     fake_put(FAKE_CARD "/.rockbox/gabagool/fonts/cjk16.slf", "font", 4);
     fake_put(FAKE_CARD "/.rockbox/gabagool/gabagool.wav", "ova", 3);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/start-gifs.txt", "1 a.gif\n", 8);
+    /* the same data's other places: the copies made at updates, a joined save's old copy, an older build's folder */
+    f_mkdirs(FAKE_CARD "/.gabagool-backups/0001-1.6.4/gabagool"); f_mkdirs(FAKE_CARD "/.rockbox/sloppy");
+    fake_put(FAKE_CARD "/.gabagool-backups/0001-1.6.4/gabagool/plays.dat", "plays", 5);
+    fake_put(FAKE_CARD "/.gabagool-backups/0001-1.6.4/gabagool/listenbrainz.token", "key", 3);
+    fake_put(FAKE_CARD "/.gabagool-backups/last-build", "1.6.4", 5);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/plays.dat.older1", "plays", 5);
+    fake_put(FAKE_CARD "/.rockbox/sloppy/plays.dat", "plays", 5);
     fake_put(FAKE_CARD "/Playlists/Mine.m3u8", "x.flac", 6);
     fake_put(FAKE_CARD "/Music/Erase Test/01.flac", "fLaC", 4);
     fake_put(FAKE_CARD "/.rockbox/config.cfg", "theme: 1", 8);
-    /* asked from Advanced: the page lists what goes and what stays */
+    /* asked from Reset: the page lists what goes and what stays */
     while (npages > 1) { page_pop(); frame(300); }
-    advanced_page(); frame(400);
+    reset_page(); frame(400);
     lv_obj_t *row = lv_obj_get_parent(find_label(pages[npages - 1], sl_tr("Erase GabagoolOS data")));
     assert(row); lv_obj_send_event(row, LV_EVENT_CLICKED, NULL); frame(500);
     lv_obj_t *pg = pages[npages - 1];
     static const char *const listed[] = { "Settings", "Library and covers", "History", "Your taste", "Games and your pet",
-        "Sign-ins", "Sound", "Logs", "Your files", "Wi-Fi and Bluetooth", "Keep everything", "Erase and restart" };
+        "Sign-ins", "Sound", "Logs", "Safety copies", "This cannot be undone", "Your files", "Wi-Fi and Bluetooth", "Keep everything", "Erase and restart" };
     for (unsigned i = 0; i < ARRAYLEN(listed); i++) assert(find_label(pg, sl_tr(listed[i])));
     /* Keep everything: nothing marked */
     const char *was = er_root; er_root = R;
@@ -356,8 +376,13 @@ static void f_erase_tests(void) {
     assert(!sim_file_exists(FAKE_CARD "/.rockbox/gabagool/taste.txt") && !sim_file_exists(FAKE_CARD "/.rockbox/gabagool/plays.dat"));
     assert(!sim_file_exists(FAKE_CARD "/.rockbox/gabagool/lastfm.session") && !sim_dir_exists(FAKE_CARD "/.rockbox/gabagool/thumbs"));
     assert(sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erased0/taste.txt"));
+    /* nothing it says is gone stays: not in the copies, nor an old copy beside a save, nor the old folder */
+    assert(!sim_dir_exists(FAKE_CARD "/.gabagool-backups") && !sim_file_exists(FAKE_CARD "/.gabagool-backups/last-build"));
+    assert(!sim_file_exists(FAKE_CARD "/.rockbox/gabagool/plays.dat.older1") && !sim_dir_exists(FAKE_CARD "/.rockbox/sloppy"));
+    assert(sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erased0/copies/0001-1.6.4/gabagool/listenbrainz.token"));   /* all in what the thread deletes */
+    assert(sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erased0/sloppy/plays.dat"));
     /* kept: what came with the player, the owner's clip and files */
-    assert(fake_equals(FAKE_CARD "/.rockbox/gabagool/fonts/cjk16.slf", "font") && fake_equals(FAKE_CARD "/.rockbox/gabagool/gabagool.wav", "ova"));
+    assert(fake_equals(FAKE_CARD "/.rockbox/gabagool/fonts/cjk16.slf", "font") && fake_equals(FAKE_CARD "/.rockbox/gabagool/gabagool.wav", "ova") && fake_equals(FAKE_CARD "/.rockbox/gabagool/start-gifs.txt", "1 a.gif\n"));
     assert(fake_equals(FAKE_CARD "/Playlists/Mine.m3u8", "x.flac") && fake_equals(FAKE_CARD "/Music/Erase Test/01.flac", "fLaC"));
     /* no mark: a start does nothing */
     resets = settings_reset_calls;
@@ -366,6 +391,24 @@ static void f_erase_tests(void) {
     fake_put(FAKE_CARD "/.rockbox/gabagool/taste.txt", "again", 5);
     fake_put(FAKE_CARD "/.rockbox/gabagool-erase", "1", 1);
     assert(er_apply() && sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erased1/taste.txt") && sim_file_exists(FAKE_CARD "/.rockbox/gabagool/fonts/cjk16.slf"));
+    /* the copies there and our own folder gone (a .rockbox put on anew): they still go */
+    f_mkdirs(FAKE_CARD "/.gabagool-backups/0002-1.6.6/gabagool");
+    fake_put(FAKE_CARD "/.gabagool-backups/0002-1.6.6/gabagool/plays.dat", "plays", 5);
+    fake_put(FAKE_CARD "/.rockbox/gabagool-erase", "1", 1);
+    assert(er_apply() && !sim_dir_exists(FAKE_CARD "/.gabagool-backups") && sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erased2/copies/0002-1.6.6/gabagool/plays.dat"));
+    /* the copies won't move: the rest is erased once, and only they are tried again, not what is new since */
+    f_mkdirs(FAKE_CARD "/.gabagool-backups/0003-1.6.6");
+    fake_put(FAKE_CARD "/.gabagool-backups/0003-1.6.6/plays.dat", "plays", 5);
+    fake_put(FAKE_CARD "/.rockbox/gabagool/taste.txt", "old", 3);
+    fake_put(FAKE_CARD "/.rockbox/gabagool-erase", "1", 1);
+    sim_rename_refused = FAKE_CARD "/.gabagool-backups"; resets = settings_reset_calls;
+    assert(er_apply() && settings_reset_calls == resets + 1 && fake_equals(FAKE_CARD "/.rockbox/gabagool-erase", "2"));
+    assert(!sim_file_exists(FAKE_CARD "/.rockbox/gabagool/taste.txt") && sim_dir_exists(FAKE_CARD "/.gabagool-backups"));
+    fake_put(FAKE_CARD "/.rockbox/gabagool/taste.txt", "new", 3);
+    for (int i = 0; i < 3; i++) assert(!er_apply() && fake_equals(FAKE_CARD "/.rockbox/gabagool/taste.txt", "new") && settings_reset_calls == resets + 1);
+    sim_rename_refused = NULL;
+    assert(!er_apply() && !sim_dir_exists(FAKE_CARD "/.gabagool-backups") && !sim_file_exists(FAKE_CARD "/.rockbox/gabagool-erase"));
+    assert(fake_equals(FAKE_CARD "/.rockbox/gabagool/taste.txt", "new") && settings_reset_calls == resets + 1);
     er_root = was;
     while (npages > 1) { page_pop(); frame(300); }
     /* the set-aside folder is deleted on a thread, on the real card (thousands of thumbnails) */
@@ -385,7 +428,7 @@ static void f_erase_tests(void) {
     printf("erase: 1,201 files deleted on the thread in %llu ms; worst UI frame meanwhile %u us\n",
            (unsigned long long)((sl_perf_now_us() - t0) / 1000), worst);
     assert(!sl_net_erase_start());   /* nothing left */
-    printf("PASS: erase GabagoolOS data: the page lists what goes and what stays; .rockbox/gabagool set aside at the start (font packs and the Gabagool clip kept), settings reset, music, playlists and files untouched, the rest deleted on a thread.\n");
+    printf("PASS: erase GabagoolOS data: the page lists what goes and what stays; .rockbox/gabagool set aside at the start (font packs and the Gabagool clip kept) with the copies made at updates and an older build's folder, settings reset, music, playlists and files untouched, the rest deleted on a thread.\n");
 }
 
 /* the screensaver */
@@ -548,9 +591,8 @@ static void f_car_tests(void) {
     test_status = AUDIO_STATUS_PLAY;
     /* the page: the switch, its parts hidden while off, the way to the big screen */
     global_settings.sloppy_car = 0;
-    time_power_page(); frame(400);
-    lv_obj_t *row = lv_obj_get_parent(find_label(pages[npages - 1], sl_tr("Car mode")));
-    assert(row); f_tap(row); frame(400);
+    usb_car_page(); frame(400);
+    assert(find_label(pages[npages - 1], sl_tr("Car mode")));
     assert(car_parts_box && lv_obj_has_flag(car_parts_box, LV_OBJ_FLAG_HIDDEN));
     car_set_on(1); assert(!lv_obj_has_flag(car_parts_box, LV_OBJ_FLAG_HIDDEN));
     f_tap(lv_obj_get_parent(find_label(pages[npages - 1], sl_tr("Open the big controls"))));
@@ -572,11 +614,12 @@ static void f_flip_tests(void) {
     assert(sl_flip_key(BUTTON_DOWN | BUTTON_REPEAT) == (BUTTON_UP | BUTTON_REPEAT));
     assert(sl_flip_key(BUTTON_PLAY) == BUTTON_PLAY && sl_flip_key(BUTTON_POWER) == BUTTON_POWER && sl_flip_key(BUTTON_NONE) == BUTTON_NONE);
     /* a touch: where the finger is on the turned panel is where it lands on the page */
-    buttons_page(); frame(500);
+    screen_page(); frame(500);
     lv_obj_t *l = find_label(pages[npages - 1], sl_tr("Upside down"));
     assert(l);
     lv_obj_t *row = lv_obj_get_parent(l);
-    lv_obj_t *sw = lv_obj_get_child(row, lv_obj_get_child_count(row) - 1);
+    lv_obj_t *sw = lv_obj_get_child(row, -1);
+    if (!lv_obj_check_type(sw, &lv_switch_class)) sw = lv_obj_get_child(row, -2);   /* past the hairline */
     lv_area_t a = f_box(row);
     lv_obj_scroll_to_view_recursive(row, LV_ANIM_OFF); frame(200); a = f_box(row);
     int cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2;
@@ -1004,11 +1047,11 @@ static void f_au_np_album(void) {
 static void f_au_batlog(void) {
 #ifndef SL_F_BASE
     f_au_dirty = true; global_settings.sloppy_battery_log = 1; f_bl_day((long)time(NULL));
-    time_power_page(); frame(400);
+    battery_page(); frame(400);
     lv_obj_t *b = lv_obj_get_child(pages[npages - 1], 1);
     lv_obj_scroll_to_y(b, LV_COORD_MAX, LV_ANIM_OFF);
 #else
-    time_power_page();
+    battery_page();
 #endif
 }
 static void f_au_erase(void) {
@@ -1034,9 +1077,9 @@ static void f_au_car(int which) {
     f_au_car_on = true; global_settings.sloppy_car = CAR_ON;
     if (which == 0) car_show();
     else if (which == 1) { car.off_at = sl_ms() + 30000; car_off_show(); car_off_count(); }
-    else car_page();
+    else usb_car_page();
 #else
-    (void)which; time_power_page();
+    (void)which; battery_page();
 #endif
 }
 static void f_au_reset(void) {
@@ -1149,15 +1192,15 @@ static void f_shots(const char *dir, const char *tag) {
             au_apply(look, 0, 0); global_settings.sloppy_notifications = 0; test_status = AUDIO_STATUS_PLAY;
             global_settings.sloppy_battery_log = 1;   /* its default */
             f_bl_day((long)time(NULL));
-            time_power_page(); au_settle();
-            lv_obj_t *l = find_label(pages[npages - 1], sl_tr("BATTERY HISTORY"));
-            if (!l) l = find_label(pages[npages - 1], "BATTERY HISTORY");
+            battery_page(); au_settle();
+            lv_obj_t *l = find_label(pages[npages - 1], sl_tr("Battery history"));
+            if (!l) l = find_label(pages[npages - 1], "Battery history");
             if (l) e_scroll_to(l);
             f_shot(dir, "settings-battery-history", lk, tag);
             while (npages > 1) { page_pop(); frame(300); }
             remove(BL_FILE);
-            time_power_page(); au_settle();
-            l = find_label(pages[npages - 1], "BATTERY HISTORY");
+            battery_page(); au_settle();
+            l = find_label(pages[npages - 1], "Battery history");
             if (l) e_scroll_to(l);
             f_shot(dir, "settings-battery-history-empty", lk, tag);
             au_reset();
@@ -1214,7 +1257,7 @@ static void f_shots(const char *dir, const char *tag) {
             global_settings.sloppy_car = CAR_ON; car.off_at = sl_ms() + 30000; car_off_show(); car_off_count(); au_settle();
             f_shot(dir, "car-power-gone", lk, tag);
             lv_obj_add_flag(car.off, LV_OBJ_FLAG_HIDDEN); car.off_at = 0;
-            car_page(); au_settle(); f_shot(dir, "settings-car-mode", lk, tag);
+            usb_car_page(); au_settle(); f_shot(dir, "settings-car-mode", lk, tag);
             global_settings.sloppy_car = 0;
             au_reset();
         }
@@ -1300,7 +1343,7 @@ static void f_shots(const char *dir, const char *tag) {
             }
             ccx_open(); au_settle(); f_shot(dir, "cc-clock-right", lk, tag); au_reset();
             au_apply(look, 0, 0); global_settings.sloppy_notifications = 0;
-            time_power_page(); au_settle(); f_shot(dir, "settings-time-power", lk, tag);
+            battery_page(); au_settle(); f_shot(dir, "settings-time-power", lk, tag);
 #ifndef SL_F_BASE
             global_settings.sloppy_clock_pos = 0;
 #endif

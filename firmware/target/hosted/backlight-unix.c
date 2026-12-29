@@ -68,6 +68,27 @@ static bool bl_quiet;
 void backlight_quiet_end(void) { bl_quiet = false; }
 #endif
 
+#ifdef HIBY_R1
+/* The start left the light on at the person's own level, over a picture
+ * already up (start-picture.h). Kept as it is: written again at our default,
+ * it went bright and back on the way to the home screen, and switching on a
+ * screen that is on can blink. GabagoolOS is the last to be handed it. */
+#include "hiby/start-picture.h"
+static int last_bl, bl_raw;
+static bool light_kept(void)
+{
+    int now = 0, level = sp_light_held();
+#ifndef BOOTLOADER
+    sp_light_done();
+#endif
+    if (!level || !sysfs_get_int(sysfs_bl_brightness, &now) || now != level)
+        return false;
+    last_bl = 0;                         /* BACKLIGHT_POWER_ON */
+    bl_raw = level;
+    return true;
+}
+#endif
+
 bool backlight_hw_init(void)
 {
 #ifdef BL_QUIET
@@ -79,8 +100,13 @@ bool backlight_hw_init(void)
         return true;
     }
 #endif
-    backlight_hw_on();
-    backlight_hw_brightness(DEFAULT_BRIGHTNESS_SETTING);
+#ifdef HIBY_R1
+    if (!light_kept())
+#endif
+    {
+        backlight_hw_on();
+        backlight_hw_brightness(DEFAULT_BRIGHTNESS_SETTING);
+    }
 #ifdef HAVE_BUTTON_LIGHT
     buttonlight_hw_on();
 #ifdef HAVE_BUTTONLIGHT_BRIGHTNESS
@@ -159,7 +185,7 @@ static int hw_max_brightness(void)
     return hw_max;
 }
 
-void backlight_hw_brightness_fine(int permille)
+static int hw_raw(int permille)
 {
     int max = hw_max_brightness();
     int raw;
@@ -171,8 +197,17 @@ void backlight_hw_brightness_fine(int permille)
      * cycle: the top of the range stays a few percent short of it. */
     if (max > 1 && raw > max * 97 / 100)
         raw = max * 97 / 100;
-    if (raw < 1)
-        raw = 1;
+    return raw < 1 ? 1 : raw;
+}
+/* what a brightness setting is to the driver */
+int backlight_hw_raw(int brightness)
+{
+    return hw_raw(brightness * 1000 / MAX_BRIGHTNESS_SETTING);
+}
+
+void backlight_hw_brightness_fine(int permille)
+{
+    int raw = hw_raw(permille);
 #ifdef BL_DARK_FIRST
     bl_raw = raw;
     if (last_bl != BACKLIGHT_POWER_ON && last_bl != -1)

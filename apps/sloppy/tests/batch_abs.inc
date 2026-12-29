@@ -82,10 +82,10 @@ static size_t av_body(const char *method, const char *path, const char *q, const
         char u[64] = "", pw[96] = "";
         av_json_str(body, "username", u, sizeof u);
         av_json_str(body, "password", pw, sizeof pw);
-        if (strcmp(u, "tai") || strcmp(pw, AV_PW)) { *status = 401; return (size_t)snprintf(o, cap, "Invalid username or password"); }
+        if (strcmp(u, "zoe") || strcmp(pw, AV_PW)) { *status = 401; return (size_t)snprintf(o, cap, "Invalid username or password"); }
         snprintf(av.access, sizeof av.access, "access-%d-abcdefghijklmnopqrstuvwxyz.0123456789.ABCDEFGHIJKLMNOPQRSTUVWXYZ", ++av.access_n);
         av.expire = false;
-        return (size_t)snprintf(o, cap, "{\"user\":{\"id\":\"u1\",\"username\":\"tai\",\"type\":\"admin\",\"token\":\"legacy-token\",\"accessToken\":\"%s\","
+        return (size_t)snprintf(o, cap, "{\"user\":{\"id\":\"u1\",\"username\":\"zoe\",\"type\":\"admin\",\"token\":\"legacy-token\",\"accessToken\":\"%s\","
                                 "\"refreshToken\":\"refresh-1\",\"mediaProgress\":[]},\"userDefaultLibraryId\":\"lib1\",\"serverSettings\":{\"version\":\"2.30.0\"},\"Source\":\"docker\"}", av.access);
     }
     if (!strcmp(path, "/auth/refresh"))
@@ -93,7 +93,7 @@ static size_t av_body(const char *method, const char *path, const char *q, const
         av.refreshes++;
         snprintf(av.access, sizeof av.access, "access-%d-refreshed.0123456789.ABCDEFGHIJKLMNOPQRSTUVWXYZ", ++av.access_n);
         av.expire = false;
-        return (size_t)snprintf(o, cap, "{\"user\":{\"id\":\"u1\",\"username\":\"tai\",\"accessToken\":\"%s\",\"refreshToken\":\"refresh-2\"}}", av.access);
+        return (size_t)snprintf(o, cap, "{\"user\":{\"id\":\"u1\",\"username\":\"zoe\",\"accessToken\":\"%s\",\"refreshToken\":\"refresh-2\"}}", av.access);
     }
     /* the API's own: a Bearer token (or ?token= for files) */
     char tok[300] = "";
@@ -103,7 +103,7 @@ static size_t av_body(const char *method, const char *path, const char *q, const
     bool ok = (!av.expire && av.access[0] && !strcmp(tok, av.access)) || !strcmp(tok, AV_API);
     if (!ok) { av.bad_auth++; *status = 401; return (size_t)snprintf(o, cap, "Unauthorized"); }
     if (!strcmp(path, "/api/authorize"))
-        return (size_t)snprintf(o, cap, "{\"user\":{\"id\":\"u1\",\"username\":\"tai\"},\"userDefaultLibraryId\":\"lib1\",\"serverSettings\":{\"version\":\"2.30.0\"}}");
+        return (size_t)snprintf(o, cap, "{\"user\":{\"id\":\"u1\",\"username\":\"zoe\"},\"userDefaultLibraryId\":\"lib1\",\"serverSettings\":{\"version\":\"2.30.0\"}}");
     if (!strcmp(path, "/api/libraries"))
     {
         *chunk = true;                    /* this one comes in chunks */
@@ -135,7 +135,7 @@ static size_t av_body(const char *method, const char *path, const char *q, const
     if (!strcmp(path, "/api/me"))
     {
         av.me_gets++;
-        k = (size_t)snprintf(o, cap, "{\"id\":\"u1\",\"username\":\"tai\",\"mediaProgress\":[");
+        k = (size_t)snprintf(o, cap, "{\"id\":\"u1\",\"username\":\"zoe\",\"mediaProgress\":[");
         for (int i = 0; i < av.nprog; i++)
         {
             struct av_prog *p = &av.prog[i];
@@ -514,7 +514,7 @@ static void ab_tests(void)
     /* ---- signing in: every way it can go wrong says why */
     {
         abs_edit_page(); frame(300);
-        lv_textarea_set_text(abs_url_ta, "ftp://nope"); lv_textarea_set_text(abs_user_ta, "tai"); lv_textarea_set_text(abs_pass_ta, "x");
+        lv_textarea_set_text(abs_url_ta, "ftp://nope"); lv_textarea_set_text(abs_user_ta, "zoe"); lv_textarea_set_text(abs_pass_ta, "x");
         abs_test_cb(NULL); frame(100);
         assert(has_text(pages[npages - 1], "That doesn't look like an address"));
         lv_textarea_set_text(abs_url_ta, av_url_s); lv_textarea_set_text(abs_pass_ta, "wrong");
@@ -534,9 +534,9 @@ static void ab_tests(void)
     }
     printf("PASS: abs: a bad address, a wrong password, no answer and a server that is not Audiobookshelf each say why; a test saves nothing.\n");
     {
-        av_signin("tai", AV_PW);
+        av_signin("zoe", AV_PW);
         struct sl_abs_server s;
-        assert(abs_st.test_saved && sl_abs_server(&s) && !s.api_token && !strcmp(s.user, "tai") && !strcmp(s.version, "2.30.0"));
+        assert(abs_st.test_saved && sl_abs_server(&s) && !s.api_token && !strcmp(s.user, "zoe") && !strcmp(s.version, "2.30.0"));
         struct stat st;
         assert(h_file(SL_ABS_STATE "/server.tsv", &st) && (st.st_mode & 0777) == 0600);
         FILE *f = fopen(H_ROOT SL_ABS_STATE "/server.tsv", "r");
@@ -548,10 +548,10 @@ static void ab_tests(void)
         abs_edit_page(); frame(300);
         lv_textarea_set_text(abs_user_ta, ""); lv_textarea_set_text(abs_pass_ta, AV_API);
         av_seq0 = abs_st.test_seq; abs_save_cb(NULL); av_wait(av_test_came, 8000);
-        assert(!abs_st.test_err && sl_abs_server(&s) && s.api_token && !strcmp(s.user, "tai"));
+        assert(!abs_st.test_err && sl_abs_server(&s) && s.api_token && !strcmp(s.user, "zoe"));
         assert(!strcmp(av.last_auth, "Bearer " AV_API));
         while (npages > 1) { page_pop(); frame(300); }
-        av_signin("tai", AV_PW);          /* back to the password, for the refresh below */
+        av_signin("zoe", AV_PW);          /* back to the password, for the refresh below */
         assert(sl_abs_server(&s) && !s.api_token);
     }
     printf("PASS: abs: signs in with a password (POST /login, its token kept 0600, the password never in clear) or an API token (POST /api/authorize).\n");
@@ -892,7 +892,9 @@ static void ab_tests(void)
         assert(find_label(pages[npages - 1], "127.0.0.1") && find_label(pages[npages - 1], "Add a server"));
         page_pop(); frame(300);
         abs_edit_page(); frame(300);
+        key_copy_put("abs/server.tsv");
         abs_forget_cb(NULL); frame(300);
+        assert(key_copy_gone("abs/server.tsv"));
         struct stat st;
         assert(!sl_abs_server(NULL) && !h_file(SL_ABS_STATE "/server.tsv", &st));
     }
@@ -924,7 +926,7 @@ static void av_au_state(bool server)
     {
         /* signed in, Dune on the card, part way through; the covers made */
         av_reset();
-        av_signin("tai", AV_PW);
+        av_signin("zoe", AV_PW);
         pthread_mutex_lock(&av.mu);
         struct av_prog *p = av_prog("b1", true);
         p->cur = 2700; p->dur = 7200.5; p->have = true; p->upd = av_now_ms() - 3600000;
@@ -944,9 +946,9 @@ static void av_au(int which)
     switch (which)
     {
         case 0: abs_page(); break;                                        /* no server */
-        case 1: abs_edit_page(); lv_textarea_set_text(abs_url_ta, "abs.example.com"); lv_textarea_set_text(abs_user_ta, "tai");
+        case 1: abs_edit_page(); lv_textarea_set_text(abs_url_ta, "abs.example.com"); lv_textarea_set_text(abs_user_ta, "zoe");
                 lv_textarea_set_text(abs_pass_ta, "secret"); abs_test_say("Signing in\xe2\x80\xa6", C_SUB); break;
-        case 2: abs_edit_page(); lv_textarea_set_text(abs_url_ta, av_url_s); lv_textarea_set_text(abs_user_ta, "tai");
+        case 2: abs_edit_page(); lv_textarea_set_text(abs_url_ta, av_url_s); lv_textarea_set_text(abs_user_ta, "zoe");
                 lv_textarea_set_text(abs_pass_ta, "wrong"); av_seq0 = abs_st.test_seq; abs_test_cb(NULL); av_wait(av_test_came, 8000); break;
         case 3: abs_page(); av_open_wait(); break;                        /* home */
         case 4: abs_lib_page("lib1", "Audiobooks", false, 0, "", 0, false); av_open_wait(); break;

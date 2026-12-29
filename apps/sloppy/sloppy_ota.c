@@ -48,7 +48,7 @@ int sl_ota_cut_after;
 int sl_ota_steps;
 int sl_ota_slow_ms;
 bool sl_ota_test_frozen;
-const char *sl_ota_bm_running = "/usr/bin/bootloader.rb", *sl_ota_bm_tool = "/usr/bin/bootmode.sh", *sl_ota_bm_flag = "/dev/mtd5";
+const char *sl_ota_bm_running = "/usr/bin/bootloader.rb", *sl_ota_bm_tool = "/usr/bin/bootmode.sh", *sl_ota_bm_flag = "/dev/mtd5", *sl_ota_bm_parts = "/proc/mtd";
 #define OTA_SLOW() do { if (sl_ota_slow_ms) usleep((useconds_t)sl_ota_slow_ms * 1000); } while (0)
 #define OTA_RUNNING sl_ota_running
 #define OTA_CRYPTO_LIB sl_ota_crypto_lib
@@ -57,7 +57,7 @@ const char *sl_ota_bm_running = "/usr/bin/bootloader.rb", *sl_ota_bm_tool = "/us
 #define OTA_CRYPTO_LIB "libcrypto.so.1.1"
 static int sl_ota_cut_after, sl_ota_steps;
 static const char *const sl_ota_bm_running = "/usr/bin/bootloader.rb", *const sl_ota_bm_tool = "/usr/bin/bootmode.sh",
-                        *const sl_ota_bm_flag = "/dev/mtd5";
+                        *const sl_ota_bm_flag = "/dev/mtd5", *const sl_ota_bm_parts = "/proc/mtd";
 #define OTA_SLOW() do {} while (0)
 #endif
 static const unsigned char ota_key_slot[32] = SL_OTA_KEY;
@@ -159,6 +159,7 @@ static bool cr_verify(const unsigned char *key, const unsigned char *sig, size_t
     if (pk) cr.pkey_free(pk);
     return ok;
 }
+bool sl_ota_signed(const unsigned char *key, const unsigned char *sig, const void *msg, size_t n) { return cr_verify(key, sig, 64, msg, n); }
 struct ota_sha { void *ctx; };
 static bool sha_begin(struct ota_sha *h) { h->ctx = cr_load() ? cr.ctx_new() : NULL; return h->ctx && cr.d_init(h->ctx, cr.sha256(), NULL) == 1; }
 static void sha_add(struct ota_sha *h, const void *b, size_t n) { if (h->ctx && n) cr.d_update(h->ctx, b, n); }
@@ -972,11 +973,183 @@ static void ota_boot_journal(void)
 }
 /* the boot menu */
 #define BM_REL ".rockbox/bootmenu/"
+/* Beside r1.upt: bootmenu.txt (the SHA-256 of the menu inside and the file's size; every version since 1.6 reads
+ * it, so it stays as it is) and, from 1.6.6, bootmenu-check.txt: those two again, the file's own SHA-256, the player
+ * it is for, the sizes of the two images HiBy's recovery writes from it, whether that menu shows the start
+ * picture, and who is asked to install it at a start (packed with ASK=; nobody without a word about it): "ask
+ * everyone", or "ask older" with a line for each boot menu of ours that is older. The Software update page and Show
+ * my picture sooner have it either way. */
+struct bm_note { bool menu_ok, sha_ok, ours, picture, ask_all, ask_older, older; uint8_t menu[32], sha[32]; uint64_t size, kernel, rootfs; };
+static bool bm_note_read(const char *rel, struct bm_note *n, const uint8_t *running)   /* running: NULL, or looked up among the older ones */
+{
+    char p[700], line[120], hex[80], who[32];
+    unsigned long long v;
+    memset(n, 0, sizeof *n);
+    ota_p(p, sizeof p, rel);
+    FILE *f = fopen(p, "r");
+    if (!f) return false;
+    while (fgets(line, sizeof line, f))
+    {
+        if (sscanf(line, "menu %64s", hex) == 1) n->menu_ok = unhex32(hex, n->menu);
+        else if (sscanf(line, "sha %64s", hex) == 1) n->sha_ok = unhex32(hex, n->sha);
+        else if (sscanf(line, "for %31s", who) == 1) n->ours = !strcmp(who, "hiby_r1");
+        else if (!strncmp(line, "picture yes", 11)) n->picture = true;
+        else if (!strncmp(line, "ask everyone", 12)) n->ask_all = true;
+        else if (!strncmp(line, "ask older", 9)) n->ask_older = true;
+        else if (sscanf(line, "older %64s", hex) == 1) { uint8_t o[32]; if (running && unhex32(hex, o) && !memcmp(o, running, 32)) n->older = true; }
+        else if (sscanf(line, "size %llu", &v) == 1) n->size = v;
+        else if (sscanf(line, "kernel %llu", &v) == 1) n->kernel = v;
+        else if (sscanf(line, "rootfs %llu", &v) == 1) n->rootfs = v;
+    }
+    fclose(f);
+    return n->menu_ok && n->size;
+}
+/* the menu the card carries, with everything an install is checked by; full is false when that is missing or
+ * belongs to another file: nothing could be checked, so it is not offered */
+static bool bm_carried(struct bm_note *n, bool *full, const uint8_t *running)
+{
+    struct bm_note c;
+    if (!bm_note_read(BM_REL "bootmenu.txt", n, NULL)) return false;
+    *full = bm_note_read(BM_REL "bootmenu-check.txt", &c, running) && c.size == n->size && !memcmp(c.menu, n->menu, 32)
+            && c.sha_ok && c.ours && c.kernel && c.rootfs;
+    if (*full) *n = c;
+    return true;
+}
+/* The player's flash is laid out as the file expects: both images fit their places, and HiBy's recovery has
+ * its own two, which are never written: what brings the player back if an install is cut off. */
+static bool bm_parts_fit(const struct bm_note *n)
+{
+    FILE *f = fopen(sl_ota_bm_parts, "r");
+    if (!f) return false;
+    char line[120], name[24];
+    unsigned long long size, erase;
+    unsigned have = 0;
+    while (fgets(line, sizeof line, f))
+    {
+        if (sscanf(line, "mtd%*d: %llx %llx \"%23[^\"]\"", &size, &erase, name) != 3) continue;
+        if (!strcmp(name, "kernel") && size >= n->kernel) have |= 1;
+        if (!strcmp(name, "rootfs") && size >= n->rootfs) have |= 2;
+        if (!strcmp(name, "kernel2")) have |= 4;
+        if (!strcmp(name, "rootfs2")) have |= 8;
+        if (!strcmp(name, "ota")) have |= 16;
+    }
+    fclose(f);
+    return have == 31;
+}
+/* The whole file against its checksum, read from the card and not from what Linux still holds of it: HiBy's
+ * recovery checks each piece only as it writes it, so a damaged file is found when half the system is gone. */
+static bool bm_file_whole(const char *path, const struct bm_note *n)
+{
+    uint8_t have[32];
+    uint64_t size = 0;
+    char *buf = malloc(OTA_BUF);
+#ifdef __linux__
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) { fsync(fd); posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED); close(fd); }
+#endif
+    bool ok = buf && sha_file(path, have, &size, buf) && size == n->size && !memcmp(have, n->sha, 32);
+    free(buf);
+    return ok;
+}
+static bool bm_copy(const char *from, const char *to)
+{
+    char tmp[720];
+    char *buf = malloc(OTA_BUF);
+    snprintf(tmp, sizeof tmp, "%s.new", to);
+    int in = open(from, O_RDONLY), out = in >= 0 ? open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+    bool ok = buf && out >= 0;
+    ssize_t r;
+    while (ok && (r = read(in, buf, OTA_BUF)) != 0) ok = r > 0 && write_all(out, buf, (size_t)r);
+    if (in >= 0) close(in);
+    if (out >= 0) { if (fsync(out)) ok = false; if (close(out)) ok = false; }
+    if (ok) ok = !rename(tmp, to);
+    if (!ok) unlink(tmp);
+    free(buf);
+    return ok;
+}
+/* The boot menu running now, kept as r1.upt.previous beside the new one, to put back from a computer: an update
+ * that brought the new file moved the old one into prev/. No file of the one running: nothing to keep, said. */
+#define BM_KEEP_FREE (32u << 20)          /* and still room for settings, history and covers after it */
+static void bm_keep_old(const uint8_t running[32])
+{
+    char from[700], to[700];
+    struct bm_note old, kept;
+    struct stat a, b;
+    if (bm_note_read(BM_REL "bootmenu.txt.previous", &kept, NULL) && !memcmp(kept.menu, running, 32))
+    {
+        ota_p(to, sizeof to, BM_REL "r1.upt.previous");
+        if (!stat(to, &b) && (uint64_t)b.st_size == kept.size) return;
+    }
+    ota_p(from, sizeof from, UPD("prev/" BM_REL "r1.upt"));
+    if (!bm_note_read(UPD("prev/" BM_REL "bootmenu.txt"), &old, NULL) || memcmp(old.menu, running, 32) || stat(from, &a) || (uint64_t)a.st_size != old.size)
+    {
+        sl_log("bootmenu: no file of the one running to keep");
+        return;
+    }
+    if (card_free() < old.size + BM_KEEP_FREE)
+    {
+        sl_log("bootmenu: the one running is not kept: too little room on the card");
+        return;
+    }
+    ota_p(to, sizeof to, BM_REL "r1.upt.previous");
+    bool ok = bm_copy(from, to);
+    if (ok)
+    {
+        ota_p(from, sizeof from, UPD("prev/" BM_REL "bootmenu.txt"));
+        ota_p(to, sizeof to, BM_REL "bootmenu.txt.previous");
+        ok = bm_copy(from, to);
+    }
+    sl_log("bootmenu: the one running %s", ok ? "kept as r1.upt.previous" : "could not be kept: the card is full or can't be written");
+}
 /* the start after one was put in: r1.upt back from the top, then the menu
  * carried against the one running */
+/* The day a boot menu was built, from its version text: "-261219" or "42c2ffff8-261225" between two zeros */
+#define BM_VER_MAX 24
+static bool bm_built(const char *b, size_t n, char out[11])
+{
+    for (size_t i = 0; i + 8 < n; i++)
+    {
+        if (b[i] || (size_t)i + 1 >= n) continue;
+        size_t k = i + 1;
+        while (k < n && k - i <= 13 && (isxdigit((unsigned char)b[k]) || b[k] == 'M')) k++;
+        if (k + 7 >= n || b[k] != '-' || b[k + 7]) continue;
+        bool digits = true;
+        for (int d = 1; d <= 6; d++) digits = digits && isdigit((unsigned char)b[k + d]);
+        if (!digits) continue;
+        int mon = (b[k + 3] - '0') * 10 + b[k + 4] - '0', day = (b[k + 5] - '0') * 10 + b[k + 6] - '0';
+        if (mon < 1 || mon > 12 || day < 1 || day > 31) continue;
+        snprintf(out, 11, "20%.2s-%.2s-%.2s", b + k + 1, b + k + 3, b + k + 5);
+        return true;
+    }
+    return false;
+}
+/* Does the boot menu running put up the start picture, and when was it built? Asked of the program itself, not of a
+ * note about it: the one that does has the picture's place on the card in it (START_PICTURE, bootloader/hibyos_linux.c). */
+static bool bm_shows_picture(char built[11])
+{
+    static const char mark[] = "gabagool/bootlogo.rgb565";
+    const size_t keep = sizeof mark - 2 > BM_VER_MAX ? sizeof mark - 2 : BM_VER_MAX;
+    char *buf = malloc(OTA_BUF + keep);
+    int fd = buf ? open(sl_ota_bm_running, O_RDONLY) : -1;
+    size_t had = 0;
+    bool found = false;
+    ssize_t r;
+    built[0] = '\0';
+    while (fd >= 0 && (!found || !built[0]) && (r = read(fd, buf + had, OTA_BUF)) > 0)
+    {
+        size_t n = had + (size_t)r;
+        if (!found) found = memmem(buf, n, mark, sizeof mark - 1) != NULL;
+        if (!built[0]) bm_built(buf, n, built);
+        had = n < keep ? n : keep;       /* one that lies across two reads */
+        memmove(buf, buf + n - had, had);
+    }
+    if (fd >= 0) close(fd);
+    free(buf);
+    return found;
+}
 static void bm_boot(void)
 {
-    char a[700], b[700], line[120], hex[80];
+    char a[700], b[700];
     char *buf = malloc(OTA_BUF);
     bool tried = false;
     int bm = SL_OTA_BM_NONE;
@@ -991,29 +1164,40 @@ static void bm_boot(void)
         unlink(a);
         sync();
     }
-    uint8_t want[32], have[32];
-    uint64_t size = 0, st_size = 0;
-    bool menu = false;
-    ota_p(a, sizeof a, BM_REL "bootmenu.txt");
-    FILE *f = fopen(a, "r");
-    if (f)
-    {
-        while (fgets(line, sizeof line, f))
-        {
-            if (sscanf(line, "menu %64s", hex) == 1) menu = unhex32(hex, want);
-            else sscanf(line, "size %llu", (unsigned long long *)&size);
-        }
-        fclose(f);
-    }
+    uint8_t have[32];
+    uint64_t st_size = 0;
+    struct bm_note n;
+    bool known = buf && sha_file(sl_ota_bm_running, have, &st_size, buf);
+    bool full = false, carried = bm_carried(&n, &full, known ? have : NULL);
     struct stat st;
     ota_p(b, sizeof b, BM_REL "r1.upt");
-    if (buf && menu && size && !stat(b, &st) && (uint64_t)st.st_size == size
-        && sha_file(sl_ota_bm_running, have, &st_size, buf) && memcmp(have, want, 32))
-        bm = tried ? SL_OTA_BM_FAILED : SL_OTA_BM_DUE;
+    if (known && carried && !stat(b, &st) && (uint64_t)st.st_size == n.size && memcmp(have, n.menu, 32))
+    {
+        if (full) bm = tried ? SL_OTA_BM_FAILED : SL_OTA_BM_DUE;
+        else sl_log("bootmenu: another one is on the card, but it can't be checked (no bootmenu-check.txt of its own): not offered");
+    }
     if (tried) sl_log("bootmenu: %s", bm ? "the old one still runs" : "the new one runs");
     free(buf);
+    /* asked about at a start? Only when it is certain whose the one running is: unknown is never asked */
+    bool ask = bm == SL_OTA_BM_DUE && (n.ask_all || (n.ask_older && n.older));
+    if (ask && (access(sl_ota_bm_tool, X_OK) || !bm_parts_fit(&n)))   /* sl_ota_bootmenu_go would refuse */
+    {
+        ask = false;
+        sl_log("bootmenu: this player can't install it, so not asked about");
+    }
+    if (!known) sl_log("bootmenu: can't read the one running, so not asked about");
+    else if (bm == SL_OTA_BM_DUE)
+        sl_log("bootmenu: the one running (%02x%02x%02x%02x) is %s: %s", have[0], have[1], have[2], have[3],
+               n.older ? "an older one of ours" : "not on the list of older ones", ask ? "asked about" : "not asked about");
+    char built[11];
+    bool picture = bm_shows_picture(built);
     pthread_mutex_lock(&ota_lock);
     ota.st.bm = bm;
+    ota.st.bm_picture = picture;
+    strlcpy(ota.st.bm_built, built, sizeof ota.st.bm_built);
+    ota.st.bm_brings_picture = carried && full && n.picture;
+    ota.st.bm_ask = ask;
+    ota.st.bm_id = carried && full ? (int)((n.menu[0] & 0x7f) << 24 | n.menu[1] << 16 | n.menu[2] << 8 | n.menu[3]) | 1 : 0;
     ota_bump();
     pthread_mutex_unlock(&ota_lock);
 }
@@ -1038,6 +1222,20 @@ int sl_ota_bootmenu_go(void)
     struct stat st;
     if (ota.st.bm == SL_OTA_BM_NONE) return SL_OTA_E_DAMAGED;
     if (access(sl_ota_bm_tool, X_OK)) { sl_log("bootmenu: no %s", sl_ota_bm_tool); return SL_OTA_E_NOCRYPTO; }
+    /* before anything moves: the file is for this player and whole, and the menu running now is kept */
+    {
+        struct bm_note n;
+        uint8_t running[32];
+        uint64_t size;
+        char *buf = malloc(OTA_BUF);
+        bool full = false, ok = buf && bm_carried(&n, &full, NULL) && full && sha_file(sl_ota_bm_running, running, &size, buf);
+        free(buf);
+        if (!ok) { sl_log("bootmenu: its notes can't be read any more"); return SL_OTA_E_DAMAGED; }
+        if (!bm_parts_fit(&n)) { sl_log("bootmenu: this player's flash is not laid out as the file expects: nothing done"); return SL_OTA_E_NOTOURS; }
+        ota_p(a, sizeof a, BM_REL "r1.upt");
+        if (!bm_file_whole(a, &n)) { sl_log("bootmenu: r1.upt is damaged: nothing done"); return SL_OTA_E_DAMAGED; }
+        bm_keep_old(running);
+    }
     /* HiBy's recovery takes r1.upt, or update.upt: anything else there by
      * those names goes aside first */
     static const char *const names[] = { "r1.upt", "update.upt" };
@@ -1153,6 +1351,14 @@ static int plan_read(struct ota_man *m, char *src, size_t sn)
         struct ota_man mm;
         int w = man_parse(mb, (size_t)ml, "en", &mm);
         if (w || strcmp(mm.version, m->version)) why = w ? w : SL_OTA_E_DAMAGED;
+        /* each staged file's checksum comes from there; the plan keeps the manifest's order */
+        for (int i = 0, k = 0; !why && i < m->nf + m->nr; i++)
+        {
+            int left = mm.nf + mm.nr;
+            while (left && strcmp(mm.f[k].path, m->f[i].path)) { left--; if (++k == mm.nf + mm.nr) k = 0; }
+            if (!left || mm.f[k].size != m->f[i].size || (mm.f[k].flag == 'r') != (m->f[i].flag == 'r')) why = SL_OTA_E_DAMAGED;
+            else memcpy(m->f[i].sha, mm.f[k].sha, 32);
+        }
         man_free(&mm);
     }
     free(mb);
@@ -1174,7 +1380,8 @@ int sl_ota_swap(void)
     snprintf(j.to, sizeof j.to, "%s", m.version);
     snprintf(j.src, sizeof j.src, "%s", src);
     j.op = calloc((size_t)(m.nf + m.nr) + 1, sizeof *j.op);
-    if (!j.op) why = SL_OTA_E_CARD;
+    char *hb = malloc(OTA_BUF);
+    if (!j.op || !hb) why = SL_OTA_E_CARD;
     /* removes first, then the files, the program last */
     for (int pass = 0; !why && pass < 3; pass++)
         for (int i = 0; i < m.nf + m.nr; i++)
@@ -1189,9 +1396,18 @@ int sl_ota_swap(void)
             {
                 char t[600], s[600], pv[600];
                 op_paths(o, t, s, pv, sizeof t);
-                if (fsize(s) != (long long)f->size) { why = SL_OTA_E_DAMAGED; break; }
+                /* read again: days may have passed since it was unpacked, and the card may have lost some of it */
+                uint8_t sha[32];
+                uint64_t sz = 0;
+                if (fsize(s) != (long long)f->size || !sha_file(s, sha, &sz, hb) || sz != f->size || memcmp(sha, f->sha, 32))
+                {
+                    sl_log("update: %s is not what was unpacked: nothing swapped", f->path);
+                    why = SL_OTA_E_DAMAGED;
+                    break;
+                }
             }
         }
+    free(hb);
     man_free(&m);
     int fd = -1;
     if (!why)

@@ -132,7 +132,7 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
             }
 
             id3->vbr = true;   /* All FLAC files are VBR */
-            id3->filesize = filesize(fd);
+            id3->filesize = sl_meta_filesize(fd);
             id3->frequency = (buf[10] << 12) | (buf[11] << 4)
                 | ((buf[12] & 0xf0) >> 4);
             rc = true;  /* Got vital metadata */
@@ -221,7 +221,7 @@ bool get_flac_metadata(int fd, struct mp3entry* id3)
                 /* only a picture that lies inside its block, and inside
                  * the file (one cut short claims more than it holds) */
                 if (have_size && size > 0 && size <= block - (picframe_pos + 4)
-                    && (off_t)(id3->albumart.pos + picframe_pos + 4 + size) <= filesize(fd))
+                    && (off_t)(id3->albumart.pos + picframe_pos + 4 + size) <= sl_meta_filesize(fd))
                 {
                     id3->has_embedded_albumart = true;
                     id3->albumart.size = size;

@@ -86,7 +86,7 @@ static int sv8_get_size(uint8_t *buffer, int index, uint64_t *p_size)
     do {
         tmp = buffer[index++];
         size = (size << 7) | (tmp & 0x7F);
-    } while((tmp & 0x80));
+    } while((tmp & 0x80) && index < 32);   /* a damaged one ends with the header */
 
     *p_size = size;
     return index;
@@ -129,7 +129,7 @@ bool get_musepack_metadata(int fd, struct mp3entry *id3)
             return false; /* only SV7 is allowed within a "MP+" signature */
         }
     } else if (!memcmp(header, "MPCK", 4)) { /* Compare to sig "MPCK" */
-        uint8_t sv8_header[32];
+        uint8_t sv8_header[64] = { 0 };      /* 32 bytes of the file; a damaged one is read on into zeros */
         /* 4 bytes 'MPCK' */
         lseek(fd, 4, SEEK_SET);
         if (read(fd, sv8_header, 2) != 2) return false; /* read frame ID */
@@ -166,9 +166,9 @@ bool get_musepack_metadata(int fd, struct mp3entry *id3)
             //uint8_t channels = (sv8_header[k++] >> 4) + 1;
 
             /* Skip to next tag: k = size -2 */
-            k = size - 2;
+            k = size >= 2 && size <= 32 ? (int32_t)size - 2 : 0;
 
-            if (!memcmp(sv8_header+k, "RG", 2)) { /* Replay Gain ID */
+            if (k && !memcmp(sv8_header+k, "RG", 2)) { /* Replay Gain ID */
                 long peak, gain; 
                 int bufused = 0;
                 

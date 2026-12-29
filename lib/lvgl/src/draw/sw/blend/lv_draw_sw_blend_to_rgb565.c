@@ -274,42 +274,41 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
     /*Opacity only*/
     else if(mask == NULL && opa < LV_OPA_MAX) {
         if(LV_RESULT_INVALID == LV_DRAW_SW_COLOR_BLEND_TO_RGB565_WITH_OPA(dsc)) {
-            uint32_t last_dest32_color = dest_buf_u16[0] + 1; /*Set to value which is not equal to the first pixel*/
-            uint32_t last_res32_color = 0;
-
+            /* GabagoolOS: lv_color_16_16_mix with what stays the same worked out once: the colour's share
+             * is one sum, so a pixel costs one multiply. Two pixels a word; a word like the last one
+             * (a flat ground) is written without any. */
+            const uint32_t m = 0x7E0F81F;       /*0b00000111111000001111100000011111*/
+            uint32_t mix = ((uint32_t)opa + 4) >> 3, left = 32 - mix;
+            uint32_t add = (((uint32_t)color16 | ((uint32_t)color16 << 16)) & m) * mix;
+            uint32_t last = 0, last_res = 0;
+            bool have = false;
+#define MIX_LO(v) (((((((v) & 0xFFFF) | ((v) << 16)) & m) * left + add) >> 5) & m)
             for(y = 0; y < h; y++) {
                 x = 0;
                 if((lv_uintptr_t)&dest_buf_u16[0] & 0x3) {
-                    dest_buf_u16[0] = lv_color_16_16_mix(color16, dest_buf_u16[0], opa);
+                    uint32_t r = MIX_LO((uint32_t)dest_buf_u16[0]);
+                    dest_buf_u16[0] = (uint16_t)(r | (r >> 16));
                     x = 1;
                 }
-
-                for(; x < w - 2; x += 2) {
-                    if(dest_buf_u16[x] != dest_buf_u16[x + 1]) {
-                        dest_buf_u16[x + 0] = lv_color_16_16_mix(color16, dest_buf_u16[x + 0], opa);
-                        dest_buf_u16[x + 1] = lv_color_16_16_mix(color16, dest_buf_u16[x + 1], opa);
+                uint32_t * d32 = (uint32_t *)&dest_buf_u16[x];
+                uint32_t * end = d32 + ((w - x) >> 1);
+                for(; d32 < end; d32++) {
+                    uint32_t v = *d32;
+                    if(v != last || !have) {
+                        uint32_t lo = MIX_LO(v), hi = MIX_LO(v >> 16);
+                        last = v;
+                        have = true;
+                        last_res = ((lo | (lo >> 16)) & 0xFFFF) | ((hi | (hi >> 16)) << 16);
                     }
-                    else {
-                        volatile uint32_t * dest32 = (uint32_t *)&dest_buf_u16[x];
-                        if(last_dest32_color == *dest32) {
-                            *dest32 = last_res32_color;
-                        }
-                        else {
-                            last_dest32_color =  *dest32;
-
-                            dest_buf_u16[x] = lv_color_16_16_mix(color16, dest_buf_u16[x + 0], opa);
-                            dest_buf_u16[x + 1] = dest_buf_u16[x];
-
-                            last_res32_color = *dest32;
-                        }
-                    }
+                    *d32 = last_res;
                 }
-
-                for(; x < w ; x++) {
-                    dest_buf_u16[x] = lv_color_16_16_mix(color16, dest_buf_u16[x], opa);
+                if((w - x) & 1) {
+                    uint32_t r = MIX_LO((uint32_t)dest_buf_u16[w - 1]);
+                    dest_buf_u16[w - 1] = (uint16_t)(r | (r >> 16));
                 }
                 dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
             }
+#undef MIX_LO
         }
 
     }

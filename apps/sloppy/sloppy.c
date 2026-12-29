@@ -84,6 +84,8 @@
 #include "sloppy_png.h"
 #if defined(HIBY_R1) && !defined(SIMULATOR)
 #include "usb-hiby-gadget.h"            /* usb_card_handover_error() */
+#include "pcm-alsa-hiby.h"
+#include "usb-out-hiby.h"               /* sound out over USB-C */
 #endif
 
 /* look */
@@ -92,6 +94,19 @@
 #define SB_H 40                       /* status bar */
 /* Zune (theme 3) is True dark underneath: every black-surface branch
  * (sl_theme() == 2) holds for it. sl_zune() adds its own type and shapes. */
+/* The corner sets, by sl_radii's names: mini, badge, small, row, card, pill, sheet */
+static const uint8_t sl_radii_sets[][SL_RK_N] = {
+    { 0, 0, 0, 0, 0, 0, 0 },            /* Square */
+    { 3, 6, 10, 14, 20, 28, 26 },       /* Soft */
+    { 4, 8, 14, 20, 28, 28, 36 },      /* Round */
+};
+const uint8_t *sl_radii = sl_radii_sets[1];
+static bool sl_zune(void);
+static void sl_shape_apply(void)
+{
+    int k = sl_zune() ? 1 : global_settings.sloppy_corner_shape;   /* Zule draws its own square ones */
+    sl_radii = sl_radii_sets[k >= 0 && k < (int)ARRAYLEN(sl_radii_sets) ? k : 1];
+}
 static bool sl_zune(void) { return global_settings.sloppy_theme == 3; }
 /* The comic themes, 1 Night watch (4), 2 Bold panels (5), 3 Highlighter (6): Night watch is Navy
  * underneath, the other two Light. Their own colours, ink outlines with a hard shadow, a chunky
@@ -730,6 +745,7 @@ static unsigned long sl_flushed_px;
  * /.rockbox/gabagool/partial-flush keeps strips everywhere, should the panel ever disagree. */
 static bool sl_direct, sl_direct_ok;
 static bool mini_core_ok;   /* the mini player's middle on screen is its own (mini_cut_cb) */
+static void mini_hide(void);
 static void sl_display_buffers(bool upright)
 {
     static uint8_t draw_bufs[2][W * 100 * 2] __attribute__((aligned(64)));
@@ -870,7 +886,7 @@ static void sl_power_finish_wake(void)
 /* system gestures state */
 /* The system sees each contact first (top-edge pull: quick panel; rightward drag on a pushed page:
  * back). Once it claims one LVGL never sees the rest, so a swipe never also triggers its row. */
-enum { G_IDLE, G_UNDECIDED, G_LVGL, G_BACK, G_PULL, G_MINI, G_SHEET, G_GAME, G_PANEL, G_GROW, G_CCPAGE };
+enum { G_IDLE, G_UNDECIDED, G_LVGL, G_BACK, G_PULL, G_MINI, G_SHEET, G_GAME, G_PANEL, G_GROW, G_CCPAGE, G_NP };
 static int g_state = G_IDLE;
 static int g_x0, g_y0, g_lx, g_ly;
 static uint32_t g_t0, g_tl;
@@ -887,6 +903,7 @@ static bool nav_contact_blocked;
 static bool g_on_mini;
 static bool g_no_back;              /* contact started on a slider etc */
 static bool g_mid_back;             /* may go back from mid screen, as newer iOS: nothing under it swipes sideways */
+static bool g_np_out;               /* Now Playing on top, and nothing under the finger drags sideways: the edge puts it away */
 static bool g_dragged;              /* a scroll must never also click a tile */
 static bool quiz_active;             /* hide track titles while a music question is visible */
 
@@ -896,6 +913,17 @@ static bool arc_side_playing(void);      /* sloppy_arcade.inc: a game held sidew
 static bool cf_is_open(void);
 static int  page_depth(void);
 static bool overlay_visible(void);
+static bool pv_shown(void);               /* sloppy_preview.inc */
+static void pv_close(void);
+static void pv_saver_cb(lv_event_t *e);
+static void pv_usb_cb(lv_event_t *e);
+static bool home_shown(void);
+static bool overlay_over_np(void);       /* sloppy_playback.inc */
+static bool np_open;
+static bool np_side_can(void);           /* Now Playing by a swipe from right to left, and away again */
+static void np_side_begin(bool out);
+static void np_side_drag(int dx);
+static void np_side_release(int dx, int vx);
 static lv_obj_t *ui_screen(void);
 static bool kb_on_top(void);
 static bool mini_held_off(void);
@@ -915,6 +943,7 @@ static void qp_edge_release(int dy, int vy);
 static void qp_pull(int dy);
 static bool home_top_pull(void);          /* sloppy_refresh.inc */
 static void home_top_settle(void);
+static void mt_veil_off(void);
 static void qp_glass_early(void);
 static void qp_pull_release(int dy, int vy, int vy_now);
 static bool qx_grab(int x, int y, int dx, int dy);
@@ -950,7 +979,18 @@ static void album_long_cb(lv_event_t *e);
 static void album_acts_open(int a, bool pick);
 static void album_delete_ask(int a);      /* sloppy_files.inc: an album's songs off the card */
 static bool fm_del_allowed(void);
+#include "sloppy_addon.h"
+#if SL_APPS
+static void xa_hold(void);              /* an add-on's app: sloppy_addonapp.inc */
+static bool xa_key(int b, bool rel);
+#endif
 static void bootlogo_page(void);
+static void offlogo_page(void);
+static void usb_screen_page(void);
+static void bootlogo_page_on(const char *name);
+static void addons_page(void);
+static void start_picture_usb_release(void);
+static void start_picture_usb_back(void);
 static bool usblogo_have(void);
 static void usblogo_take(void);
 static void usblogo_let_go(void);
@@ -958,6 +998,9 @@ static void about_page(void);
 static void artist_long_cb(lv_event_t *e);
 static void play_menu_button(lv_obj_t *page, int kind);
 static bool st_on(void);
+static bool car_shown(void);
+static bool car_off_shown(void);
+static bool gb_theater_open(void);       /* the Gabagool clip */
 static void eq_page(void);
 static void play_settings_page(void);
 /* Settings home, its vocabulary and its pages: sloppy_settings.inc */
@@ -993,6 +1036,7 @@ static lv_obj_t *set_header(lv_obj_t *body, const char *label);
 static void set_join_next(lv_obj_t *g);
 static void set_sep(lv_obj_t *g, lv_obj_t *r, int x);
 static bool set_rtl(void);
+static void ap_page(void);
 static lv_obj_t *set_field(lv_obj_t *g);
 #define SET_PIC_W 72                         /* set_pick's picture */
 #define SET_PIC_H 104
@@ -1057,7 +1101,7 @@ static void nav_guard_contact(void)
 }
 
 static bool hud_hit(int x, int y);
-/* Upside down (Settings > Buttons): the panel turns the picture (lcd_set_flip, in the driver's copy),
+/* Upside down (Settings > Screen): the panel turns the picture (lcd_set_flip, in the driver's copy),
  * touches turn back and the volume keys swap. Screenshots and the glass still read pixels upright. */
 static bool sl_flipped;
 static void sl_flip_apply(bool on)
@@ -1131,6 +1175,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     {
         snake_trail_skip();
         spoon_trail_skip();
+        if (g_state == G_NP) np_side_release(0, 0);   /* the screen went off under the finger: not left half way */
         g_state = G_IDLE;
         lv_indev_reset(indev, NULL);
         data->state = LV_INDEV_STATE_RELEASED;
@@ -1142,6 +1187,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
         snake_trail_skip();
         spoon_trail_skip();
         nav_contact_blocked = down;
+        if (g_state == G_NP) np_side_release(0, 0);
         g_state = G_IDLE;
         lv_indev_reset(indev, NULL);
         data->state = LV_INDEV_STATE_RELEASED;
@@ -1166,9 +1212,9 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
             }
         }
         if (g_state == G_IDLE && (lv_display_get_rotation(disp) != LV_DISPLAY_ROTATION_0 || cf_is_open() ||
-                                  po_is_open() || arc_side_playing()))
+                                  po_is_open() || pv_shown() || arc_side_playing()))
         {
-            /* Cover Flow: no system gestures; power off slider: none (its knob starts in the back-swipe
+            /* Cover Flow and a preview: no system gestures; power off slider: none (its knob starts in the back-swipe
              * edge); a game held sideways: its up and down are where the Control Center pulls from */
             g_state = G_LVGL;
             g_dragged = false;
@@ -1201,15 +1247,17 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
             g_on_acts = acts_sheet_grab(x, y);
             g_on_sheet = g_on_acts || uq_sheet_grab(hit);
             g_on_game = snake_takes_swipe(y);
-            g_no_back = overlay_visible();
+            bool over = car_shown() || car_off_shown() || gb_theater_open();   /* the whole screen theirs */
+            g_no_back = overlay_visible() || over;
             if (y < SB_H && !g_no_back) qp_glass_early();   /* maybe a pull: blur now, not on its first frame */
             g_on_mini = false;
             g_mid_back = true;
+            g_np_out = global_settings.sloppy_np_side && np_open && !overlay_over_np() && !over;
             for (lv_obj_t *o = hit; o; o = lv_obj_get_parent(o))
             {
                 if (o == mini) g_on_mini = true;
                 if (lv_obj_check_type(o, &lv_slider_class) || lv_obj_has_flag(o, LV_OBJ_FLAG_USER_1))
-                    g_no_back = true;
+                    g_no_back = true, g_np_out = false;
                 /* what swipes sideways itself keeps its swipe away from the
                  * edge: song rows (USER_3), a sideways list, a canvas, keys */
                 if (lv_obj_has_flag(o, LV_OBJ_FLAG_USER_3) || lv_obj_check_type(o, &lv_canvas_class) ||
@@ -1253,6 +1301,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
                     g_state = G_PULL;
                     lv_indev_reset(indev, NULL);
                     home_top_settle();             /* the few pixels the page had already followed the finger */
+                    mt_veil_off();                 /* the tile pressed on the way: not dark in the panel's picture of the home */
                     qp_glass_early();
                 }
                 else if (qx_grab(g_x0, g_y0, dx, dy))
@@ -1275,6 +1324,20 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
                 {
                     g_state = G_BACK;
                     lv_indev_reset(indev, NULL);      /* cancel press, no click */
+                }
+                else if (dx < 0 && !g_no_back &&
+                         g_mid_back && -dx > (g_x0 >= W - 48 ? abs(dy) * 6 / 5 : abs(dy) * 2) && np_side_can())   /* what swipes left itself keeps it, up to the edge: a book's pages, a song's row */
+                {
+                    /* the back swipe's mirror: Now Playing, in from the right under the finger */
+                    g_state = G_NP;
+                    lv_indev_reset(indev, NULL);
+                    np_side_begin(false);
+                }
+                else if (g_np_out && g_x0 < 48 && dx > abs(dy) * 6 / 5)
+                {
+                    g_state = G_NP;                   /* and away again, as back does */
+                    lv_indev_reset(indev, NULL);
+                    np_side_begin(true);
                 }
                 else
                     g_state = G_LVGL;
@@ -1320,6 +1383,14 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
             g_lx = x; g_ly = y;
             return;
         }
+        if (g_state == G_NP)
+        {
+            np_side_drag(x - g_x0);
+            data->state = LV_INDEV_STATE_RELEASED;
+            data->point.x = x; data->point.y = y;
+            g_lx = x; g_ly = y;
+            return;
+        }
         if (g_state == G_GAME)
         {
             data->state = LV_INDEV_STATE_RELEASED;
@@ -1360,6 +1431,8 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
         uint32_t dt = sl_ms() - g_t0;
         back_release(g_lx - g_x0, dt ? (g_lx - g_x0) * 1000 / (int)dt : 0);
     }
+    if (g_state == G_NP)     /* a finger that stopped before lifting has no flick */
+        np_side_release(g_lx - g_x0, lv_tick_get() - g_tl > 80 ? 0 : g_vx);
     if (g_state == G_MINI)   /* a finger that stopped before lifting has no flick */
         mini_swipe_release(g_lx - g_x0, lv_tick_get() - g_tl > 80 ? 0 : g_vx);
     if (g_state == G_SHEET)   /* a finger that stopped before lifting has no flick */
@@ -1499,7 +1572,9 @@ static void styles_init(void)
  * before Rockbox has read the settings, so they start out dark. */
 static void styles_retheme(void)
 {
+    sl_shape_apply();
     lv_style_set_radius(&st_card, sl_zune() ? 0 : SL_R_LG);   /* Zune: flat, type does the work */
+    lv_style_set_radius(&st_row, SL_R_MD);
     lv_style_set_bg_color(&st_page, lv_color_hex(C_BG));
     lv_style_set_text_color(&st_page, lv_color_hex(C_TEXT));
     lv_style_set_bg_color(&st_card, lv_color_hex(C_CARD));
@@ -1878,7 +1953,7 @@ static int lib_retries;                   /* twice, 10 s apart, before it says s
 static void lib_failed(void);              /* below, with the notifications */
 static const char *lib_state_words(void)
 {
-    return lib_state == SL_LIB_FAILED ? "Your library could not load. Settings > Library > Update database reads it again."
+    return lib_state == SL_LIB_FAILED ? "Your library could not load. Settings > Library > Update library reads it again."
          : lib_state == SL_LIB_NO_DB ? "Your music is still being found. The first look through a card takes a few minutes."
          : "Your library is still loading";
 }
@@ -1893,12 +1968,14 @@ static void lib_state_toast(void)
 
 /* bug reports and Record lag (sloppy_report.inc) */
 static void sl_doing_is(const char *what, const char *detail);
+static bool rp_ours(const char *t);
 static char sl_doing[64];                /* sloppy_report.inc: what was on screen */
 static bool sl_report_write(char *path, size_t n);
 static void report_make_cb(lv_event_t *e);
 static void report_send_cb(lv_event_t *e);
 static void rs_set(int on);
 static void rs_tick(void);
+static void recall_tick(void);
 static void lag_set(int on);
 static bool lag_rec;
 static void heard_ask(const char *what, bool skip);
@@ -2421,6 +2498,103 @@ static bool ps_room(void)
     long kb = sl_mem_available_kb();
     return kb < 0 || kb - PS_KB >= sl_mem_floor_kb() + PS_SPARE_KB;
 }
+/* The page being left is on the screen already: its picture is copied from there, and only what lies over
+ * it (the status bar, the player, the rounded corners) or was still to be redrawn is drawn. ps_look() notes,
+ * before anything of the new page exists, whether the screen shows that page and nothing else. */
+#include "src/misc/lv_area_private.h"
+#include "src/core/lv_refr_private.h"
+#include "src/display/lv_display_private.h"
+#include "src/draw/lv_draw_private.h"
+#include "src/core/lv_obj_draw_private.h"
+#define PS_LEFT 4
+static struct { lv_obj_t *page; unsigned long flushed; int n, foot; lv_area_t left[PS_LEFT]; } ps_seen;
+static bool mini_covered(lv_obj_t *parent, uint32_t from, const lv_area_t *a);
+static bool sm_waiting(void);            /* sloppy_scrollmove.inc */
+#ifdef SIMULATOR
+static int ps_copied, ps_drawn;          /* the tests: pictures copied from the screen, and drawn */
+#endif
+static bool ps_solid(lv_obj_t *o)
+{
+    return lv_obj_get_style_bg_opa(o, 0) == LV_OPA_COVER && lv_obj_get_style_opa(o, 0) == LV_OPA_COVER &&
+           lv_obj_get_style_bg_main_opa(o, 0) == LV_OPA_COVER && lv_obj_get_style_bg_grad_opa(o, 0) == LV_OPA_COVER &&
+           !lv_obj_get_style_radius(o, 0) && lv_obj_get_width(o) == W && lv_obj_get_height(o) == H && !lv_obj_get_ext_draw_size(o);
+}
+static void ps_look(lv_obj_t *o)
+{
+    ps_seen.page = NULL;
+    if (!sl_direct || !o || lv_obj_get_screen(o) != lv_screen_active() || ps.page || sm_waiting() || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || !ps_solid(o)) return;
+    lv_area_t c;
+    lv_obj_get_coords(o, &c);
+    if (c.x1 || c.y1) return;
+    int foot = H - SL_R_SCREEN;
+    if (mini)                            /* hidden a moment ago, it is on the screen still */
+    {
+        lv_obj_get_coords(mini, &c);
+        foot = LV_MIN(foot, c.y1 - lv_obj_get_ext_draw_size(mini));
+    }
+    if (foot < H / 2) return;
+    lv_area_t mid = { 0, SB_H, W - 1, foot - 1 };
+    if (mini_covered(lv_layer_top(), 0, &mid) || mini_covered(lv_layer_sys(), 0, &mid) ||
+        mini_covered(lv_obj_get_parent(o), lv_obj_get_index(o) + 1, &mid)) return;
+    long px = 0;
+    ps_seen.n = 0;
+    for (uint32_t i = 0; i < disp->inv_p; i++)
+    {
+        if (disp->inv_area_joined[i]) continue;
+        px += (long)lv_area_get_size(&disp->inv_areas[i]);
+        if (ps_seen.n == PS_LEFT || px > W * H / 3) return;
+        ps_seen.left[ps_seen.n++] = disp->inv_areas[i];
+    }
+    ps_seen.foot = foot;
+    ps_seen.flushed = sl_flushed_px;
+    ps_seen.page = o;
+}
+/* the part of a page inside clip into its picture, as lv_snapshot_take_to_draw_buf() does the whole */
+static void ps_draw(lv_obj_t *o, lv_draw_buf_t *buf, const lv_area_t *clip)
+{
+    lv_layer_t layer;
+    lv_memzero(&layer, sizeof layer);
+    layer.draw_buf = buf;
+    lv_obj_get_coords(o, &layer.buf_area);
+    layer.color_format = LV_COLOR_FORMAT_RGB565;
+    layer._clip_area = layer.buf_area;
+    lv_area_t c = *clip;
+    lv_area_move(&c, layer.buf_area.x1, layer.buf_area.y1);
+    if (!lv_area_intersect(&layer._clip_area, &c, &layer.buf_area)) return;
+    layer.phy_clip_area = layer._clip_area;
+    lv_display_t *was = lv_refr_get_disp_refreshing();
+    lv_layer_t *head = disp->layer_head;
+    disp->layer_head = &layer;
+    lv_refr_set_disp_refreshing(disp);
+    lv_obj_redraw(&layer, o);
+    while (layer.draw_task_head)
+    {
+        lv_draw_dispatch_wait_for_request();
+        lv_draw_dispatch();
+    }
+    disp->layer_head = head;
+    lv_refr_set_disp_refreshing(was);
+}
+static lv_draw_buf_t *ps_picture(lv_obj_t *o)
+{
+    if (!ps_solid(o)) return lv_snapshot_take(o, LV_COLOR_FORMAT_RGB565);
+    lv_draw_buf_t *buf = lv_snapshot_create_draw_buf(o, LV_COLOR_FORMAT_RGB565);
+    if (!buf) return NULL;
+    bool seen = ps_seen.page == o && ps_seen.flushed == sl_flushed_px;
+    if (seen)
+    {
+        const uint16_t *screen = SL_SCREEN_PIXELS();
+        for (int y = SB_H; y < ps_seen.foot; y++) memcpy(buf->data + y * buf->header.stride, &screen[y * SL_SCREEN_STRIDE], W * 2);
+        ps_draw(o, buf, &(lv_area_t){ 0, 0, W - 1, SB_H - 1 });
+        ps_draw(o, buf, &(lv_area_t){ 0, ps_seen.foot, W - 1, H - 1 });
+        for (int i = 0; i < ps_seen.n; i++) ps_draw(o, buf, &ps_seen.left[i]);
+    }
+    else ps_draw(o, buf, &(lv_area_t){ 0, 0, W - 1, H - 1 });
+#ifdef SIMULATOR
+    if (seen) ps_copied++; else ps_drawn++;
+#endif
+    return buf;
+}
 static bool ps_back;                     /* the slide is a pop: ps.page goes at the end */
 static void ps_end(void)
 {
@@ -2485,8 +2659,9 @@ static bool ps_slide(lv_obj_t *p, lv_obj_t *below)
     if (sl_zune() || ps.page || !ps_room()) return false;
     lv_obj_set_x(p, 0);
     lv_obj_update_layout(p);
-    ps.buf[0] = lv_snapshot_take(below, LV_COLOR_FORMAT_RGB565);
-    ps.buf[1] = ps.buf[0] ? lv_snapshot_take(p, LV_COLOR_FORMAT_RGB565) : NULL;
+    ps.buf[0] = ps_picture(below);
+    ps.buf[1] = ps.buf[0] ? ps_picture(p) : NULL;
+    ps_seen.page = NULL;
     if (!ps.buf[1])
     {
         if (ps.buf[0]) lv_draw_buf_destroy(ps.buf[0]);
@@ -2522,8 +2697,9 @@ static bool ps_slide_back(lv_obj_t *p, lv_obj_t *below, int x, int ms)
     if (sl_zune() || ps.page || !ps_room()) return false;
     lv_obj_set_x(below, 0);
     lv_obj_update_layout(below);
-    ps.buf[0] = lv_snapshot_take(below, LV_COLOR_FORMAT_RGB565);
-    ps.buf[1] = ps.buf[0] ? lv_snapshot_take(p, LV_COLOR_FORMAT_RGB565) : NULL;
+    ps.buf[0] = ps_picture(below);
+    ps.buf[1] = ps.buf[0] ? ps_picture(p) : NULL;
+    ps_seen.page = NULL;
     if (!ps.buf[1])
     {
         if (ps.buf[0]) lv_draw_buf_destroy(ps.buf[0]);
@@ -2556,8 +2732,10 @@ static bool page_push_quiet;            /* the next push appears in place */
 static uint32_t page_wash_next;          /* 0: none; else the tint | 1 << 24 */
 static void set_wash(lv_obj_t *p, uint32_t tint);
 static void page_title_tx(void *o, int32_t v) { lv_obj_set_style_translate_x(o, v, 0); }
+static uint64_t page_from_us;            /* measuring: when the page being built was begun */
 static void page_push(lv_obj_t *p)
 {
+    uint64_t built = gp.on ? sl_perf_now_us() : 0;
     if (npages >= MAX_PAGES)
     {
         lv_obj_delete(p);
@@ -2578,7 +2756,7 @@ static void page_push(lv_obj_t *p)
     lv_obj_move_foreground(p);
     if (mini)
         lv_obj_move_foreground(mini);
-    if (mini && mini_held_off()) lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN);   /* at once: a keyboard or a game's controls hold the bottom edge */
+    if (mini && mini_held_off()) mini_hide();   /* at once: a keyboard or a game's controls hold the bottom edge */
     if (!below || page_push_quiet) ui_reveal_page(p);
     if (below && page_push_quiet)
     {
@@ -2594,7 +2772,12 @@ static void page_push(lv_obj_t *p)
         sfx_play(SFX_UI_OPEN);
         lv_anim_delete(below, NULL);
         nav_guard_contact();
-        if (ps_slide(p, below)) return;
+        bool slides = ps_slide(p, below);
+        if (gp.on && page_from_us)
+            sl_log("%s: built in %lu us, its slide ready in %lu us", sl_doing, (unsigned long)(built - page_from_us),
+                   (unsigned long)(sl_perf_now_us() - built));
+        page_from_us = 0;
+        if (slides) return;
         ui_reveal_page(p);
         anim_x(p, W, 0, 220, NULL);
         anim_x(below, lv_obj_get_x(below), -W * 3 / 10, 220, page_hide_cb);
@@ -2637,7 +2820,9 @@ static void page_pop_from(int x)
     if (pet_care_locked) return;
     if (npages < 2)
         return;
+    pv_close();
     ps_end();
+    ps_look(x ? NULL : pages[npages - 1]);
     sl_doing_is("back from a page", npages == 2 ? "home" : NULL);
     lv_obj_t *p = pages[--npages];
     lv_obj_t *below = pages[npages - 1];
@@ -2741,12 +2926,24 @@ static void back_cb(lv_event_t *e) { (void)e; page_pop(); }
 
 static bool cf_is_open(void);
 static void cf_close(void);
+/* Which page it is, whatever the language: what its header keeps, so a page built again can go back to its place */
+static uint32_t page_name(const char *title)
+{
+    uint32_t k = 2166136261u;
+    for (const char *c = title ? title : ""; *c; c++) k = (k ^ (unsigned char)*c) * 16777619u;
+    return k;
+}
 /* A new full-screen page with a header; returns the scrolling body. Closes Cover Flow first: it
  * deletes its own screen on exit, and a page built there would dangle in pages[]. */
 static lv_obj_t *page_new(const char *title, lv_obj_t **page_out)
 {
-    sl_doing_is("a page", title);
+    if (gp.on) page_from_us = sl_perf_now_us();
+    ps_look(npages ? pages[npages - 1] : NULL);
+    /* a title of somebody's own (a network, headphones, a server, an album) is not noted: this goes in the log
+     * and in bug reports, which promise to leave such names out */
+    sl_doing_is("a page", !title || rp_ours(title) ? title : "one with a name of its own");
     if (cf_is_open()) cf_close();
+    pv_close();                          /* it has Home in the top page's place */
     lv_obj_t *p = box(lv_screen_active());
     lv_obj_add_flag(p, LV_OBJ_FLAG_USER_2);
     lv_obj_add_style(p, &st_page, 0);
@@ -2755,6 +2952,7 @@ static lv_obj_t *page_new(const char *title, lv_obj_t **page_out)
     lv_obj_t *hdr = box(p);
     lv_obj_set_size(hdr, W, SL_HDR_H);
     lv_obj_set_pos(hdr, 0, SB_H);
+    lv_obj_set_user_data(hdr, (void *)(uintptr_t)page_name(title));
     lv_obj_t *b = NULL;
     if (npages > 0)
     {
@@ -2972,7 +3170,7 @@ static const char *track_artist(const struct mp3entry *id3)
  * each song starts, shown when the saved place's checksum matches. The saved list itself is not
  * opened: reading it sets up the playlist, which is Play's to do. */
 #define SAVED_FILE ROCKBOX_DIR "/gabagool/last-song"
-static char saved_seen[MAX_PATH], saved_title[96], saved_artist[64];
+static char saved_seen[MAX_PATH], saved_path[MAX_PATH], saved_title[96], saved_artist[64];
 static int saved_read = -1;               /* -1 not read yet, 0 nothing, 1 read */
 static uint32_t saved_crc;
 static uint32_t saved_path_crc(const char *path)
@@ -3024,6 +3222,7 @@ static bool sl_saved_song(const char **title, const char **artist)
             *t++ = '\0'; *a++ = '\0';
             a[strcspn(a, "\n")] = '\0';
             saved_crc = saved_path_crc(b);
+            strlcpy(saved_path, b, sizeof saved_path);   /* its cover's way in */
             strlcpy(saved_title, t, sizeof saved_title);
             strlcpy(saved_artist, a, sizeof saved_artist);
             saved_read = saved_title[0] ? 1 : 0;
@@ -3074,7 +3273,8 @@ static void wv_draw_cb(lv_event_t *e);
 static void wv_poll(void);
 static void np_ab_draw_cb(lv_event_t *e);   /* the A-B markers, over it */
 static bool np_covered(void);            /* the tape or the board over Now Playing: after sloppy_board.inc */
-static bool np_glow_owed;                /* its glass not made while covered */
+static bool np_glow_owed;                /* its glass not made while covered or shut */
+static bool np_glow_hold;                /* about to be asked for: not made twice */
 #include "sloppy_npglass.inc"
 
 static void np_anim_y(int from, int to, int ms, lv_anim_completed_cb_t done)
@@ -3093,7 +3293,7 @@ static void np_anim_y(int from, int to, int ms, lv_anim_completed_cb_t done)
 }
 /* hidden, a long title stops scrolling: an endless animation nobody sees
  * kept the cover maker waiting for good */
-static void np_hidden_cb(lv_anim_t *a) { (void)a; lv_obj_add_flag(np, LV_OBJ_FLAG_HIDDEN); lv_label_set_long_mode(np_title, LV_LABEL_LONG_CLIP); }
+static void np_hidden_cb(lv_anim_t *a) { (void)a; lv_obj_add_flag(np, LV_OBJ_FLAG_HIDDEN); lv_obj_set_x(np, 0); lv_label_set_long_mode(np_title, LV_LABEL_LONG_CLIP); }
 static void statusbar_retheme(void);
 static void np_shown_cb(lv_anim_t *a) { (void)a; statusbar_retheme(); }
 static void np_skip(int side);
@@ -3124,12 +3324,13 @@ static void bd_apply(void);
 static void bd_progress(unsigned long elapsed, long length);
 static uint32_t np_art_ms, np_lyr_ms;     /* np_update: what the song's cover and its lyrics took, for np_show's line */
 static bool lag_on(void);
-static void np_show(void)
+/* everything but the way in: up (np_show) or from the right (np_side_begin) */
+static bool np_ready(void)
 {
-    if (np_open) return;
+    if (np_open) return false;
     sl_log("now playing open");
     if (!(audio_status() & AUDIO_STATUS_PLAY))
-        return;
+        return false;
     uint32_t t0 = sl_ms();
     np_open = true;
     sl_doing_is("Now Playing", NULL);
@@ -3151,24 +3352,93 @@ static void np_show(void)
     if (!np_covered()) np_glow_owed = false;
     lv_obj_remove_flag(np, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(np);
-    lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN);
+    lv_anim_delete(np, NULL);            /* still on its way out */
     statusbar_show(np_status_on() && !tape_on());   /* over the cover when asked, white once it is up; the tape prints its own */
+    return true;
+}
+static void np_show(void)
+{
+    if (!np_ready()) return;
+    lv_obj_set_x(np, 0);
+    mini_hide();
     np_anim_y(H, 0, 460, np_shown_cb);
+}
+/* the sound is not a song's: a station, AirPlay, a phone */
+static bool sl_sound_elsewhere(void);
+/* The last song put back where it stopped and held there: nothing sounds, Play carries on. */
+static bool np_load_last(void)
+{
+    if (something_playing()) return true;
+    if (global_status.resume_index < 0 || sl_sound_elsewhere()) return false;   /* loading one could silence that */
+    toggle_play();
+    if (!something_playing()) return false;
+    audio_pause();
+    return true;
 }
 /* after a song is picked: Now Playing, unless the user stays in the list */
 static void np_show_auto(void)
 {
     if (global_settings.sloppy_auto_np) np_show();
 }
-static void np_hide(int from)
+static void np_leave(void)
 {
     np_open = false;
     sl_doing_is("back from Now Playing", NULL);
     statusbar_retheme();                 /* the page's ink again, not the cover's white */
     nps_release();
-    np_anim_y(from, H, 380, np_hidden_cb);
     statusbar_show(true);
     mini_update();   /* back, unless the page under it keeps the bottom (a keyboard, picking) */
+}
+static void np_hide(int from)
+{
+    np_leave();
+    np_anim_y(from, H, 380, np_hidden_cb);
+}
+/* A swipe from right to left brings Now Playing in from the right, under the finger; one from the left
+ * edge takes it out the same way. With nothing loaded there is no picture to drag yet: the last song is
+ * put back when the finger lifts. */
+static bool np_side_out, np_side_wait;
+static bool mt_busy(void);
+static bool page_owns_touch(void);
+static bool np_side_can(void)
+{
+    return global_settings.sloppy_np_side && !np_open && !mt_busy() && !page_owns_touch() && !pet_care_locked &&
+           (something_playing() || global_status.resume_index >= 0);
+}
+static void np_side_begin(bool out)
+{
+    np_side_out = out;
+    np_side_wait = !out && !something_playing();
+    if (out) lv_anim_delete(np, NULL);
+    else if (np_side_wait || !np_ready()) return;
+    else lv_obj_set_x(np, W);
+    lv_obj_set_y(np, 0);
+}
+static void np_side_drag(int dx)
+{
+    if (!np_open) return;                /* waiting, or shut meanwhile (the song ended) */
+    lv_obj_set_x(np, LV_CLAMP(0, np_side_out ? dx : W + dx, W));
+}
+static void np_side_release(int dx, int vx)
+{
+    if (np_side_out) { dx = -dx; vx = -vx; }
+    bool go = -dx > W * 3 / 10 || (vx < -450 && -dx > 30);
+    if (np_side_wait)
+    {
+        np_side_wait = false;
+        if (!go || !np_load_last() || !np_ready()) return;
+        lv_obj_set_pos(np, W, 0);
+    }
+    if (!np_open) return;
+    int x = lv_obj_get_style_x(np, 0);
+    if (go != np_side_out)
+    {
+        mini_hide();
+        anim_x(np, x, 0, 260, np_shown_cb);
+        return;
+    }
+    np_leave();
+    anim_x(np, x, W, 260, np_hidden_cb);
 }
 
 /* The heart: the accent when the song is loved, the icon grey otherwise. */
@@ -3882,7 +4152,9 @@ static void np_ink_set(uint32_t ink)
 {
     if (ink == np_cover_ink) return;
     np_cover_ink = ink;
+    np_glow_hold = true;                 /* the glass has nothing of the ink; np_set_art asks for it right after */
     if (global_settings.sloppy_np_cover_ink && np) np_paint();
+    np_glow_hold = false;
 }
 /* the cover's colour (or the accent) deepened until it reads at 3:1 on
  * the white play button */
@@ -4077,6 +4349,19 @@ static void np_set_art(struct mp3entry *id3)
         w = bmp->width; h = bmp->height;
         if (w > 0 && h > 0 && w <= W && h <= W)
         {
+            if (!lv_obj_has_flag(np_art_img, LV_OBJ_FLAG_HIDDEN) && np_img.data == (const uint8_t *)np_img_buf &&
+                np_img.header.w == (uint32_t)w && np_img.header.h == (uint32_t)h && np_img.header.stride == (uint32_t)w * 2 &&
+                !memcmp(np_img_buf, bmp->data, (size_t)w * h * 2))
+            {
+                /* the album's next song, the same picture: nothing drawn from it is made again */
+                np_img_provisional = false;
+                np_img_hid = hid;
+                np_img_album = album;
+                np_ink_set(cover_ink(np_img_buf, w, h, w));   /* a slide may have put it up without its colour */
+                np_glow_at = 0;
+                np_glow_refresh(false);
+                return;
+            }
             memcpy(np_img_buf, bmp->data, (size_t)bmp->width * h * 2);
             stride = bmp->width * 2;
             np_img_provisional = false;
@@ -4361,7 +4646,8 @@ static int mini_art_album = -1;      /* whose cover is in mini_art, or -1 */
 static int mini_art_want = -1;       /* the song's album, its cover not on the card yet */
 static unsigned mini_art_made;       /* sl_art_made when last looked */
 static char mini_art_path[MAX_PATH]; /* the song looked up */
-#define MINI_PROG_W (W - 2 * SL_FLOAT - 2 * SL_R_LG)   /* the progress line, clear of the corners */
+#define MINI_PROG_X LV_MAX(SL_R_LG, SL_INSET)   /* the progress line: clear of the corners, under the words */
+#define MINI_PROG_W (W - 2 * SL_FLOAT - 2 * MINI_PROG_X)
 static int cur_index(void);
 static void mini_swipe_x(void *o, int32_t x)
 {
@@ -4458,6 +4744,9 @@ static void mini_retheme(void)
     lv_obj_set_style_bg_color(mini, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_radius(mini, sl_zune() ? 0 : SL_R_LG, 0);   /* Zune: a square bar */
     lv_obj_set_style_radius(mini_art, sl_zune() ? 0 : SL_R_SM, 0);
+    lv_obj_align(mini_prog, LV_ALIGN_BOTTOM_LEFT, MINI_PROG_X, -SL_SP_XS);
+    if (mini_pp) lv_obj_set_style_radius(mini_pp, SL_R_PILL, 0);
+    if (mini_nx) lv_obj_set_style_radius(mini_nx, SL_R_PILL, 0);
     lv_obj_set_style_text_color(mini_title, lv_color_hex(C_TEXT), 0);
     lv_obj_set_style_text_color(mini_artist, lv_color_hex(C_SUB), 0);
     lv_obj_set_style_text_color(mini_peek_title, lv_color_hex(C_TEXT), 0);
@@ -4497,6 +4786,7 @@ static void mini_scrim_cb(lv_event_t *e)
 #include "src/display/lv_display_private.h"
 #include "src/core/lv_obj_draw_private.h"
 static bool qp_bd_idle(lv_obj_t *o);   /* sloppy_playback.inc */
+static void sm_finish(void);           /* sloppy_scrollmove.inc */
 /* Something visible drawn over the player's middle, inside a: it can't be
  * left out of a redraw then. */
 static bool mini_covered(lv_obj_t *parent, uint32_t from, const lv_area_t *a)
@@ -4576,6 +4866,13 @@ static void mini_cut_cb(lv_event_t *e)
     else if (left.x2 >= left.x1) *a = left;   /* nothing above: one already kept, so it is dropped */
     else *a = right;
 }
+/* Put away: its middle is no longer kept out of the redraw, or it stayed on the page and scrolled with it */
+static void mini_hide(void)
+{
+    if (!mini || lv_obj_has_flag(mini, LV_OBJ_FLAG_HIDDEN)) return;
+    mini_core_ok = false;
+    lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN);
+}
 static void mini_build(void)
 {
     mini = box(ui_screen());
@@ -4645,7 +4942,7 @@ static void mini_build(void)
 
     mini_prog = box(mini);
     lv_obj_set_size(mini_prog, 0, 3);
-    lv_obj_align(mini_prog, LV_ALIGN_BOTTOM_LEFT, SL_R_LG, -SL_SP_XS);
+    lv_obj_align(mini_prog, LV_ALIGN_BOTTOM_LEFT, MINI_PROG_X, -SL_SP_XS);
     lv_obj_set_style_radius(mini_prog, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(mini_prog, lv_color_hex(C_ACCENT), 0);
     lv_obj_set_style_bg_opa(mini_prog, LV_OPA_COVER, 0);
@@ -4692,11 +4989,16 @@ static bool page_needs_mini_area(void)
         if (mini_area_has_control(lv_obj_get_child(p, i))) return true;
     return false;
 }
-static bool mini_held_off(void)
+/* a game, a keyboard, picking, the radio: the screen's own touches, all of it */
+static bool page_owns_touch(void)
 {
-    return page_needs_mini_area() || fm_dest_on_top() || quiz_active || quiz_menu_shown() || search_hides_mini() || kb_on_top() || coin_on_top() || snake_on_top() || sel_on() ||
+    return quiz_active || quiz_menu_shown() || kb_on_top() || coin_on_top() || snake_on_top() || sel_on() ||
            st_on() || spoon_on_top() || chess_on_top() || clicker_on_top() || spacey_on_top() || arc_on_top() ||
            t48_on_top() || sdk_on_top() || pt_on_top() || fl_on_top() || gl_on_top();
+}
+static bool mini_held_off(void)
+{
+    return page_needs_mini_area() || fm_dest_on_top() || search_hides_mini() || page_owns_touch();
 }
 /* the lane at x, w wide, and the titles in it */
 static void mini_lane_set(int x)
@@ -4777,11 +5079,11 @@ static void mini_art_track(struct mp3entry *id3)
 }
 static void mini_update(void)
 {
-    if (mini_held_off()) { lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN); return; }
+    if (mini_held_off()) { mini_hide(); return; }
     struct mp3entry *id3 = (audio_status() & AUDIO_STATUS_PLAY) ? audio_current_track() : NULL;
     if (!id3)
     {
-        lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN);
+        mini_hide();
         return;
     }
     if (!np_open)
@@ -4853,7 +5155,7 @@ static void sb_set_ink(uint32_t c)
 static void statusbar_retheme(void)
 {
     if (!sb) return;
-    sb_on_wall = npages <= 1 && wallpaper_dark(wallpaper_id(false));
+    sb_on_wall = home_shown() && wallpaper_dark(wallpaper_id(false));
     uint32_t c = sb_on_wall || (np_open && np_status_on()) ? 0xffffff : C_TEXT;   /* over Now Playing's cover: white */
     /* a page with its own dark stage in the light theme (the games, the
      * quiz) or its own light one in a dark theme: ink for what is under it */
@@ -4924,7 +5226,7 @@ static void statusbar_build(void)
         lv_obj_set_style_line_color(l, lv_color_hex(k ? 0x7cff4f : 0x0b0d10), 0);
     }
 }
-/* the time as Settings > Time and power says: 24 hour, or 12 hour */
+/* the time as Language and time says: 24 hour, or 12 hour */
 static void clock_text(char *b, int n, const struct tm *tm)
 {
     if (global_settings.timeformat)
@@ -4938,7 +5240,7 @@ static bool np_covered(void)
 {
     return (tape && !lv_obj_has_flag(tape, LV_OBJ_FLAG_HIDDEN)) || (bd && !lv_obj_has_flag(bd, LV_OBJ_FLAG_HIDDEN));
 }
-/* Where the clock sits (Time and power > Clock position): after the
+/* Where the clock sits (Customization > Status bar): after the
  * volume, in the middle, or at the far right with the battery before it.
  * The rest of the bar keeps its order around them. */
 static int sb_clock_pos(void) { int c = global_settings.sloppy_clock_pos; return c >= 0 && c <= 2 ? c : 0; }
@@ -4972,7 +5274,7 @@ static void statusbar_update(void)
     int out = global_status.sloppy_volume_on_bt;
     const lv_font_t *sf = &ss_semibold_21;
     int32_t space = lv_text_get_width(" ", 1, sf, 0);
-    label_if_changed(sb_vol, out == 2 ? LV_SYMBOL_USB : out ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_VOLUME_MAX);
+    label_if_changed(sb_vol, out >= 2 ? LV_SYMBOL_USB : out ? LV_SYMBOL_BLUETOOTH : LV_SYMBOL_VOLUME_MAX);
     snprintf(b, sizeof b, "%d", volume_pct());
     label_if_changed(sb_vol_n, b);
     const char *vt = lv_label_get_text(sb_vol);
@@ -5059,8 +5361,9 @@ static void song_row_sized(lv_event_t *e)
     {
         lv_obj_t *l = lv_obj_get_child(r, i);
         int lead = LV_ABS(lv_obj_get_style_x(l, 0));
-        if (lv_obj_check_type(l, &lv_label_class) && lead >= SL_ROW_NUM_X)
-            lv_obj_set_width(l, lv_obj_get_width(r) - lead - SL_ROW_END);
+        int w = lv_obj_get_width(r) - lead - SL_ROW_END;
+        if (lv_obj_check_type(l, &lv_label_class) && lead >= SL_ROW_NUM_X && lv_obj_get_style_width(l, 0) != w)
+            lv_obj_set_width(l, w);
     }
 }
 /* The song playing, in any list it is in: its title in the accent and
@@ -5115,6 +5418,27 @@ static void lossless_badge(char *b, size_t n, const char *path)
     strlcat(b, "  \xc2\xb7  ", n);
     strlcat(b, name, n);
 }
+/* A line of a row: LVGL measures the words again at each style that can move them, ten times a line. Styled
+ * with that held, they are measured once. */
+static lv_obj_t *song_line(lv_obj_t *r, const char *s, const lv_font_t *f, uint32_t color, int x, int y, int w, int h)
+{
+    lv_obj_t *l = lv_label_create(r);
+    const char *t = sl_tr(s);
+    lv_obj_enable_style_refresh(false);
+    lv_obj_set_style_base_dir(l, sl_ui_rtl() && t != s ? LV_BASE_DIR_RTL : LV_BASE_DIR_AUTO, 0);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color == 0xffffff ? C_TEXT : color), 0);
+    /* every title and artist starts by the cover, whatever its script, in either direction of
+     * interface (sl_place from the right); the words still read their own way */
+    sl_place(l, x, y);
+    if (!sl_ui_rtl()) lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_size(l, w, h);
+    lv_obj_enable_style_refresh(true);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_label_set_text(l, t);
+    lv_obj_refresh_style(l, LV_PART_MAIN, LV_STYLE_PROP_ANY);
+    return l;
+}
 static lv_obj_t *song_row(lv_obj_t *parent, int track, const char *left, intptr_t ud)
 {
     const struct sl_track *t = &sl_lib.tracks[track];
@@ -5159,14 +5483,10 @@ static lv_obj_t *song_row(lv_obj_t *parent, int track, const char *left, intptr_
     int lh1 = lv_font_get_line_height(&ss_semibold_23), lh2 = lv_font_get_line_height(&ss_regular_18);
     int ty = (SL_ROW_H - lh1 - lh2) / 2;
     if (ty < 0) ty = 0;
-    lv_obj_t *t1 = text(r, t->title, &ss_semibold_23, marked ? C_TEXT : now ? C_ACCENT_TXT : 0xffffff);   /* the accent as words */
-    /* the width song_row_sized keeps once the row has its own (a list
-     * without the rail is this wide, so nothing moves) */
-    int lead = left ? SL_ROW_NUM_X : SL_ROW_TXT_X, tw = W - 2 * SL_GUTTER - lead - SL_ROW_END;
-    sl_place(t1, lead, ty);
-    lv_obj_set_width(t1, tw);
-    lv_obj_set_height(t1, lh1);
-    lv_label_set_long_mode(t1, LV_LABEL_LONG_DOT);
+    /* the width song_row_sized keeps once the row has its own */
+    int lead = left ? SL_ROW_NUM_X : SL_ROW_TXT_X, rw = lv_obj_get_content_width(parent);
+    int tw = (rw > W / 2 ? rw : W - 2 * SL_GUTTER) - lead - SL_ROW_END;
+    song_line(r, t->title, &ss_semibold_23, marked ? C_TEXT : now ? C_ACCENT_TXT : 0xffffff, lead, ty, tw, lh1);   /* the accent as words */
     char b[160];
     if (left)
     {
@@ -5182,18 +5502,7 @@ static lv_obj_t *song_row(lv_obj_t *parent, int track, const char *left, intptr_
         strlcpy(b, sl_track_artist(track), sizeof b);
         if (t->lossless) lossless_badge(b, sizeof b, t->file);   /* by its name's extension */
     }
-    lv_obj_t *t2 = text(r, b, &ss_regular_18, C_SUB);
-    sl_place(t2, lead, ty + lh1);
-    lv_obj_set_width(t2, tw);
-    lv_obj_set_height(t2, lh2);
-    lv_label_set_long_mode(t2, LV_LABEL_LONG_DOT);
-    /* every title and artist starts by the cover, whatever its script, in either direction of
-     * interface (sl_place from the right); the words still read their own way */
-    if (!sl_ui_rtl())
-    {
-        lv_obj_set_style_text_align(t1, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_align(t2, LV_TEXT_ALIGN_LEFT, 0);
-    }
+    song_line(r, b, &ss_regular_18, C_SUB, lead, ty + lh1, tw, lh2);
     lv_obj_add_event_cb(r, song_row_sized, LV_EVENT_SIZE_CHANGED, NULL);
     lv_obj_add_event_cb(r, sel_tap_cb, LV_EVENT_CLICKED, NULL);   /* first: picking a song is not playing it */
     on_click(r, left ? song_album_cb : song_all_cb, (void *)ud);
@@ -5219,6 +5528,7 @@ struct song_list_view {
     int count, album, indexes[14];
     int *heads;              /* an album of discs: the disc headings above each row, counted; else NULL */
     bool binding;
+    lv_timer_t *rest;        /* rows past the screen still to be made */
 };
 #define SL_DISC_H 48
 /* where row k sits, below the disc headings before it */
@@ -5233,10 +5543,15 @@ static void song_custom_cb(lv_event_t *e)
     if (k < 0 || k >= v->count) return;
     if (play_list(v->tracks, v->count, k, false)) np_show_auto();
 }
+static void song_list_rest(lv_timer_t *t);
+/* The rows in view at once; those past the screen one at a time, the rest by the timer: fourteen in
+ * one go held the page as it opened, and every jump along the letters, for over 100 ms on the R1. */
 static void song_list_bind(struct song_list_view *v)
 {
     if (v->binding) return;
     v->binding = true;
+    int ahead = 1;
+    bool owed = false;
     int y = lv_obj_get_scroll_y(v->body) - lv_obj_get_y(v->host);
     int first = y / SL_ROW_PITCH;
     while (first > 0 && song_row_y(v, first) > y) first--;
@@ -5247,6 +5562,8 @@ static void song_list_bind(struct song_list_view *v)
     {
         int slot = k % 14;
         if (v->indexes[slot] == k) continue;
+        int top = song_row_y(v, k);
+        if ((top + SL_ROW_PITCH <= y || top >= y + lv_obj_get_height(v->body)) && ahead-- <= 0) { owed = true; continue; }
         if (v->rows[slot]) lv_obj_delete(v->rows[slot]);
         char number[16];
         int track = v->tracks[k];
@@ -5261,7 +5578,13 @@ static void song_list_bind(struct song_list_view *v)
         }
         v->indexes[slot] = k;
     }
+    if (owed && !v->rest) v->rest = lv_timer_create(song_list_rest, 20, v);
+    else if (!owed && v->rest) { lv_timer_delete(v->rest); v->rest = NULL; }
     v->binding = false;
+}
+static void song_list_rest(lv_timer_t *t)
+{
+    if (!touch_down_since && !anims_moving()) song_list_bind(lv_timer_get_user_data(t));   /* not while the page slides in */
 }
 static void song_list_scroll(lv_event_t *e) { song_list_bind(lv_event_get_user_data(e)); }
 /* the lists on screen, so a new song can be marked in them */
@@ -5290,6 +5613,7 @@ static void song_list_delete(lv_event_t *e)
     struct song_list_view *v = lv_event_get_user_data(e);
     for (int i = 0; i < 8; i++) if (song_views[i] == v) song_views[i] = NULL;
     lv_obj_remove_event_cb_with_user_data(v->body, song_list_scroll, v);
+    if (v->rest) lv_timer_delete(v->rest);
     sel_forget(v);
     free(v->owned);
     free(v->heads);
@@ -6133,7 +6457,7 @@ static lv_obj_t *sl_pager(lv_obj_t *body)
     lv_obj_set_size(bar, lv_pct(100), 64);
     return bar;
 }
-enum { ACT_MUSIC = 1, ACT_ALL, ACT_ALBUMS, ACT_ARTISTS, ACT_SOON, ACT_CLASSIC, ACT_SYSTEM, ACT_REBUILD, ACT_BLUETOOTH, ACT_PET, ACT_RAGDOLL, ACT_PLAYLISTS, ACT_FILES, ACT_GAMES, ACT_LIBRARY, ACT_SHUFFLE, ACT_NOW, ACT_SNAKE, ACT_RADIO, ACT_SPOON, ACT_QUIZ, ACT_COIN, ACT_MAGIC, ACT_CHESS, ACT_COVERFLOW, ACT_FORYOU, ACT_SEARCH, ACT_SPECTRUM, ACT_LOVED, ACT_VISUALIZER, ACT_CLICKER, ACT_ARCADE, ACT_DOOM, ACT_MARIO, ACT_GENRES, ACT_YEARS, ACT_METRONOME, ACT_BOOKS, ACT_WEBRADIO, ACT_SPACEY, ACT_2048, ACT_SUDOKU, ACT_POINTS, ACT_FLAPPY, ACT_ALBUMARTISTS, ACT_FAVALBUMS, ACT_RECENTALBUMS, ACT_PODCASTS, ACT_EBOOKS, ACT_SUBSONIC, ACT_ARRANGE, ACT_THEMES };
+enum { ACT_MUSIC = 1, ACT_ALL, ACT_ALBUMS, ACT_ARTISTS, ACT_SOON, ACT_CLASSIC, ACT_SYSTEM, ACT_REBUILD, ACT_BLUETOOTH, ACT_PET, ACT_RAGDOLL, ACT_PLAYLISTS, ACT_FILES, ACT_GAMES, ACT_LIBRARY, ACT_SHUFFLE, ACT_NOW, ACT_SNAKE, ACT_RADIO, ACT_SPOON, ACT_QUIZ, ACT_COIN, ACT_MAGIC, ACT_CHESS, ACT_COVERFLOW, ACT_FORYOU, ACT_SEARCH, ACT_SPECTRUM, ACT_LOVED, ACT_VISUALIZER, ACT_CLICKER, ACT_ARCADE, ACT_DOOM, ACT_MARIO, ACT_GENRES, ACT_YEARS, ACT_METRONOME, ACT_BOOKS, ACT_WEBRADIO, ACT_SPACEY, ACT_2048, ACT_SUDOKU, ACT_POINTS, ACT_FLAPPY, ACT_ALBUMARTISTS, ACT_FAVALBUMS, ACT_RECENTALBUMS, ACT_PODCASTS, ACT_EBOOKS, ACT_SUBSONIC, ACT_ARRANGE, ACT_THEMES, ACT_ADDONS };
 /* An empty library says what to do about it, and offers to do it */
 static lv_obj_t *card_row(lv_obj_t *parent, const char *t1, const char *t2, intptr_t ud);
 /* The one empty state: icon, what is missing, what to do, centred; the caller may add an action.
@@ -6178,7 +6502,7 @@ static void card_row_cb(lv_event_t *e);
 static void lib_empty(lv_obj_t *body, const char *what)
 {
     lv_obj_t *c = sl_empty(body, IC_ALBUMS, 96, what, "Copy music to the player, then update the database.", 56);
-    sl_empty_action(c, LV_SYMBOL_REFRESH "  Update database", card_row_cb, (void *)(intptr_t)ACT_REBUILD);
+    sl_empty_action(c, LV_SYMBOL_REFRESH "  Update library", card_row_cb, (void *)(intptr_t)ACT_REBUILD);
 }
 /* Wi-Fi and Bluetooth on an R1 with the newer AIC8800 chip: the page says
  * so plainly in the one empty state, names the chip for a bug report, and
@@ -6466,12 +6790,30 @@ static void eq_profiles_page(void);
 static void reset_all_settings_page(void);
 static void er_page(void);
 static void saver_page(void);
-static void car_page(void);
+static void usb_car_page(void);
+static void turn_off_page(void);
+static void screen_page(void);
+static void accounts_page(void);
+static void lang_time_page(void);
+static void system_hub_page(void);
+static void bugs_page(void);
+static void reset_page(void);
+static void status_bar_page(void);
+static void music_look_page(void);
+static void tone_controls_page(void);
+static void rg_page(void);
+static void stereo_page(void);
+static void outputs_page(void);
+static void dac_page(void);
+static void signal_path_page(void);
+static void time_date_page(void);
+static void qp_sleep_page(void);
+static void speed_card(lv_obj_t *body);
 static void settings_layout_page(void);
 static void sound_page(void);
 static void buttons_page(void);
 static void shortcuts_page(void);
-static void time_power_page(void);
+static void battery_page(void);
 static void lyrics_color_page(void);
 static void sl_wifi_page(void);
 static void language_page(void);
@@ -7588,6 +7930,7 @@ static void doom_open(void);
 
 static void sl_library_page(void);
 static void scr_page(void);
+static void recall_page(void);
 static void classic_confirm_page(void);
 static void dual_boot_confirm_page(void);
 static void sl_bt_page(void);
@@ -7623,6 +7966,7 @@ static void action(int k)
         case ACT_WEBRADIO: webradio_page(); break;
         case ACT_PODCASTS: podcasts_page(); break;
         case ACT_THEMES: themes_page(); break;
+        case ACT_ADDONS: addons_page(); break;
         case ACT_EBOOKS: ebooks_page(); break;
         case ACT_SUBSONIC: subsonic_page(); break;
         case ACT_YEARS:   years_page(); break;
@@ -7680,7 +8024,6 @@ static void action(int k)
     }
 }
 /* what a row's code opens; also Settings search's way in */
-static void qp_display_page(void);
 static void update_page(void);
 static void card_row_open(intptr_t v)
 {
@@ -7688,22 +8031,24 @@ static void card_row_open(intptr_t v)
     else if (v == 0x20002) play_settings_page();
     else if (v == 0x20003) appearance_page();
     else if (v == 0x2002f) themes_page();
+    else if (v == 0x20031) addons_page();
     else if (v == 0x20004) theme_page();
     else if (v == 0x20005) accent_page();
     else if (v == 0x20006) wallpaper_page(false);
     else if (v == 0x20007) wallpaper_page(true);
-    else if (v == 0x20008) settings_icon_page();
+    else if (v == 0x20043 || v == 0x20044) { wallpaper_page(v == 0x20044); wall_from_hub = true; }
+    else if (v == 0x20008) settings_layout_page();
     else if (v == 0x20009) home_style_page();
     else if (v == 0x2000a) sounds_page();
     else if (v == 0x2000b) lock_player_page();
     else if (v == 0x20016) np_style_page();
     else if (v == 0x2001a) cf_style_page();
     else if (v == 0x2002c) usb_screen_page();
-    else if (v == 0x2000c) screen_sleep_page();
+    else if (v == 0x2000c || v == 0x20021) screen_page();
     else if (v == 0x2000d) sound_page();
     else if (v == 0x2000e) buttons_page();
     else if (v == 0x2000f) shortcuts_page();
-    else if (v == 0x20010) time_power_page();
+    else if (v == 0x20010) battery_page();
     else if (v == 0x20011) lyrics_color_page();
     else if (v == 0x20012) sl_wifi_page();
     else if (v == 0x20013) language_page();
@@ -7714,11 +8059,11 @@ static void card_row_open(intptr_t v)
     else if (v == 0x20018) sp_page();
     else if (v == 0x20019) reset_all_settings_page();
     else if (v == 0x2001b) scr_page();
+    else if (v == 0x20030) recall_page();
     else if (v == 0x2001c) eq_profiles_page();
     else if (v == 0x2001d) settings_layout_page();
     else if (v == 0x2001e) library_options_page();
     else if (v == 0x2001f) tone_page();
-    else if (v == 0x20021) qp_display_page();   /* brightness, from Settings search */
     else if (v == 0x20022) lo_seps_page();
     else if (v == 0x20024) lo_folders_page();
     else if (v == 0x20023) lo_keep_page();
@@ -7727,8 +8072,24 @@ static void card_row_open(intptr_t v)
     else if (v == 0x20027) er_page();
     else if (v == 0x20028) saver_page();
     else if (v == 0x2002d) bootlogo_page();
+    else if (v == 0x20032) turn_off_page();
     else if (v == 0x2002e) about_page();
-    else if (v == 0x20029) car_page();
+    else if (v == 0x20029 || v == 0x20034) usb_car_page();
+    else if (v == 0x20033) accounts_page();
+    else if (v == 0x20035) status_bar_page();
+    else if (v == 0x20036) music_look_page();
+    else if (v == 0x20037) tone_controls_page();
+    else if (v == 0x20038) rg_page();
+    else if (v == 0x20039) stereo_page();
+    else if (v == 0x2003a) outputs_page();
+    else if (v == 0x2003b) dac_page();
+    else if (v == 0x2003c) signal_path_page();
+    else if (v == 0x2003d) qp_sleep_page();
+    else if (v == 0x2003e) lang_time_page();
+    else if (v == 0x2003f) time_date_page();
+    else if (v == 0x20040) system_hub_page();
+    else if (v == 0x20041) bugs_page();
+    else if (v == 0x20042) reset_page();
     else if (v == 0x2002a) sub_servers_page();
     else if (v == 0x2002b) update_page();
     else if ((v & 0xf0000) >= 0x30000 && (v & 0xf0000) <= 0x70000) group_page(v);
@@ -8006,7 +8367,7 @@ static void appearance_reload_soon(int settings_only);
  * in the order the user put them (Arrange apps and games), kept in apps.txt
  * as their places in ha_defs; one added since comes at the end. */
 #define HA_FILE ROCKBOX_DIR "/gabagool/apps.txt"
-#define HA_N 23
+#define HA_N 24
 static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha_defs[HA_N] = {
     { "Files", "Every folder on the card", ACT_FILES, IC_FILES, 0xa88a5c },
     { "Tamagotchi", "A little friend, always growing", ACT_PET, IC_PET, 0xb57c8f },
@@ -8031,12 +8392,13 @@ static const struct { const char *name, *sub; int act, icon; uint32_t tint; } ha
     { "Audiobooks", "Pick up where you left off", ACT_BOOKS, IC_LIBRARY, 0x5b7fa6 },
     { "Podcasts", "Your shows and their new episodes", ACT_PODCASTS, IC_PODCAST, 0x8a5fb0 },
     { "Themes", "How everything looks, in one tap", ACT_THEMES, IC_THEMES, 0x9b5de5 },
+    { "Add-ons", "More themes, wallpapers and start pictures", ACT_ADDONS, IC_ADDONS, 0x2f9e8f },
 };
 /* Music's own places, there to be put on the home too (Audiobooks
  * one tap away): off it until shown in Arrange apps and games */
 static bool ha_off_at_first(int id)
 {
-    if (ha_defs[id].act == ACT_THEMES) return file_exists(HA_FILE);   /* on a new player's home; one arranged keeps its own */
+    if (ha_defs[id].act == ACT_THEMES || ha_defs[id].act == ACT_ADDONS) return file_exists(HA_FILE);   /* on a new player's home; one arranged keeps its own */
     return ha_defs[id].act == ACT_BOOKS || ha_defs[id].act == ACT_PODCASTS;
 }
 static uint8_t ha_order[HA_N];
@@ -8308,6 +8670,8 @@ static void reset_all_settings_apply_cb(lv_event_t *e)
     if (global_settings.sloppy_line_out) line_out_end();   /* the jack's own level back, not full */
     settings_reset();
     global_settings.sloppy_looks_kept = 1;   /* a reset means Theme 1, not the look kept from before */
+    global_settings.sloppy_pics_kept = 1;    /* and no picture chosen before it */
+    global_settings.sloppy_recall_asked = 1;
     settings_save();
     settings_apply(true);
     settings_apply_skins();
@@ -8358,6 +8722,7 @@ static void home_page(void)
     lv_obj_add_style(p, &st_page, 0);
     lv_obj_set_size(p, W, H);
     lv_obj_add_event_cb(p, sl_wallpaper_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(p, sl_wallpaper_first, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
     lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(p, wallpaper_nexus_tap_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_t *body = lv_obj_create(p);
@@ -8609,7 +8974,7 @@ static void music_page_at(bool replace)
     if (rtl) lv_obj_set_style_base_dir(body, LV_BASE_DIR_RTL, 0);
     lv_obj_add_flag(body, LV_OBJ_FLAG_OVERFLOW_VISIBLE);   /* the cards' press shrink, whole */
     lv_obj_t *bar = box(body);
-    lv_obj_set_size(bar, lv_pct(100), 2 * SL_R_PILL);
+    lv_obj_set_size(bar, lv_pct(100), SL_PILL_H);
     lv_obj_set_style_radius(bar, SL_R_PILL, 0);
     lv_obj_set_style_bg_color(bar, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
@@ -8631,7 +8996,7 @@ static void music_page_at(bool replace)
     int nt = 0, nl = 0;
     for (int i = 0; i < MU_N; i++) if (!mu_hidden[i]) { if (mu_defs[i].tile) nt++; else nl++; }
     int rows = (nt + 1) / 2, hc = music_tile_h(), lh = music_low_h(), h = hc;
-    int y0 = SB_H + SL_HDR_H + SL_SP_XS + 2 * SL_R_PILL + SL_GUTTER;     /* the tiles' top on screen */
+    int y0 = SB_H + SL_HDR_H + SL_SP_XS + SL_PILL_H + SL_GUTTER;     /* the tiles' top on screen */
     int fold = H - SL_FLOAT - 82 - SL_GUTTER;                            /* a gutter above the mini player */
     if (rows)
     {
@@ -8698,7 +9063,7 @@ static void dual_boot_accept_cb(lv_event_t *e)
 }
 static void dual_boot_confirm_page(void)
 {
-    lv_obj_t *p, *body = page_new("Dual boot screen", &p);
+    lv_obj_t *p, *body = page_new("Start menu", &p);
     set_confirm(body, "RESTART",
         "Restart to choose GabagoolOS, the HiBy player or Tools. The choice screen appears once; later starts go straight to GabagoolOS. Hold Volume Down at power-on to open it again.",
         "Stay in GabagoolOS", "Keep listening", classic_cancel_cb,
@@ -9067,11 +9432,12 @@ static void hud_touch(lv_event_t *e)
     lv_timer_resume(hud_timer);
 }
 
+#include "sloppy_volhold.h"
 /* A press moves the volume by Settings > Sound > Volume button step. */
-static void volume_key(int dir)
+static void volume_move(int steps)
 {
     if (sl_line_out_held()) { toast("Line out is on. The volume is fixed."); return; }
-    adjust_volume(dir * sl_vol_step());
+    adjust_volume(steps);
     if (lp_volume_shown()) lp_refresh();   /* its own bar moves at once */
     else hud_show();
     statusbar_update();
@@ -9080,6 +9446,7 @@ static void volume_key(int dir)
     if (!is_playing())
         sfx_play_ex(SFX_UI_TICK, 80 + volume_pct() * 40 / 100, 100);
 }
+static void volume_key(int dir) { volume_move(dir * sl_vol_step()); }
 
 /* Previous, as on any player: back to the start of the song first, then
  * to the song before when pressed again near the start. */
@@ -9164,7 +9531,7 @@ static void key_do(int act)
 #define KEY_DOUBLE_MS   250
 /* The wired in-line remote listens while a plug is in and its keys are
  * wanted (Settings > Buttons > Headset and Bluetooth controls), not on
- * Line out or while the sound goes to Bluetooth */
+ * Line out or while the sound goes to Bluetooth or USB-C */
 static bool remote_wanted;                  /* what was last asked: the harness reads it */
 static void remote_apply(void)
 {
@@ -9172,6 +9539,7 @@ static void remote_apply(void)
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     if (bt_is_routed_fast()) on = false;
 #endif
+    if (sl_usbc_on()) on = false;
     remote_wanted = on;
 #if defined(HIBY_R1) && !defined(SIMULATOR)
     extern void hiby_remote_apply(bool on);
@@ -9242,6 +9610,29 @@ static void key_event(struct sl_key *k, long btn, int press, int hold, int twice
     k->pending = press;
     k->wait = lv_timer_create(key_wait_cb, KEY_DOUBLE_MS, k);
     lv_timer_set_repeat_count(k->wait, 1);
+}
+/* The middle button of USB-C earphones: they send each click as it is, so the clicks are counted here, as
+ * the wired remote's driver does for the jack: one plays or pauses, two skip on, three go back.
+ * Bluetooth headphones count their own. */
+#define CLICK_WAIT_MS 500                    /* from one click's end to the next one's: a stiff button took 270 to 352 */
+static int clicks_n;
+static lv_timer_t *clicks_wait;
+static void clicks_do(void)
+{
+    int n = clicks_n;
+    clicks_n = 0;
+    if (!sl_usbc_on()) return;               /* pulled out meanwhile: paused by that, and left so */
+    key_do(n == 1 ? KA_PLAY : n == 2 ? KA_NEXT : KA_PREV);
+}
+static void clicks_wait_cb(lv_timer_t *t) { (void)t; clicks_wait = NULL; clicks_do(); }
+static void headset_play(void)
+{
+    if (!sl_usbc_on()) { toggle_play(); return; }
+    clicks_n++;
+    if (clicks_wait) { lv_timer_delete(clicks_wait); clicks_wait = NULL; }
+    if (clicks_n >= 3) { clicks_do(); return; }
+    clicks_wait = lv_timer_create(clicks_wait_cb, CLICK_WAIT_MS, NULL);
+    lv_timer_set_repeat_count(clicks_wait, 1);
 }
 static const int key_play_press[] = { KA_PLAY, KA_NEXT, KA_PREV, KA_NP };
 static const int key_play_twice[] = { KA_NONE, KA_NEXT, KA_PREV, KA_NP };
@@ -9316,6 +9707,8 @@ static void handle_button(long btn)
             btn == SYS_BATTERY_UPDATE)
         {
             bool was_playing = is_playing();
+            if (btn == SYS_PHONE_UNPLUGGED && sl_usbc_on()) return;   /* the song plays over USB-C */
+            if (btn == SYS_BT_UNPLUGGED && sl_usbc_on()) return;      /* sl_usbc_watch sees to it */
             default_event_handler(btn);
             remote_apply();                   /* the wired remote listens while a plug is in */
             if (btn == SYS_PHONE_UNPLUGGED && was_playing && !is_playing())
@@ -9325,6 +9718,7 @@ static void handle_button(long btn)
             {
                 if (was_playing && !is_playing())
                     notify_ex(NS_BT, NOTE_INFO, 0, NA_BT, "bluetooth", "Paused. Bluetooth headphones disconnected.");
+                statusbar_update();           /* the jack's level now (sloppy_bt_lost) */
                 sl_bt_known = false;          /* the page asks the stack again */
                 if (sl_bt_page_obj && !sl_bt_busy) sl_bt_begin(SL_BT_JOB_REFRESH, "");
                 sl_bt_on_lost();              /* out of range or flat: looked for again, backing off */
@@ -9354,6 +9748,7 @@ static void handle_button(long btn)
             sl_usb_where(where, sizeof where);
             SL_USB_TRACE("ui: USB mode asked on %s", where);
             sl_log("usb: USB mode on %s, battery %d%% %d mV", where, battery_level(), battery_voltage());
+            pv_close();                      /* it may hold that picture */
             usblogo_take();                  /* your picture, while the card is still ours */
             /* A library read keeps the tag database open between passes
              * (database_idx.tcd and a tag file), which keeps
@@ -9372,6 +9767,7 @@ static void handle_button(long btn)
             { FILE *note = fopen(DB_USB_NOTE, "w"); if (note) fclose(note); }   /* the library updates once it is back (fopen: Rockbox's open() would put it on the card) */
             sl_art_release();
             fm_usb_release();             /* a copy in Files stops and closes its files */
+            start_picture_usb_release();  /* a GIF on the Start picture page, or still playing after the start */
             sl_net_scrobble_hold(true);
             sl_share_hold(true);          /* a transfer coming in stops, its half file removed */
             sl_libjob_hold(true);         /* lyrics and covers wait; nothing half-written */
@@ -9379,14 +9775,18 @@ static void handle_button(long btn)
             sl_epub_hold(true);           /* a book being read or the shelf being looked over stops */
             sl_sub_hold(true);            /* a server's song coming down stops, its part kept */
             sl_abs_hold(true);            /* and an Audiobookshelf book's */
+#if SL_APPS
+            xa_hold();                    /* an app of an add-on's ends, and starts over after */
+#endif
+            sl_addon_hold(true);          /* an add-on coming in stops, its half removed */
             sl_ota_hold(true);            /* an update being checked or sent stops; nothing half-staged stays */
             SL_USB_TRACE("ui: our files let go after %u ms: answering, the USB screen is up",
                          (unsigned)(sl_ms() - usb_from));
             /* The USB screen darkens after our sleep time (a key lights it), not the user's timeouts, which
              * can be "always on" and would wear the panel. sl_power_resume() restores ours after. */
-            backlight_set_timeout(sl_power_sleep_ms() / 1000);
+            backlight_set_timeout(sl_power_usb_sleep_s());
 #if CONFIG_CHARGING
-            backlight_set_timeout_plugged(sl_power_sleep_ms() / 1000);
+            backlight_set_timeout_plugged(sl_power_usb_sleep_s());
 #endif
 #ifdef HAVE_BACKLIGHT_DIM_IDLE
             /* That timeout only dims it; off follows the user's own "off"
@@ -9405,6 +9805,8 @@ static void handle_button(long btn)
             sl_sub_hold(false);
             sl_abs_hold(false);
             sl_ota_hold(false);
+            sl_addon_hold(false);
+            start_picture_usb_back();
             SL_USB_TRACE("ui: USB screen closed after %u s", (unsigned)((sl_ms() - usb_from) / 1000));
             sl_log_hold(false);
             sl_log("usb: back after %u s, battery %d%% %d mV", (unsigned)((sl_ms() - usb_from) / 1000),
@@ -9460,6 +9862,9 @@ static void handle_button(long btn)
 
     if (spoon_on_top() && spoon_key(b, rel)) return;
     if (arcade_key(b, rel)) return;           /* a game: Play is A, Next is B */
+#if SL_APPS
+    if (xa_key(b, rel)) return;
+#endif
     if (t48_key(b, rel) || fl_key(btn)) return;   /* 2048 slides by the keys; Flappy Bird flaps on Play and Next */
     if (sl_power.mode < SL_POWER_LOCKED && (fm_key(b, rel, btn & BUTTON_REPEAT) || rd_key(b, rel, btn & BUTTON_REPEAT))) return;   /* a picture, a text or a book open: the side keys turn it (not over the lock screen) */
     /* Simulator arrow keys map to these hardware buttons. Keep steering
@@ -9473,17 +9878,14 @@ static void handle_button(long btn)
 
     if ((b == BUTTON_UP || b == BUTTON_DOWN) && !rel)
     {
-        /* Held, a bigger step repeats more slowly, so holding climbs no faster than one step every
-         * 50 ms. A fresh press always counts. */
-        static long next_repeat;
-        int step = sl_vol_step();
+        static struct sl_vol_hold hold;
+        int dir = b == BUTTON_UP ? 1 : -1;
         if (sl_line_out_held() && (btn & BUTTON_REPEAT)) return;   /* one word a press, none while held */
-        if (step > 1 && (btn & BUTTON_REPEAT) && TIME_BEFORE(current_tick, next_repeat)) return;
-        next_repeat = current_tick + step * (HZ / 20);
-        volume_key(b == BUTTON_UP ? 1 : -1);
+        int n = sl_vol_hold_move(&hold, dir, btn & BUTTON_REPEAT, (uint32_t)current_tick * (1000 / HZ), sl_vol_step());
+        if (n) volume_move(dir * n);
     }
     else if (b == BUTTON_LEFT) play_key(btn);
-    else if (b == BUTTON_PLAY && rel) toggle_play();
+    else if (b == BUTTON_PLAY && rel) headset_play();
     else if (b == BUTTON_RIGHT) next_key(btn);
     /* headset, wired remote and car: a press skips (in a book, 30 seconds),
      * a hold seeks and its release skips nothing */
@@ -9512,6 +9914,7 @@ static void rm_code_row(lv_obj_t *card, const char *url);
 #include "sloppy_quiz.inc"
 #include "sloppy_coverflow.inc"
 #include "sloppy_history.inc"
+#include "sloppy_recall.inc"
 #include "sloppy_spotify_match.h"
 #include "sloppy_songradio.inc"
 #include "sloppy_spotify.inc"
@@ -9525,11 +9928,13 @@ static void rm_code_row(lv_obj_t *card, const char *url);
 #include "sloppy_update.inc"
 #include "sloppy_remote.inc"
 #include "sloppy_stations.inc"
+static bool sl_sound_elsewhere(void) { return st_on() || ap_active || sl_btrx_active; }
 #include "sloppy_globe.inc"
 #include "sloppy_podcast.inc"
 #include "sloppy_subsonic.inc"
 #include "sloppy_abs.inc"
 #include "sloppy_reader.inc"
+#include "sloppy_scrollmove.inc"
 
 /* Back faces of the game tiles on the tiles home: a best score, a coin
  * tally, an answer from the ball. */
@@ -9650,6 +10055,7 @@ static void lv_core_init(void)
     lv_display_add_event_cb(disp, cfm_refr_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(disp, cfm_refr_cb, LV_EVENT_RENDER_READY, NULL);
     dirty_x1 = dirty_y1 = 0x7fff; dirty_x2 = dirty_y2 = -1;
+    sm_init();
     touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, touch_read);
@@ -9758,41 +10164,6 @@ void sloppy_boot_mark(const char *stage)
     }
 }
 
-/* The wordmark: Shrikhand, cream with "OS" in orange, on a hard red drop
- * shadow like the lettering on the boot logo, a shadow and a face for each
- * letter. */
-#define BRAND_LETTERS 10
-static lv_obj_t *brand_mark(lv_obj_t *parent, const lv_font_t *f, int drop)
-{
-    static const char *const glyph[BRAND_LETTERS] = { "G", "a", "b", "a", "g", "o", "o", "l", "O", "S" };
-    lv_obj_t *row = box(parent);
-    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_left(row, drop * 2, 0);         /* balances the breath before OS, so it stays centred */
-    lv_obj_set_style_pad_right(row, drop * 3, 0);        /* room for the shadow and that breath */
-    lv_obj_set_style_pad_bottom(row, drop, 0);
-    for (int i = 0; i < BRAND_LETTERS; i++)
-    {
-        lv_obj_t *l = box(row);
-        lv_obj_set_size(l, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_add_flag(l, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-        if (i == 8) lv_obj_set_style_margin_left(l, drop * 2, 0);   /* a breath before OS */
-        for (int k = 0; k < 2; k++)
-        {
-            lv_obj_t *t = lv_label_create(l);
-            lv_label_set_text_static(t, glyph[i]);
-            lv_obj_set_style_text_font(t, f, 0);
-            lv_obj_set_style_text_color(t, lv_color_hex(k == 0 ? 0xb3261e : i < 8 ? 0xfff1dc : 0xff6a1f), 0);
-            if (k == 0)
-            {
-                lv_obj_add_flag(t, LV_OBJ_FLAG_IGNORE_LAYOUT);
-                lv_obj_set_pos(t, drop, drop);
-            }
-        }
-    }
-    return row;
-}
-
 /* The splash is drawn once on Rockbox's thread and stays still: animating it from another thread
  * raced startup over the framebuffer's two pages and left the R1 drawing into the hidden one. */
 static lv_obj_t *splash_word;
@@ -9803,37 +10174,140 @@ static void splash_opa(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v
  * decoded at start. The bootloader's boot menu keeps its own picture. */
 static const char *bootlogo_root = "";   /* the card's top ("" on the player; the harness has its own) */
 #define BOOTLOGO_CACHE ROCKBOX_DIR "/gabagool/bootlogo.rgb565"
+#include "hiby/start-picture.h"
 #define BOOTLOGO_STAMP ROCKBOX_DIR "/gabagool/bootlogo.src"
 static uint16_t *bootlogo_px;
 static lv_image_dsc_t bootlogo_dsc;
-/* the picture to show and what it is ("path size mtime"): false when none */
-static bool bootlogo_source(char *path, size_t n, char *stamp, size_t sn)
+/* the kinds of file a start picture can be: JPG, PNG, BMP, and GIF (its first frame) */
+static bool bootlogo_kind(const char *name, bool *gif)
+{
+    const char *x = strrchr(name, '.');
+    if (name[0] == '.' || !x) return false;        /* hidden, and a Mac's ._ shadows */
+    if (gif) *gif = !strcasecmp(x, ".gif");
+    return !strcasecmp(x, ".jpg") || !strcasecmp(x, ".jpeg") || !strcasecmp(x, ".png") || !strcasecmp(x, ".bmp") || !strcasecmp(x, ".gif");
+}
+#include "sloppy_startgifs.inc"
+/* Every folder your pictures are read from, at the top of the card. New ones go in the first, for the start, the turn-off
+ * screen, home and the lock screen alike; the others are from before 1.6.6 and stay as they are: nothing is moved. A choice
+ * names its folder ("folder/name"), so another folder here, or another place that shows one, changes no choice made before. */
+#define PIC_SHARED SL_PIC_FOLDER
+static const char *const pic_dirs[] = { PIC_SHARED, "Bootlogo", "Offlogo", "USBlogo" };
+#define PIC_DIRS ((int)ARRAYLEN(pic_dirs))
+/* Such a choice stands beside the setting from before it, which keeps the last one from the page's own folder, and
+ * begins with that one's mark. An older version knows only the old setting: one picked there since has another mark,
+ * and the newer pick is the one that counts. */
+static uint32_t pic_mark(const char *old)
+{
+    uint32_t h = 2166136261u;
+    for (; *old; old++) h = (h ^ (unsigned char)*old) * 16777619u;
+    return h;
+}
+static void pic_from_set(char *from, size_t n, const char *old, const char *folder, const char *name)
+{
+    snprintf(from, n, "%08x %s/%s", (unsigned)pic_mark(old), folder, name);
+}
+static const char *pic_from(const char *from, const char *old)     /* "folder/name"; "": the old setting counts */
+{
+    char mark[10];
+    snprintf(mark, sizeof mark, "%08x ", (unsigned)pic_mark(old));
+    return strncmp(from, mark, 9) ? "" : from + 9;
+}
+/* the folder's place there, and the file's name in it; -1: neither, or not one of these */
+static int pic_dir_of(const char *from, const char **name)
+{
+    for (int i = 0; i < PIC_DIRS; i++)
+    {
+        size_t n = strlen(pic_dirs[i]);
+        if (strncmp(from, pic_dirs[i], n) || from[n] != '/' || !from[n + 1] || strchr(from + n + 1, '/')) continue;
+        *name = from + n + 1;
+        return i;
+    }
+    return -1;
+}
+/* that very file, or nothing: only its name is looked for, however many there are */
+static bool pic_find(const char *from, char *path, size_t n, char *stamp, size_t sn)
+{
+    const char *name;
+    char dir[MAX_PATH];
+    if (pic_dir_of(from, &name) < 0 || !bootlogo_kind(name, NULL)) return false;
+    snprintf(dir, sizeof dir, "%s/%.*s", bootlogo_root, (int)(name - from - 1), from);
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *e;
+    struct dirinfo info = { 0 };
+    while ((e = readdir(d)) && strcmp(e->d_name, name)) { }
+    if (e) info = dir_get_info(d, e);
+    closedir(d);
+    if (!e || (info.attribute & ATTR_DIRECTORY) || info.size <= 0) return false;
+    return snprintf(path, n, "%s/%s", dir, name) < (int)n &&
+           snprintf(stamp, sn, "%s %lld %lld", path, (long long)info.size, sp_second((long long)info.mtime)) < (int)sn;
+}
+/* a choice's picture: where it was picked, or under the same name in PIC_SHARED, for whoever tidied the old folders into it */
+static bool pic_get(const char *from, char *path, size_t n, char *stamp, size_t sn)
+{
+    const char *name;
+    char moved[MAX_PATH];
+    int f = pic_dir_of(from, &name);
+    if (f < 0) return false;
+    if (pic_find(from, path, n, stamp, sn)) return true;
+    return f > 0 && snprintf(moved, sizeof moved, PIC_SHARED "/%s", name) < (int)sizeof moved && pic_find(moved, path, n, stamp, sn);
+}
+/* the same for one named without its folder, which is pic_dirs[own] */
+static bool pic_get_in(int own, const char *name, char *path, size_t n, char *stamp, size_t sn)
+{
+    char from[MAX_PATH];
+    return name[0] && snprintf(from, sizeof from, "%s/%s", pic_dirs[own], name) < (int)sizeof from && pic_get(from, path, n, stamp, sn);
+}
+/* the picture to show and what it is ("path size mtime"): false when none. The one chosen in
+ * Settings (its name); with none chosen, or that one gone from the folder, the first by name of
+ * the owner's own; with the built-in poster chosen ("*"), none. */
+static bool bootlogo_named(const char *folder, const char *chosen, char *path, size_t n, char *stamp, size_t sn)
 {
     char dir[MAX_PATH];
-    snprintf(dir, sizeof dir, "%s/Bootlogo", bootlogo_root);
+    snprintf(dir, sizeof dir, "%s/%s", bootlogo_root, folder);
     DIR *d = opendir(dir);
     if (!d) return false;
     char best[MAX_PATH] = "";
     struct dirinfo bi = { 0 };
     struct dirent *e;
-    while ((e = readdir(d)))
+    static char ours[4096];              /* the start GIFs that came with GabagoolOS: only by name */
+    sg_read(ours, sizeof ours);
+    bool boot = !strcmp(folder, "Bootlogo");   /* one copied to Offlogo was put there by the owner */
+    bool found = false;
+    while (!found && (e = readdir(d)))
     {
-        const char *x = strrchr(e->d_name, '.');
-        if (e->d_name[0] == '.' || !x) continue;   /* hidden, and a Mac's ._ shadows */
-        if (strcasecmp(x, ".jpg") && strcasecmp(x, ".jpeg") && strcasecmp(x, ".png") && strcasecmp(x, ".bmp")) continue;
+        if (!bootlogo_kind(e->d_name, NULL)) continue;
         struct dirinfo info = dir_get_info(d, e);
         if ((info.attribute & ATTR_DIRECTORY) || info.size <= 0) continue;
-        if (!best[0] || strcasecmp(e->d_name, best) < 0) { strlcpy(best, e->d_name, sizeof best); bi = info; }
+        found = chosen[0] && !strcmp(e->d_name, chosen);
+        if (found || ((!best[0] || strcasecmp(e->d_name, best) < 0) && !(boot && sg_ours(ours, e->d_name, (long long)info.size)))) { strlcpy(best, e->d_name, sizeof best); bi = info; }
     }
     closedir(d);
     if (!best[0]) return false;
     if (snprintf(path, n, "%s/%s", dir, best) >= (int)n) return false;   /* too long a name to open */
-    return snprintf(stamp, sn, "%s %lld %lld", path, (long long)bi.size, (long long)bi.mtime) < (int)sn;
+    return snprintf(stamp, sn, "%s %lld %lld", path, (long long)bi.size, sp_second((long long)bi.mtime)) < (int)sn;
 }
-static bool bootlogo_stamp_is(const char *stamp)
+static bool bootlogo_source(char *path, size_t n, char *stamp, size_t sn)
+{
+    const char *chosen = (const char *)global_settings.sloppy_bootlogo, *from = pic_from((const char *)global_settings.sloppy_start_from, chosen), *in;
+    if (pic_dir_of(from, &in) >= 0) return pic_get(from, path, n, stamp, sn);   /* gone from there: the poster, never another */
+    if (pic_get_in(1, chosen, path, n, stamp, sn)) return true;
+    return strcmp(chosen, "*") && bootlogo_named("Bootlogo", chosen, path, n, stamp, sn);
+}
+/* The turn-off screen's picture, from /Offlogo by the same rules; but one that was chosen and is gone
+ * from the folder gives the GabagoolOS goodbye back, never another picture. */
+#define OFFLOGO_CACHE ROCKBOX_DIR "/gabagool/offlogo.rgb565"
+#define OFFLOGO_STAMP ROCKBOX_DIR "/gabagool/offlogo.src"
+static bool offlogo_source(char *path, size_t n, char *stamp, size_t sn)
+{
+    const char *chosen = (const char *)global_settings.sloppy_offlogo, *from = pic_from((const char *)global_settings.sloppy_off_from, chosen), *in;
+    if (pic_dir_of(from, &in) >= 0) return pic_get(from, path, n, stamp, sn);
+    return chosen[0] ? pic_get_in(2, chosen, path, n, stamp, sn) : bootlogo_named("Offlogo", "", path, n, stamp, sn);
+}
+static bool logo_stamp_is(const char *file, const char *stamp)
 {
     char b[MAX_PATH + 64];
-    int fd = open(BOOTLOGO_STAMP, O_RDONLY);
+    int fd = open(file, O_RDONLY);
     if (fd < 0) return false;
     ssize_t r = read(fd, b, sizeof b - 1);
     close(fd);
@@ -9841,14 +10315,13 @@ static bool bootlogo_stamp_is(const char *stamp)
     b[r] = 0;
     return !strcmp(b, stamp);
 }
-/* the fitted picture, when it is the one in the folder now */
-static bool bootlogo_load(void)
+static bool bootlogo_stamp_is(const char *stamp) { return logo_stamp_is(BOOTLOGO_STAMP, stamp); }
+/* a fitted picture's file into memory (the caller's to free), with its size; NULL when it is not one */
+static uint16_t *bootlogo_read(const char *file, int *wp, int *hp)
 {
-    char path[MAX_PATH], stamp[MAX_PATH + 64];
-    if (!bootlogo_source(path, sizeof path, stamp, sizeof stamp) || !bootlogo_stamp_is(stamp)) return false;
-    int fd = open(BOOTLOGO_CACHE, O_RDONLY);
+    int fd = open(file, O_RDONLY);
     unsigned char hd[8];
-    if (fd < 0) return false;
+    if (fd < 0) return NULL;
     int w = 0, h = 0;
     if (read(fd, hd, 8) == 8 && !memcmp(hd, "SLBL", 4)) { w = hd[4] | hd[5] << 8; h = hd[6] | hd[7] << 8; }
     size_t size = (size_t)w * h * 2, got = 0;
@@ -9860,38 +10333,238 @@ static bool bootlogo_load(void)
         got += (size_t)r;
     }
     close(fd);
-    if (!px || got != size) { free(px); return false; }
+    if (!px || got != size) { free(px); return NULL; }
+    *wp = w;
+    *hp = h;
+    return px;
+}
+static void bootlogo_dsc_set(lv_image_dsc_t *d, const uint16_t *px, int w, int h)
+{
+    memset(d, 0, sizeof *d);
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_RGB565;
+    d->header.w = w;
+    d->header.h = h;
+    d->header.stride = w * 2;
+    d->data = (const uint8_t *)px;
+    d->data_size = (uint32_t)((size_t)w * h * 2);
+}
+/* A picture smaller than the screen both ways is shown enlarged until it meets the screen's sides or
+ * its top and bottom, whichever comes first, its shape kept (LVGL's scale: 256 is as it is). A GIF is
+ * nearly always small. One the screen's size, or its shape, fills it. */
+static int bootlogo_zoom(int w, int h)
+{
+    if (w <= 0 || h <= 0 || w >= W || h >= H) return 256;
+    return LV_MIN(256 * W / w, 256 * H / h);
+}
+/* The picture the fitted one was made from, when that file is still in the folder as it was. The
+ * splash asks this and not bootlogo_source: it is drawn before the settings are read, so which
+ * picture was chosen is known then only from what the fitted one says of itself. */
+static bool logo_noted(const char *file, char *was, size_t wn, char *name, size_t nn)
+{
+    int fd = open(file, O_RDONLY);
+    if (fd < 0) return false;
+    ssize_t r = read(fd, was, wn - 1);
+    close(fd);
+    if (r <= 0) return false;
+    was[r] = 0;
+    /* "path size mtime": the folder and the name are what lies between the last slash but one and the two numbers */
+    char *end = strrchr(was, ' ');
+    if (end) { *end = 0; char *e2 = strrchr(was, ' '); *end = ' '; end = e2; }
+    char *slash = end;
+    for (int k = 0; slash && k < 2; k++)
+    {
+        if (k && slash > was) slash--;
+        while (slash > was && *slash != '/') slash--;
+        if (*slash != '/') slash = NULL;
+    }
+    if (!slash || (size_t)(end - slash) > nn) return false;
+    memcpy(name, slash + 1, (size_t)(end - slash - 1));
+    name[end - slash - 1] = 0;
+    return true;
+}
+static bool bootlogo_stamped(char *path, size_t n)
+{
+    char was[MAX_PATH + 64], now[MAX_PATH + 64], name[MAX_PATH];
+    return logo_noted(BOOTLOGO_STAMP, was, sizeof was, name, sizeof name) && pic_find(name, path, n, now, sizeof now) && !strcmp(now, was);
+}
+/* Nothing chosen, and the one shown so far, the first in its old folder, was moved into PIC_SHARED: it is the choice
+ * from now on. file: the note of the one shown; old: the setting beside this one, NULL for USB mode's, which has none */
+static void pic_adopt(const char *file, int own, const char *old, unsigned char *from, size_t n)
+{
+    char was[MAX_PATH + 64], name[MAX_PATH], path[MAX_PATH];
+    const char *in;
+    if (from[0] || (old && old[0]) || !logo_noted(file, was, sizeof was, name, sizeof name) || pic_dir_of(name, &in) != own ||
+        !pic_get(name, path, sizeof path, was, sizeof was) || strlen(PIC_SHARED) + strlen(in) + 11 > n) return;
+    if (old) pic_from_set((char *)from, n, old, PIC_SHARED, in);
+    else snprintf((char *)from, n, PIC_SHARED "/%s", in);
+    sl_log("pictures: %s was moved to " PIC_SHARED " and stays the one shown", in);
+    settings_save();
+}
+/* A GIF start picture stands on its first frame while the player starts (that time is the start's: a
+ * GIF stepped between its steps moved five times in two seconds and cost it 0.35 s), and plays once
+ * home is ready and the main loop runs: whole passes from its first frame, to its own clock, until
+ * SPLASH_GIF_LEAST_MS have been shown, never past SPLASH_GIF_MOST_MS; a tap sends it off at once.
+ * Then home shows. What lies under it is not drawn meanwhile (LVGL draws the screen under its top
+ * layer again for every frame, though none of it can be seen). */
+#define SPLASH_GIF_LEAST_MS 1500
+#define SPLASH_GIF_MOST_MS 2500
+#define SPLASH_GIF_DECODE_MS 40          /* a tick's most for frames passed over to keep time */
+static struct
+{
+    bool on;                             /* the picture is a GIF */
+    char path[MAX_PATH];
+    struct sl_gif *g;
+    int fd;
+    lv_timer_t *play;                    /* home is ready and it plays (splash_gif_tick) */
+    lv_obj_t *under;                     /* the screen hidden meanwhile */
+    uint32_t t0, due, decode_ms;         /* t0: the first tick, 0 before it */
+    int shown, passes;
+} splash_gif;
+static void splash_gif_stop(void)
+{
+    free(splash_gif.g);
+    splash_gif.g = NULL;
+    if (splash_gif.fd > 0) close(splash_gif.fd);
+    splash_gif.fd = 0;
+    splash_gif.on = false;
+    if (splash_gif.play) lv_timer_delete(splash_gif.play);
+    splash_gif.play = NULL;
+    if (splash_gif.under) lv_obj_remove_flag(splash_gif.under, LV_OBJ_FLAG_HIDDEN);
+    splash_gif.under = NULL;
+}
+/* the fitted picture, when it is the one in the folder now */
+static char bootlogo_drew[MAX_PATH + 48] = "the poster (never asked)";   /* what the splash drew, for the log */
+static bool bootlogo_load(void)
+{
+    char path[MAX_PATH];
+    bool gif = false;
+    if (!bootlogo_stamped(path, sizeof path))
+    {
+        strlcpy(bootlogo_drew, file_exists(BOOTLOGO_STAMP) ? "the poster (the picture fitted is not the one on the card now)" : "the poster (no picture fitted)", sizeof bootlogo_drew);
+        return false;
+    }
+    splash_gif_stop();
+    if (bootlogo_kind(strrchr(path, '/') ? strrchr(path, '/') + 1 : path, &gif) && gif)
+    {
+        strlcpy(splash_gif.path, path, sizeof splash_gif.path);
+        splash_gif.on = true;
+    }
+    int w, h;
+    uint16_t *px = bootlogo_read(BOOTLOGO_CACHE, &w, &h);
+    if (!px)
+    {
+        splash_gif.on = false;
+        snprintf(bootlogo_drew, sizeof bootlogo_drew, "the poster (the fitted copy of %s could not be read)", path);
+        return false;
+    }
     bootlogo_px = px;
-    bootlogo_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    bootlogo_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    bootlogo_dsc.header.w = w;
-    bootlogo_dsc.header.h = h;
-    bootlogo_dsc.header.stride = w * 2;
-    bootlogo_dsc.data = (const uint8_t *)px;
-    bootlogo_dsc.data_size = size;
+    bootlogo_dsc_set(&bootlogo_dsc, px, w, h);
+    snprintf(bootlogo_drew, sizeof bootlogo_drew, "%s, %d x %d", path, w, h);
     return true;
 }
 static void bootlogo_free(void)
 {
+    splash_gif_stop();
     free(bootlogo_px);
     bootlogo_px = NULL;
     memset(&bootlogo_dsc, 0, sizeof bootlogo_dsc);
 }
+/* A GIF as the start picture: its first frame, as it is (never scaled: one no larger than the screen),
+ * written as the fitted picture is. 1 done, -1 unreadable, -2 larger than the screen. Read here and not
+ * by the picture worker: one frame of at most the screen's size, once per new picture. */
+#include "sloppy_gif.h"
+/* a small file of ours, whole or not at all: written beside it, synced, moved over it */
+static bool bootlogo_put(const char *file, const void *a, size_t an, const void *b, size_t bn, const void *c, size_t cn)
+{
+    char tmp[MAX_PATH];
+    if (snprintf(tmp, sizeof tmp, "%s.new", file) >= (int)sizeof tmp) return false;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    bool ok = fd >= 0 && write(fd, a, an) == (ssize_t)an && (!bn || write(fd, b, bn) == (ssize_t)bn) && (!cn || write(fd, c, cn) == (ssize_t)cn);
+    if (fd >= 0)
+    {
+        fsync(fd);
+        if (close(fd) != 0) ok = false;
+    }
+    if (ok) ok = rename(tmp, file) == 0;
+    if (!ok) remove(tmp);
+    return ok;
+}
+static bool bootlogo_note(const char *stamp) { return bootlogo_put(BOOTLOGO_STAMP, stamp, strlen(stamp), NULL, 0, NULL, 0); }
+static int bootlogo_gif_fit(const char *path, const char *out)
+{
+    int fd = open(path, O_RDONLY), r = -1;
+    struct sl_gif *g = fd >= 0 ? malloc(sizeof *g) : NULL;
+    uint16_t *px = NULL;
+    if (g && sl_gif_open(g, fd) == 0)
+    {
+        if (g->w > W || g->h > H) r = -2;
+        else if ((px = calloc((size_t)g->w * g->h, 2)) != NULL && sl_gif_next(g, px) >= 0)
+        {
+            unsigned char hd[8] = { 'S', 'L', 'B', 'L', (unsigned char)(g->w & 255), (unsigned char)(g->w >> 8), (unsigned char)(g->h & 255), (unsigned char)(g->h >> 8) };
+            size_t size = (size_t)g->w * g->h * 2;
+            if (bootlogo_put(out, hd, 8, px, size, NULL, 0)) r = 1;
+        }
+    }
+    free(px);
+    free(g);
+    if (fd >= 0) close(fd);
+    return r;
+}
+static lv_timer_t *show_timer;           /* the send-off has begun (below) */
+static void splash_gif_done(void);
+/* the splash's GIF opened at its first frame, the one showing; false when it is not the file the
+ * fitted picture was made from any more */
+static bool splash_gif_open(void)
+{
+    splash_gif.fd = open(splash_gif.path, O_RDONLY);
+    splash_gif.g = splash_gif.fd > 0 ? malloc(sizeof *splash_gif.g) : NULL;
+    return splash_gif.g && sl_gif_open(splash_gif.g, splash_gif.fd) == 0 &&
+           splash_gif.g->w == (int)bootlogo_dsc.header.w && splash_gif.g->h == (int)bootlogo_dsc.header.h &&
+           sl_gif_next(splash_gif.g, bootlogo_px) >= 0;
+}
+/* The frame that is due, drawn over the last; frames whose time has passed are read and passed over
+ * while that is quick, else it plays slower than it was made. False when it has played enough. */
+static bool splash_gif_frame(uint32_t now)
+{
+    uint32_t t0 = sl_ms();
+    bool more = true;
+    do
+    {
+        int ms = sl_gif_next(splash_gif.g, bootlogo_px);
+        if (ms < 0)
+        {
+            /* a pass is over: another from the first frame, unless it was the only one */
+            splash_gif.passes++;
+            if (now - splash_gif.t0 >= SPLASH_GIF_LEAST_MS || splash_gif.g->frames < 2 || !sl_gif_rewind(splash_gif.g)) { more = false; break; }
+            memset(bootlogo_px, 0, bootlogo_dsc.data_size);
+            if ((ms = sl_gif_next(splash_gif.g, bootlogo_px)) < 0) { more = false; break; }
+        }
+        splash_gif.due += (uint32_t)ms;
+    } while ((int32_t)(now - splash_gif.due) >= 0 && sl_ms() - t0 < SPLASH_GIF_DECODE_MS);
+    splash_gif.decode_ms += sl_ms() - t0;
+    if ((int32_t)(sl_ms() - splash_gif.due) >= 0) splash_gif.due = sl_ms();
+    return more;
+}
+static void bootposter_keep(void);      /* below, after the poster itself */
 /* after the boot: a new picture fitted for the next one, a removed one forgotten */
 static int bootlogo_job;                 /* 0 to check, 1 fitting */
-static int bootlogo_last;                /* this start's try: 1 fitted, -1 could not be used */
+static int bootlogo_last;                /* for the tests, this start's try: 1 fitted, -1 could not be used, -2 a GIF larger than the screen */
 static char bootlogo_making[MAX_PATH + 64];
+/* The last two starts ended within a minute: a new picture is left for a later one. If opening it is what ends
+ * them, this start stays up and another can be chosen. */
+static bool logo_not_now(const char *what, const char *stamp)
+{
+    if (sl_trouble_start) sl_log("%s: %s left for another start, after two quick restarts", what, stamp);
+    return sl_trouble_start;
+}
 static void bootlogo_tick(lv_timer_t *t)
 {
     if (bootlogo_job == 1)
     {
         int r = sl_wall_poll();
         if (!r) return;
-        if (r > 0)
-        {
-            int fd = open(BOOTLOGO_STAMP, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-            if (fd >= 0) { if (write(fd, bootlogo_making, strlen(bootlogo_making)) < 0) {} close(fd); }
-        }
+        if (r > 0 && !bootlogo_note(bootlogo_making)) r = -1;
         sl_log("boot logo: %s %s", bootlogo_making, r > 0 ? "fitted for the next start" : "could not be read");
         bootlogo_last = r > 0 ? 1 : -1;
         bootlogo_job = 0;
@@ -9899,7 +10572,14 @@ static void bootlogo_tick(lv_timer_t *t)
         return;
     }
     char path[MAX_PATH], stamp[MAX_PATH + 64];
-    if (!bootlogo_source(path, sizeof path, stamp, sizeof stamp))
+    bootposter_keep();
+    bool have = bootlogo_source(path, sizeof path, stamp, sizeof stamp);
+    if (!have)
+    {
+        pic_adopt(BOOTLOGO_STAMP, 1, (const char *)global_settings.sloppy_bootlogo, global_settings.sloppy_start_from, sizeof global_settings.sloppy_start_from);
+        have = bootlogo_source(path, sizeof path, stamp, sizeof stamp);
+    }
+    if (!have)
     {
         int had = open(BOOTLOGO_STAMP, O_RDONLY);
         if (had >= 0)
@@ -9913,20 +10593,165 @@ static void bootlogo_tick(lv_timer_t *t)
         return;
     }
     if (bootlogo_stamp_is(stamp)) { bootlogo_settled = true; lv_timer_delete(t); return; }
+    if (logo_not_now("boot logo", stamp)) { bootlogo_settled = true; lv_timer_delete(t); return; }
     remove(BOOTLOGO_STAMP);              /* the old picture is not this one */
     mkdir(ROCKBOX_DIR "/gabagool");
+    bool gif = false;
+    if (bootlogo_kind(strrchr(path, '/') ? strrchr(path, '/') + 1 : path, &gif) && gif)
+    {
+        uint32_t t0 = sl_ms();
+        int r = bootlogo_gif_fit(path, BOOTLOGO_CACHE);
+        if (r > 0 && !bootlogo_note(stamp)) r = -1;
+        sl_log("boot logo: %s %s (GIF, %u ms)", stamp, r > 0 ? "its first frame kept for the next start" : r == -2 ? "is larger than the screen" : "could not be read",
+               (unsigned)(sl_ms() - t0));
+        bootlogo_last = r;
+        bootlogo_settled = true; lv_timer_delete(t);
+        return;
+    }
     if (sl_bootlogo_start(path, BOOTLOGO_CACHE, W, H) != SL_PIC_STARTED) return;   /* the worker is busy: again next tick */
     strlcpy(bootlogo_making, stamp, sizeof bootlogo_making);
     bootlogo_job = 1;
 }
 
-/* USB picture: the first picture in /USBlogo replaces the dog or plug in USB mode. Fitted like the boot
- * logo; read into memory before the computer takes the card, and let go when USB mode ends. */
+/* The copy inside the player: the first thing a start shows, before the card can be read, with a boot menu that
+ * has the program for it (start-picture.h). Kept the same as the fitted picture on the card, by a thread (the
+ * player's own storage is slow to write); with the switch off, the poster in use or nothing fitted, none is kept.
+ * And the light's level, so the start is as bright as the player was. */
+static const char *start_copy_dir = SP_DIR, *start_copy_tool = SP_TOOL;   /* the harness has its own */
+#ifdef SIMULATOR
+static const char *start_copy_card = "";     /* where the card is for the C library */
+static const char *start_copy_bad = "/nowhere";
+#else
+static const char *start_copy_card = "/data/mnt/sd_0", *start_copy_bad = SP_TMP_BAD;
+#endif
+static bool start_copy_can(void) { return !access(start_copy_tool, F_OK); }
+/* and made ready while the card still offers that boot menu, so the start right after its install has it */
+static bool start_copy_wanted(void) { struct sl_ota_status s; sl_ota_status(&s); return start_copy_can() || s.bm_brings_picture; }
+static bool early_off_file(void);        /* the switch, below */
+static void logo_again(void);            /* fitted again, and copied: below */
+static bool start_copy_due = true;       /* look again: a start, another picture, the switch */
+static volatile bool start_copy_going;
+static struct { uint16_t *px; int w, h, light; uint32_t src; bool drop, fresh; char gif[MAX_PATH + 32]; } start_copy_job;
+static uint32_t start_copy_still;       /* the picture last tried in this run */
+static void *start_copy_thread(void *arg)
+{
+    (void)arg;
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    nice(19);                            /* this thread only, on Linux: only what the music and the screen leave */
+#endif
+    if (start_copy_job.light)
+    {
+        int r = sp_light_put(start_copy_dir, start_copy_job.light);
+        if (r < 0) sl_log("boot logo: the light's level could not be kept for the start (%d)", r);
+    }
+    if (start_copy_job.px)
+    {
+        uint32_t t0 = sl_ms();
+        if (start_copy_job.fresh) { sp_copy_remove(start_copy_dir); sp_bad_done(); }
+        int r = sp_copy_put(start_copy_dir, start_copy_job.px, start_copy_job.w, start_copy_job.h, start_copy_job.src);
+        if (r != SP_SAME)
+            sl_log("boot logo: %s (%u ms)", r == SP_OK ? "kept inside the player for the first moment of a start"
+                   : r == SP_NO_ROOM ? "no room inside the player: a start begins with the logo" : "could not be kept inside the player: a start begins with the logo",
+                   (unsigned)(sl_ms() - t0));
+        if (r < 0 || !start_copy_job.gif[0]) sp_gif_remove(start_copy_dir);
+        else
+        {
+            t0 = sl_ms();
+            r = sp_gif_put(start_copy_dir, start_copy_job.gif, start_copy_job.w, start_copy_job.h, start_copy_job.src);
+            if (r != SP_SAME)
+                sl_log("boot logo: the GIF: %s (%u ms)", r == SP_OK ? "kept inside the player, moving from the first moment of a start"
+                       : r == SP_NO_ROOM ? "too large, or no room inside the player: its first frame stands at the start" : "could not be kept inside the player: its first frame stands at the start",
+                       (unsigned)(sl_ms() - t0));
+        }
+        free(start_copy_job.px);
+        start_copy_job.px = NULL;
+    }
+    else if (start_copy_job.drop) sp_copy_remove(start_copy_dir);
+    start_copy_going = false;
+    return NULL;
+}
+static int start_light_level(void)
+{
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    return backlight_hw_raw(global_settings.brightness);
+#else
+    return LV_CLAMP(1, global_settings.brightness, SP_LIGHT_MAX);
+#endif
+}
+static void start_copy_tick(lv_timer_t *t)
+{
+    static int light_seen, light_kept;
+    (void)t;
+    {   /* chosen otherwise than on its page: settings reset or brought back, a theme */
+        static char seen[sizeof global_settings.sloppy_bootlogo + sizeof global_settings.sloppy_start_from];
+        static bool know;
+        char now[sizeof seen];
+        snprintf(now, sizeof now, "%s/%s", (const char *)global_settings.sloppy_start_from, (const char *)global_settings.sloppy_bootlogo);
+        if (know && strcmp(seen, now)) logo_again();
+        strlcpy(seen, now, sizeof seen);
+        know = true;
+    }
+    if (start_copy_going || !start_copy_wanted()) return;
+    memset(&start_copy_job, 0, sizeof start_copy_job);
+    int light = start_light_level();
+    if (light == light_seen && light != light_kept) start_copy_job.light = light_kept = light;   /* settled, not half way through a drag */
+    light_seen = light;
+    if (start_copy_due && bootlogo_settled)
+    {
+        char path[MAX_PATH], stamp[MAX_PATH + 64];
+        start_copy_due = false;
+        if (!early_off_file() && bootlogo_source(path, sizeof path, stamp, sizeof stamp) && bootlogo_stamp_is(stamp))
+        {
+            bool gif = false;
+            const char *name = strrchr(path, '/');
+            start_copy_job.src = sp_source(stamp);
+            if (bootlogo_kind(name ? name + 1 : path, &gif) && gif)
+                snprintf(start_copy_job.gif, sizeof start_copy_job.gif, "%s%s", start_copy_card, path);
+            /* there already, and the start had nothing to say against it: not read again at every start */
+            if (sp_copy_is(start_copy_dir, start_copy_job.src) && access(start_copy_bad, F_OK) &&
+                (!gif || sp_gif_is(start_copy_dir, start_copy_job.src) || start_copy_still == start_copy_job.src)) start_copy_job.gif[0] = 0;
+            else
+            {
+                start_copy_job.px = bootlogo_read(BOOTLOGO_CACHE, &start_copy_job.w, &start_copy_job.h);
+                start_copy_job.drop = !start_copy_job.px;
+                start_copy_job.fresh = !access(start_copy_bad, F_OK);
+                start_copy_still = start_copy_job.src;   /* a GIF that can't be kept is tried once a start */
+            }
+        }
+        else start_copy_job.drop = true;
+    }
+    if (!start_copy_job.light && !start_copy_job.px && !start_copy_job.drop) return;
+    pthread_t th;
+    start_copy_going = true;
+    if (pthread_create(&th, NULL, start_copy_thread, NULL) == 0) pthread_detach(th);
+    else start_copy_thread(NULL);
+}
+static void start_copy_now(void) { start_copy_due = true; start_copy_tick(NULL); }
+/* On the way out: a picture just chosen is still being copied, or is next, and cut off the next start would show
+ * the logo. Waited for, not for ever: 0.3 s as a rule, over 3.5 s once on a test R1. */
+#define START_COPY_MOST_MS 6000
+static void start_copy_finish(uint32_t most)
+{
+    uint32_t t0 = sl_ms();
+    for (;;)
+    {
+        if (!start_copy_going && start_copy_due && bootlogo_settled) start_copy_tick(NULL);
+        if (!start_copy_going || sl_ms() - t0 >= most) break;
+        sleep(1);
+    }
+    if (sl_ms() - t0 > 50) sl_log("boot logo: the way out waited %u ms for the copy%s", (unsigned)(sl_ms() - t0), start_copy_going ? ", which is not done" : "");
+}
+static void start_copy_leave(void) { start_copy_finish(START_COPY_MOST_MS); }
+
+/* USB picture: your own in place of the dog or the plug in USB mode. sloppy_usb_from says which: "folder/name", or "*"
+ * for the dog or the plug (sloppy_usb_classic). Empty, nothing chosen yet: the first by name in /USBlogo, as before
+ * there was a choice. Fitted like the boot logo; read into memory before the computer takes the card, and let go when
+ * USB mode ends. */
 #define USBLOGO_CACHE ROCKBOX_DIR "/gabagool/usblogo.rgb565"
 #define USBLOGO_STAMP ROCKBOX_DIR "/gabagool/usblogo.src"
 const void *sl_usb_picture;
 int sl_usb_picture_w, sl_usb_picture_h;
-static bool usblogo_source(char *path, size_t n, char *stamp, size_t sn)
+static bool usblogo_first(char *path, size_t n, char *stamp, size_t sn)
 {
     char dir[MAX_PATH];
     snprintf(dir, sizeof dir, "%s/USBlogo", bootlogo_root);
@@ -9946,7 +10771,14 @@ static bool usblogo_source(char *path, size_t n, char *stamp, size_t sn)
     }
     closedir(d);
     if (!best[0] || snprintf(path, n, "%s/%s", dir, best) >= (int)n) return false;
-    return snprintf(stamp, sn, "%s %lld %lld", path, (long long)bi.size, (long long)bi.mtime) < (int)sn;
+    return snprintf(stamp, sn, "%s %lld %lld", path, (long long)bi.size, sp_second((long long)bi.mtime)) < (int)sn;
+}
+static bool usblogo_source(char *path, size_t n, char *stamp, size_t sn)
+{
+    const char *from = (const char *)global_settings.sloppy_usb_from, *in;
+    if (!strcmp(from, "*")) return false;
+    if (pic_dir_of(from, &in) >= 0) return pic_get(from, path, n, stamp, sn);   /* gone from there: the dog or the plug, never another */
+    return usblogo_first(path, n, stamp, sn);
 }
 static bool usblogo_stamp_is(const char *stamp)
 {
@@ -10009,18 +10841,146 @@ static void usblogo_tick(lv_timer_t *t)
         return;
     }
     char path[MAX_PATH], stamp[MAX_PATH + 64];
-    if (!usblogo_source(path, sizeof path, stamp, sizeof stamp))
+    bool have = usblogo_source(path, sizeof path, stamp, sizeof stamp);
+    if (!have)
+    {
+        pic_adopt(USBLOGO_STAMP, 3, NULL, global_settings.sloppy_usb_from, sizeof global_settings.sloppy_usb_from);
+        have = usblogo_source(path, sizeof path, stamp, sizeof stamp);
+    }
+    if (!have)
     {
         int had = open(USBLOGO_STAMP, O_RDONLY);
-        if (had >= 0) { close(had); remove(USBLOGO_CACHE); remove(USBLOGO_STAMP); sl_log("usb picture: the folder is empty"); }
+        if (had >= 0) { close(had); remove(USBLOGO_CACHE); remove(USBLOGO_STAMP); sl_log("usb picture: none now"); }
         lv_timer_delete(t);
         return;
     }
     if (usblogo_stamp_is(stamp)) { lv_timer_delete(t); return; }
+    if (logo_not_now("usb picture", stamp)) { lv_timer_delete(t); return; }
     remove(USBLOGO_STAMP);
     if (sl_bootlogo_start(path, USBLOGO_CACHE, W, H) != SL_PIC_STARTED) return;
     strlcpy(usblogo_making, stamp, sizeof usblogo_making);
     usblogo_job = 1;
+}
+/* and last the turn-off screen's: fitted when it is new, forgotten when there is none. A GIF is read as it is, then */
+static int offlogo_job;                  /* 0 to check, 1 fitting */
+static char offlogo_making[MAX_PATH + 64];
+static void offlogo_tick(lv_timer_t *t)
+{
+    if (!bootlogo_settled) return;
+    if (offlogo_job == 1)
+    {
+        int r = sl_wall_poll();
+        if (!r) return;
+        if (r > 0 && !bootlogo_put(OFFLOGO_STAMP, offlogo_making, strlen(offlogo_making), NULL, 0, NULL, 0)) r = -1;
+        sl_log("turn-off picture: %s %s", offlogo_making, r > 0 ? "fitted" : "could not be read");
+        offlogo_job = 0;
+        lv_timer_delete(t);
+        return;
+    }
+    char path[MAX_PATH], stamp[MAX_PATH + 64];
+    bool gif = false, have = offlogo_source(path, sizeof path, stamp, sizeof stamp);
+    if (!have)
+    {
+        pic_adopt(OFFLOGO_STAMP, 2, (const char *)global_settings.sloppy_offlogo, global_settings.sloppy_off_from, sizeof global_settings.sloppy_off_from);
+        have = offlogo_source(path, sizeof path, stamp, sizeof stamp);
+    }
+    if (!have || (bootlogo_kind(strrchr(path, '/') + 1, &gif) && gif))
+    {
+        remove(OFFLOGO_STAMP);
+        remove(OFFLOGO_CACHE);
+        lv_timer_delete(t);
+        return;
+    }
+    if (logo_stamp_is(OFFLOGO_STAMP, stamp)) { lv_timer_delete(t); return; }
+    if (logo_not_now("turn-off picture", stamp)) { lv_timer_delete(t); return; }
+    remove(OFFLOGO_STAMP);
+    mkdir(ROCKBOX_DIR "/gabagool");
+    if (sl_bootlogo_start(path, OFFLOGO_CACHE, W, H) != SL_PIC_STARTED) return;   /* the worker is busy: again next tick */
+    strlcpy(offlogo_making, stamp, sizeof offlogo_making);
+    offlogo_job = 1;
+}
+/* what a setting may name: the built-in one, the first in the folder, or a file that is in it */
+static bool logo_there(bool off, const char *chosen, const char *from)
+{
+    char path[MAX_PATH], stamp[MAX_PATH + 64];
+    from = pic_from(from, chosen);
+    if (from[0]) return pic_get(from, path, sizeof path, stamp, sizeof stamp);
+    return !chosen[0] || !strcmp(chosen, "*") || pic_get_in(off ? 2 : 1, chosen, path, sizeof path, stamp, sizeof stamp);
+}
+/* A theme chose other pictures, or a computer or Files changed those on the card: all looked at again, as after a start, once the worker has nothing to hand over */
+/* The choices also stand in a file of their own: 1.6.5 and older drop the settings they don't know at their first save.
+ * Read back only at the first start after one of those (sloppy_pics_kept is dropped too) and with no choice made since. */
+#define PICKS_FILE ROCKBOX_DIR "/gabagool/picture-choices.txt"
+#define PICK(key, f) { key, global_settings.f, sizeof global_settings.f }
+static const struct { const char *key; unsigned char *s; size_t n; } picks[] = {
+    PICK("start=", sloppy_bootlogo), PICK("startfrom=", sloppy_start_from), PICK("off=", sloppy_offlogo), PICK("offfrom=", sloppy_off_from),
+    PICK("usb=", sloppy_usb_from), PICK("homefrom=", sloppy_home_from), PICK("lockfrom=", sloppy_lock_from) };
+#define PICKS_MOST 1200
+static uint32_t picks_kept;                  /* what the file holds, as pic_mark has it */
+static void picks_tick(lv_timer_t *t)
+{
+    (void)t;
+    char b[PICKS_MOST];
+    int len = snprintf(b, sizeof b, "offscreen=%d\nclassic=%d\n", global_settings.sloppy_off_screen, global_settings.sloppy_usb_classic ? 1 : 0);
+    for (int i = 0; i < (int)ARRAYLEN(picks); i++) len += snprintf(b + len, sizeof b - len, "%s%s\n", picks[i].key, picks[i].s);
+    uint32_t now = pic_mark(b);
+    if (now == picks_kept) return;
+    mkdir(ROCKBOX_DIR "/gabagool");
+    if (bootlogo_put(PICKS_FILE, b, (size_t)len, NULL, 0, NULL, 0)) picks_kept = now;
+}
+static void picks_start(void)
+{
+    char b[PICKS_MOST];
+    int fd = open(PICKS_FILE, O_RDONLY);
+    ssize_t got = fd >= 0 ? read(fd, b, sizeof b - 1) : 0;
+    if (fd >= 0) close(fd);
+    b[got > 0 ? got : 0] = 0;
+    picks_kept = pic_mark(b);
+    if (!global_settings.sloppy_pics_kept)
+    {
+        bool none = global_settings.sloppy_off_screen == 1, usb = true;
+        for (int i = 0; i < (int)ARRAYLEN(picks); i++) if (picks[i].s[0]) none = false;
+        for (char *line = b, *next; none && *line; line = next)
+        {
+            next = line + strcspn(line, "\n");
+            if (*next) *next++ = 0;
+            if (!strcmp(line, "offscreen=0")) global_settings.sloppy_off_screen = 0;
+            if (!strncmp(line, "classic=", 8)) usb = (line[8] == '1') == (global_settings.sloppy_usb_classic != 0);   /* else it was chosen again there */
+            for (int i = 0; i < (int)ARRAYLEN(picks); i++)
+            {
+                size_t k = strlen(picks[i].key);
+                if (!strncmp(line, picks[i].key, k) && strlen(line + k) < picks[i].n && (usb || picks[i].s != global_settings.sloppy_usb_from))
+                    strcpy((char *)picks[i].s, line + k);
+            }
+        }
+        if (none && got > 0) sl_log("pictures: the choices from before the older version are back");
+        global_settings.sloppy_pics_kept = 1;
+        settings_save();
+    }
+    picks_tick(NULL);
+}
+static lv_timer_t *logo_again_due;
+static void logo_again_tick(lv_timer_t *t)
+{
+    if (!bootlogo_settled || offlogo_job || usblogo_job || !sl_wall_idle()) return;
+    logo_again_due = NULL;
+    bootlogo_settled = false;
+    bootlogo_last = 0;
+    start_copy_due = true;               /* and the copy inside the player, once it is fitted */
+    lv_timer_create(bootlogo_tick, 100, NULL);
+    lv_timer_create(offlogo_tick, 100, NULL);
+    lv_timer_create(usblogo_tick, 100, NULL);
+    lv_timer_delete(t);
+}
+static void logo_again(void) { if (!logo_again_due) logo_again_due = lv_timer_create(logo_again_tick, 300, NULL); }
+/* Files changed this: one of the pictures, or their folder? */
+static void logo_file_changed(const char *path)
+{
+    for (int i = 0; i < PIC_DIRS; i++)
+    {
+        const char *at = strcasestr(path, pic_dirs[i]);
+        if (at && at > path && at[-1] == '/') { logo_again(); return; }
+    }
 }
 static bool usblogo_have(void)
 {
@@ -10034,26 +10994,1364 @@ static const char *set_v_bootlogo(void)
     char path[MAX_PATH], stamp[MAX_PATH + 64];
     return bootlogo_source(path, sizeof path, stamp, sizeof stamp) ? "Your picture" : "Built-in";
 }
-static void bootlogo_page(void)
+/* Customization > Turn-off screen */
+static const char *set_v_offlogo(void)
 {
-    lv_obj_t *p, *body = page_new("Start picture", &p);
     char path[MAX_PATH], stamp[MAX_PATH + 64];
-    lv_obj_t *g = set_group(body, NULL);
-    if (!bootlogo_source(path, sizeof path, stamp, sizeof stamp))
-        set_info(g, LV_SYMBOL_IMAGE, 0x8a5cf0, "Built-in", NULL, false);
+    if (!global_settings.sloppy_off_screen) return "Off";
+    return offlogo_source(path, sizeof path, stamp, sizeof stamp) ? "Your picture" : "Built-in";
+}
+/* Two pages. The first shows every picture at once, small, a tick on the one in use: the built-in poster,
+ * then your pictures by name, from every folder they can be in (pic_dirs). A tap opens the second: that picture large, as it will fill the
+ * screen, a GIF playing; swipe (or tap the one peeking at a side) for the next, and Done uses the one
+ * showing and goes back. A JPG, PNG or BMP is fitted by the picture worker into a file of its own, which
+ * becomes the start picture's when it is chosen, so nothing is made twice; a GIF is read here and plays.
+ * What can't be used says why in place of Done. */
+static const lv_image_dsc_t splash_art_dsc;   /* the poster, below */
+/* The Turn-off screen's pages are the same (blp.off), their first the GabagoolOS goodbye. So are the ones for the
+ * home's and the lock screen's wallpaper (blp.wall): pictures cut to fill the screen, as sl_wall_start makes them,
+ * and first the one there is when it is none of these: a screenshot, or a file that has gone. And the USB mode
+ * screen's (blp.usb). Those two have pictures of the player's own among the files, before them (blp_own): the
+ * wallpapers, and the plug beside the dog. */
+#include "sloppy_tag.h"
+#ifndef BMPWIDTH_usbclassic              /* the tests have their own */
+#include "bitmaps/usblogo.h"
+#include "bitmaps/usbclassic.h"
+#endif
+static void tag_paint(uint16_t *px, int x0, int x1, int mid);
+#define BLP_MAX   60
+#define BLP_OWN   24                     /* and the player's own, at most: the plug, or the wallpapers */
+#define BLP_ALL   (BLP_MAX + BLP_OWN)
+#define BLP_W     252                    /* the screen, a little over half its size */
+#define BLP_H     420
+#define BLP_PREVIEW ROCKBOX_DIR "/gabagool/bootlogo-preview.rgb565"
+#define BLP_WALL_FIT ROCKBOX_DIR "/gabagool/bootlogo-wall.rgb565"
+#define BLP_GIF_FIT ROCKBOX_DIR "/gabagool/bootlogo-gif.rgb565"   /* its own: the worker may still be writing the other */
+enum { BLP_OPENING, BLP_SHOWN, BLP_UNREADABLE = -1, BLP_TOO_BIG = -2 };
+static struct
+{
+    /* the folder, as the first page read it */
+    char names[BLP_ALL][sizeof global_settings.sloppy_bootlogo];
+    uint8_t dir[BLP_ALL];                /* its folder, in pic_dirs; past them one of the player's own: a wallpaper's id, or the plug */
+    long long size[BLP_ALL];
+    uint32_t keys[BLP_ALL];              /* which file it is: its path, size and time, hashed */
+    bool off;                            /* the Turn-off screen's */
+    bool usb;                            /* the USB mode screen's */
+    int wall;                            /* a wallpaper: 1 home's, 2 the lock screen's */
+    int lo;                              /* the first cell: 1 when there is nothing but the files */
+    bool more;                           /* it holds more than BLP_MAX */
+    bool ours[BLP_ALL];                  /* one that came with GabagoolOS */
+    int own;                             /* the player's own among them, first */
+    int n;                               /* files, with those */
+    /* the second page */
+    lv_obj_t *page, *stage, *screen, *img, *side[2], *name, *dots, *count, *foot;
+    lv_obj_t *off_word;                  /* the goodbye's own words, in the frame */
+    int at;                              /* showing: 0 the poster, 1.. a file */
+    int state;
+    bool want, peek;                     /* Done, or the preview, was tapped while the picture was still opening */
+    lv_timer_t *timer;
+    int job;                             /* the worker: 0 idle, 1 wanted, 2 fitting */
+    int fitting;                         /* which one it is fitting (it may not be the one showing any more) */
+    uint16_t *px;
+    lv_image_dsc_t dsc;
+    struct sl_gif *gif;
+    int gif_fd;
+    uint32_t gif_due;                    /* on LVGL's clock, as its timers are */
+    bool moving;
+    int press_x, press_y;
+    bool dragged;                        /* this press went sideways */
+} blp;
+static void blp_forget(void)             /* the second page's part; the folder stays read */
+{
+    memset(&blp.page, 0, sizeof blp - offsetof(__typeof__(blp), page));
+    blp.gif_fd = -1;
+}
+/* The first page's small pictures: each a whole cell in one opaque picture, its corners and hairline in
+ * it, so a scroll only copies. The worker makes one once (sl_logo_thumb_start) and it is kept on the card
+ * under its key; a GIF's is a still. */
+#define BLG_W     ((SET_INNER - 2 * SL_GUTTER) / 3)
+#define BLG_H     (BLG_W * H / W)
+#define BLG_DIR   ROCKBOX_DIR "/gabagool/startthumbs"
+enum { BLG_NEED, BLG_READY, BLG_BAD };
+static struct
+{
+    lv_obj_t *page, *grid;
+    lv_obj_t *off_sw;                    /* the Turn-off screen's switch */
+    lv_obj_t *early, *early_sw;          /* Show my picture sooner: its card and switch */
+    struct { lv_obj_t *box, *img, *tick, *why; lv_image_dsc_t dsc; uint16_t *px; int state; } cell[BLP_ALL + 1];
+    int n;                               /* cells */
+    uint16_t *blank;                     /* a cell with no picture yet */
+    lv_image_dsc_t blank_dsc;
+    lv_color_t ground;                   /* the page's colour, which the corners are cut to */
+    lv_timer_t *timer;
+    int job;                             /* the cell the worker makes, or -1 */
+    bool hold;                           /* USB mode has the card */
+} blg = { .job = -1 };
+static bool blp_orphan;                  /* the worker's result waits for blp_collect_tick, nobody else's to take */
+static lv_obj_t *mn_pill(lv_obj_t *parent, const char *label, int w, int h, bool primary, lv_event_cb_t cb, void *ud);
+static char *blp_chosen(void) { return (char *)(blp.off ? global_settings.sloppy_offlogo : global_settings.sloppy_bootlogo); }
+static char *blp_from(void) { return (char *)(blp.off ? global_settings.sloppy_off_from : global_settings.sloppy_start_from); }
+static int blp_own_dir(void) { return blp.usb ? 3 : blp.off ? 2 : 1; }   /* the folder blp_chosen's names are in, in pic_dirs */
+static bool blp_own(int at) { return at >= 1 && at <= blp.own; }
+static int blp_wall_id(int at) { return blp.wall && blp_own(at) ? blp.dir[at - 1] - PIC_DIRS : -1; }   /* a wallpaper of the player's, or -1 */
+static uint32_t blp_ink(void) { return blp.off || blp.usb ? 0x000000 : 0x10161d; }   /* what is behind a picture there */
+static bool blp_source(char *path, size_t n, char *stamp, size_t sn) { return (blp.usb ? usblogo_source : blp.off ? offlogo_source : bootlogo_source)(path, n, stamp, sn); }
+/* the picture in use, as "folder/name"; false: none of a folder's */
+static bool blp_using(char *b, size_t n)
+{
+    char path[MAX_PATH], stamp[MAX_PATH + 64];
+    if (blp.wall)
+    {
+        bool lock = blp.wall == 2;
+        if (wall_set_id(lock) != WALL_CUSTOM) return false;
+        strlcpy(b, (const char *)(wall_own_of(lock) ? global_settings.sloppy_lock_from : global_settings.sloppy_home_from), n);
+        return b[0] != 0;
+    }
+    if ((blp.off && !global_settings.sloppy_off_screen) || !blp_source(path, sizeof path, stamp, sizeof stamp)) return false;
+    strlcpy(b, path + strlen(bootlogo_root) + 1, n);
+    return true;
+}
+/* Two files of one size: the same picture? A BMP is compared whole: two of one shape are of one size, and much of both may
+ * be the same black. The other kinds are packed, and differ all through: eight places say so. What was found out is
+ * remembered, so a page opened again reads none of it. */
+static bool blp_same(const char *a, uint32_t ka, const char *b, uint32_t kb, long long size)
+{
+    static struct { uint32_t a, b; bool same; } known[BLP_MAX];
+    static int next;
+    static char x[8192], y[8192];
+    for (int i = 0; i < BLP_MAX; i++) if (known[i].a == ka && known[i].b == kb && ka) return known[i].same;
+    const char *kind = strrchr(a, '.');
+    long long step = kind && !strcasecmp(kind, ".bmp") ? (long long)sizeof x : LV_MAX((long long)sizeof x, size / 8);
+    int fa = open(a, O_RDONLY), fb = open(b, O_RDONLY);
+    bool same = fa >= 0 && fb >= 0, read_all = same;
+    for (long long at = 0; same && at < size; at += step)
+    {
+        if (at + step >= size) at = LV_MAX(at, size - (long long)sizeof x);     /* the end too */
+        ssize_t n = lseek(fa, (off_t)at, SEEK_SET) == (off_t)at && lseek(fb, (off_t)at, SEEK_SET) == (off_t)at ? read(fa, x, sizeof x) : -1;
+        if (n <= 0 || read(fb, y, sizeof y) != n) { same = read_all = false; break; }
+        same = !memcmp(x, y, (size_t)n);
+    }
+    if (fa >= 0) close(fa);
+    if (fb >= 0) close(fb);
+    if (read_all)
+    {
+        known[next].a = ka; known[next].b = kb; known[next].same = same;
+        next = (next + 1) % BLP_MAX;
+    }
+    return same;
+}
+static bool blp_path(int at, char *path, size_t n)
+{
+    return at >= 1 && at <= blp.n && !blp_own(at) && snprintf(path, n, "%s/%s/%s", bootlogo_root, pic_dirs[blp.dir[at - 1]], blp.names[at - 1]) < (int)n;
+}
+/* One list of all the folders, nothing in them touched: the first BLP_MAX, whatever order the card gives them in, your
+ * own by name, then the GIFs that came with GabagoolOS; more says there are others. The same picture in two folders is
+ * there once: as the one in use when one of them is, else as the one in the page's own folder, which an older version
+ * finds too. The one in use is always there, whatever its name. */
+static void blp_list(void)
+{
+    char dir[MAX_PATH], id[MAX_PATH + 64], file[MAX_PATH], other[MAX_PATH], now[MAX_PATH] = "";
+    int unusable = 0;
+    static char list[4096];
+    blp.n = blp.own = 0;
+    blp.more = false;
+    struct { char name[sizeof blp.names[0]]; uint32_t key; long long size; uint8_t dir; bool ours; } used = { .name = "" };
+    sg_read(list, sizeof list);
+    blp_using(now, sizeof now);
+    for (int f = 0; f < PIC_DIRS; f++)
+    {
+        snprintf(dir, sizeof dir, "%s/%s", bootlogo_root, pic_dirs[f]);
+        DIR *d = opendir(dir);
+        if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d)))
+        {
+            if (!bootlogo_kind(e->d_name, NULL)) continue;
+            if (strlen(e->d_name) >= sizeof blp.names[0]) { unusable++; continue; }   /* the setting could not keep it */
+            struct dirinfo info = dir_get_info(d, e);
+            if ((info.attribute & ATTR_DIRECTORY) || info.size <= 0) continue;
+            snprintf(file, sizeof file, "%s/%s", dir, e->d_name);
+            snprintf(id, sizeof id, "%s %lld %lld", file, (long long)info.size, sp_second((long long)info.mtime));
+            uint32_t k = 2166136261u;
+            for (const char *c = id; *c; c++) k = (k ^ (unsigned char)*c) * 16777619u;
+            bool in_use = !strcmp(file + strlen(bootlogo_root) + 1, now), ours = f < 2 && sg_ours(list, e->d_name, (long long)info.size);   /* one in Offlogo was put there by the owner */
+            if (in_use)
+            {
+                strlcpy(used.name, e->d_name, sizeof used.name);
+                used.key = k; used.size = (long long)info.size; used.dir = (uint8_t)f; used.ours = ours;
+            }
+            int twin = -1;
+            for (int i = 0; i < blp.n && twin < 0; i++)
+                if (blp.dir[i] != f && blp.size[i] == (long long)info.size && snprintf(other, sizeof other, "%s/%s/%s", bootlogo_root, pic_dirs[blp.dir[i]], blp.names[i]) < (int)sizeof other &&
+                    blp_same(file, k, other, blp.keys[i], blp.size[i])) twin = i;
+            if (twin >= 0)
+            {
+                snprintf(id, sizeof id, "%s/%s", pic_dirs[blp.dir[twin]], blp.names[twin]);
+                if (!in_use && (blp.wall || f != blp_own_dir() || !strcmp(id, now))) continue;
+                strlcpy(blp.names[twin], e->d_name, sizeof blp.names[0]);
+                blp.dir[twin] = (uint8_t)f;
+                blp.keys[twin] = k;
+                continue;
+            }
+            int at = blp.n;
+            while (at > 0 && (ours != blp.ours[at - 1] ? !ours : strcasecmp(e->d_name, blp.names[at - 1]) < 0)) at--;
+            if (blp.n == BLP_MAX) blp.more = true;
+            else blp.n++;
+            if (at >= BLP_MAX) continue;
+            for (int i = blp.n - 1; i > at; i--)
+            {
+                memcpy(blp.names[i], blp.names[i - 1], sizeof blp.names[0]);
+                blp.keys[i] = blp.keys[i - 1];
+                blp.ours[i] = blp.ours[i - 1];
+                blp.dir[i] = blp.dir[i - 1];
+                blp.size[i] = blp.size[i - 1];
+            }
+            blp.ours[at] = ours;
+            strlcpy(blp.names[at], e->d_name, sizeof blp.names[0]);
+            blp.keys[at] = k;
+            blp.dir[at] = (uint8_t)f;
+            blp.size[at] = (long long)info.size;
+        }
+        closedir(d);
+    }
+    bool there = !used.name[0];
+    for (int i = 0; i < blp.n && !there; i++) there = blp.dir[i] == used.dir && !strcmp(blp.names[i], used.name);
+    if (!there)                          /* it comes after all of these by name: the last place is its */
+    {
+        int i = blp.n - 1;
+        strlcpy(blp.names[i], used.name, sizeof blp.names[0]);
+        blp.keys[i] = used.key; blp.size[i] = used.size; blp.dir[i] = used.dir; blp.ours[i] = used.ours;
+    }
+    /* the player's own, before them all */
+    uint8_t own[BLP_OWN];
+    int m = 0;
+    if (blp.usb) own[m++] = 0;
+    for (int i = 0; blp.wall && i <= WALL_LAST && m < BLP_OWN; i++)
+        if (i != WALL_CUSTOM && i != WALL_COLOR && wall_offered(i, blp.wall == 2)) own[m++] = (uint8_t)i;
+    if (m)
+    {
+        memmove(blp.names[m], blp.names[0], (size_t)blp.n * sizeof blp.names[0]);
+        memmove(&blp.keys[m], &blp.keys[0], (size_t)blp.n * sizeof blp.keys[0]);
+        memmove(&blp.size[m], &blp.size[0], (size_t)blp.n * sizeof blp.size[0]);
+        memmove(&blp.dir[m], &blp.dir[0], (size_t)blp.n * sizeof blp.dir[0]);
+        memmove(&blp.ours[m], &blp.ours[0], (size_t)blp.n * sizeof blp.ours[0]);
+        for (int i = 0; i < m; i++)
+        {
+            blp.names[i][0] = 0;
+            blp.dir[i] = PIC_DIRS + own[i];
+            blp.size[i] = 0;
+            blp.ours[i] = false;
+            snprintf(id, sizeof id, "2 %d %x %x", own[i], own[i] < 5 ? (unsigned)C_BG : 0, own[i] < 5 ? (unsigned)C_ACCENT : 0);   /* the drawn ones are in the theme's colours */
+            blp.keys[i] = page_name(id);
+        }
+        blp.own = m;
+        blp.n += m;
+    }
+    if (blp.more) sl_log("boot logo: more than %d pictures in the folders: the first by name are listed", BLP_MAX);
+    if (unusable) sl_log("boot logo: %d pictures not listed: their names are too long to keep", unusable);
+}
+static bool blp_is_gif(int at) { bool gif = false; return at >= 1 && at <= blp.n && !blp_own(at) && bootlogo_kind(blp.names[at - 1], &gif) && gif; }
+/* is this the one shown there now? */
+static bool blp_in_use(int at)
+{
+    char now[MAX_PATH], mine[MAX_PATH];
+    int id = blp_wall_id(at);
+    if (id >= 0) return wall_set_id(blp.wall == 2) == id && wallpaper_id(blp.wall == 2) == id;
+    if (blp.wall ? wall_set_id(blp.wall == 2) != WALL_CUSTOM : blp.off && !global_settings.sloppy_off_screen) return false;
+    if (at < 1 || at > blp.n)
+    {
+        for (int i = 1; blp.wall && i <= blp.n; i++) if (blp_in_use(i)) return false;
+        return at == 0 && (blp.wall || (!blp_using(now, sizeof now) && !(blp.usb && global_settings.sloppy_usb_classic)));
+    }
+    if (!blp_using(now, sizeof now)) return blp_own(at) && global_settings.sloppy_usb_classic;
+    if (blp_own(at)) return false;
+    snprintf(mine, sizeof mine, "%s/%s", pic_dirs[blp.dir[at - 1]], blp.names[at - 1]);
+    return !strcmp(mine, now);
+}
+/* a wallpaper's cell 0: your picture as it is, when no file here is the one it was made of */
+static bool blp_kept(void)
+{
+    int k = wall_own_of(blp.wall == 2);
+    const char *from = (const char *)(k ? global_settings.sloppy_lock_from : global_settings.sloppy_home_from);
+    char mine[MAX_PATH];
+    for (int i = blp.own; i < blp.n; i++)
+    {
+        snprintf(mine, sizeof mine, "%s/%s", pic_dirs[blp.dir[i]], blp.names[i]);
+        if (!strcmp(mine, from)) return false;
+    }
+    return file_exists(wall_own_file[k]);
+}
+static void blp_let_go(void)
+{
+    if (blp.img) lv_image_set_src(blp.img, NULL);
+    free(blp.px);
+    blp.px = NULL;
+    free(blp.gif);
+    blp.gif = NULL;
+    if (blp.gif_fd >= 0) close(blp.gif_fd);
+    blp.gif_fd = -1;
+    blp.moving = false;
+}
+static void blp_done_cb(lv_event_t *e);
+static void blg_refresh(void);
+/* Show my picture sooner: the boot menu (from 1.6.6) puts the picture up itself, seconds before GabagoolOS runs. The
+ * switch says what is so, never what was asked for: on only when the menu running does it and BOOTPIC_OFF, which
+ * that menu reads, is not there. Turned on without that menu, it stays off and the install is asked about. */
+#define BOOTPIC_OFF ROCKBOX_DIR "/gabagool/bootpicture.off"
+static bool early_can(void) { struct sl_ota_status s; sl_ota_status(&s); return s.bm_picture && start_copy_can(); }
+static bool early_off_file(void)
+{
+    int fd = open(BOOTPIC_OFF, O_RDONLY);
+    if (fd >= 0) close(fd);
+    return fd >= 0;
+}
+/* a card and a player that both lack such a menu have nothing to switch: the card is not there */
+static bool early_there(void) { struct sl_ota_status s; sl_ota_status(&s); return early_can() || s.bm_brings_picture; }
+static bool early_on(void) { return early_can() && !early_off_file(); }
+static int early_now(void) { return !early_can() ? 0 : early_off_file() ? 1 : 2; }
+static bool early_file(bool on)          /* and the copy inside the player with it: a start reads that one first */
+{
+    if (on) { remove(BOOTPIC_OFF); if (early_off_file()) return false; }
     else
     {
-        const char *name = strrchr(path, '/');
-        const char *when = bootlogo_stamp_is(stamp) ? "Shows from now on"
-                         : bootlogo_last < 0 ? "Couldn't use it. Try a smaller picture, under 2000 pixels on its longest side"
-                         : "Shows from the next start";
-        set_info(g, LV_SYMBOL_IMAGE, 0x8a5cf0, name ? name + 1 : path, NULL, false);
-        opt_note(body, when);            /* its own line: a row's second line is cut short */
+        mkdir(ROCKBOX_DIR "/gabagool");
+        int fd = open(BOOTPIC_OFF, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0 || close(fd) != 0) return false;
     }
-    opt_note(body, "Put a picture (JPG, PNG or BMP) in a folder called Bootlogo at the top of the card. "
-                   "It shows while GabagoolOS starts. Empty the folder to go back to the built-in picture.");
+    start_copy_now();
+    return true;
+}
+static void early_sheet_cb(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    acts_close();
+    if (!k) return;                      /* Not now: the switch never left off */
+    remove(BOOTPIC_OFF);                 /* one turned off with an earlier boot menu */
+    up_bm_go();
+}
+static void early_switch(int v)
+{
+    if (early_can())
+    {
+        if (!early_file(v)) toast_warn("Couldn't write to the card");
+        else
+        {
+            sl_log("boot logo: from power-on: %s", v ? "on" : "off");
+            toast("You'll see this at the next restart");
+        }
+    }
+    else if (v)
+    {
+        struct sl_ota_status s;
+        sl_ota_status(&s);
+        if (s.bm == SL_OTA_BM_NONE) toast_warn("The boot menu isn't on the card. Install the update again.");
+        else if (battery_level() < SL_OTA_BM_BATTERY) toast_warn("Charge to 50% first.");
+        else
+        {
+            acts_begin();
+            lyr_sheet_head("Show your picture sooner?", "The player restarts and installs its new boot menu. It takes about a minute. Keep the card in and don't turn it off.");
+            acts_row_cb(LV_SYMBOL_DOWNLOAD, "Install and restart", early_sheet_cb, 1);
+            acts_row_cb(LV_SYMBOL_CLOSE, "Not now", early_sheet_cb, 0);
+            acts_show();
+        }
+    }
+    if (blg.early_sw) lv_obj_set_state(blg.early_sw, LV_STATE_CHECKED, early_on());
+}
+/* a picture's name as it is shown: without the kind of file it is */
+static void blp_called(int at, char *b, size_t n)
+{
+    if (blp_wall_id(at) >= 0) { strlcpy(b, sl_tr(wall_names[blp_wall_id(at)]), n); return; }
+    if (blp.usb && at <= 1) { strlcpy(b, sl_tr(at ? "Classic" : "Gabagool"), n); return; }
+    if (at == 0) { strlcpy(b, sl_tr(blp.wall ? "Your picture" : blp.off ? "GabagoolOS goodbye" : "GabagoolOS poster"), n); return; }
+    strlcpy(b, blp.names[at - 1], n);
+    char *x = strrchr(b, '.');
+    if (x && x > b) *x = 0;
+}
+/* under the picture: its name, a dot for each with its own lit, then Done or why not */
+static void blp_words(void)
+{
+    char b[160];
+    blp_called(blp.at, b, sizeof b);
+    lv_label_set_text(blp.name, b);
+    for (int i = blp.lo; blp.dots && i <= blp.n; i++)
+        lv_obj_set_style_bg_color(lv_obj_get_child(blp.dots, i - blp.lo), lv_color_hex(i == blp.at ? C_TEXT : C_DIM), 0);
+    if (blp.count) lv_label_set_text_fmt(blp.count, "%d / %d", blp.at - blp.lo + 1, blp.n - blp.lo + 1);
+    lv_obj_clean(blp.foot);
+    const char *why = blp.state == BLP_TOO_BIG ? "This GIF is larger than the screen (480 x 800), so it can't be used."
+                    : blp.state == BLP_UNREADABLE ? (blp_is_gif(blp.at) ? "GabagoolOS can't read this picture"
+                                                                        : "Couldn't use it. Try a smaller picture, under 2000 pixels on its longest side")
+                    : NULL;
+    if (why)
+    {
+        lv_obj_t *l = text(blp.foot, why, &ss_regular_18, C_SUB);
+        lv_obj_set_width(l, SET_INNER - 2 * SL_INSET);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_center(l);
+    }
+    else lv_obj_center(mn_pill(blp.foot, "Done", SET_INNER, 56, true, blp_done_cb, NULL));
+}
+/* the picture in the frame: as a start draws it, in the middle of the screen, at the frame's scale. USB mode never enlarges one */
+static void blp_picture(const lv_image_dsc_t *d)
+{
+    lv_image_set_src(blp.img, d);
+    lv_image_set_scale(blp.img, (d && !blp.usb ? bootlogo_zoom(d->header.w, d->header.h) : 256) * BLP_W / W);
+    lv_obj_center(blp.img);
+    hidden_if_changed(blp.img, d == NULL);
+}
+static const lv_image_dsc_t *blg_small(int i) { return i >= 0 && i < blg.n && blg.cell[i].state == BLG_READY ? &blg.cell[i].dsc : NULL; }
+/* the small one of the picture still opening, the size of the frame */
+static void blp_meanwhile(void)
+{
+    blp_picture(blg_small(blp.at));
+    lv_image_set_scale(blp.img, 256 * BLP_W / BLG_W);
+}
+/* the ones peeking at the sides, small, dimmed: there when there is one that way */
+static void blp_sides(void)
+{
+    for (int k = 0; k < 2; k++)
+    {
+        int i = blp.at + (k ? 1 : -1);
+        const lv_image_dsc_t *d = blg_small(i);
+        lv_image_set_src(blp.side[k], d ? d : &blg.blank_dsc);
+        hidden_if_changed(blp.side[k], i < blp.lo || i > blp.n);
+    }
+}
+/* a wallpaper as made, or the one kept: its pixels, the screen's size */
+static uint16_t *blp_wall_px(const char *file)
+{
+    int fd = open(file, O_RDONLY);
+    uint16_t *px = fd >= 0 ? malloc(WALL_PX * 2) : NULL;
+    if (px && !wall_raw_read(fd, px)) { free(px); px = NULL; }
+    if (fd >= 0) close(fd);
+    return px;
+}
+/* one of the player's own, the screen's size. Nexus live stands still: its preview moves */
+static uint16_t *blp_wall_own_px(int id)
+{
+    if (id >= WALL_CARD)
+    {
+        char path[96];
+        snprintf(path, sizeof path, WALL_CARD_DIR "%s.rgb565", wall_card_file[id - WALL_CARD]);
+        return blp_wall_px(path);
+    }
+    uint16_t *px = malloc(WALL_PX * 2);
+    if (!px) return NULL;
+    if (id >= 5) { memcpy(px, wallpaper_image(id, false)->data, WALL_PX * 2); return px; }
+    lv_draw_buf_t *buf = lv_draw_buf_create(W, H, LV_COLOR_FORMAT_RGB565, 0);
+    if (!buf) { free(px); return NULL; }
+    lv_layer_t layer;
+    lv_area_t all = { 0, 0, W - 1, H - 1 };
+    wallpaper_layer(&layer, buf);
+    wallpaper_rect(&layer, 0, 0, W - 1, H - 1, C_BG, LV_OPA_COVER, 0);
+    wallpaper_draw_id(&layer, &all, id, false);
+    wallpaper_layer_finish(&layer);
+    for (int y = 0; y < H; y++) memcpy(px + y * W, buf->data + (size_t)y * buf->header.stride, W * 2);
+    lv_draw_buf_destroy(buf);
+    return px;
+}
+static bool blp_gif_large(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    struct sl_gif *g = fd >= 0 ? malloc(sizeof *g) : NULL;
+    bool large = g && sl_gif_open(g, fd) == 0 && (g->w > W || g->h > H);
+    free(g);
+    if (fd >= 0) close(fd);
+    return large;
+}
+/* a copy of the dog, or of the plug with its see-through colour made black: as gui/usb_screen.c draws them */
+static uint16_t *usb_builtin(bool plug, int *w, int *h)
+{
+    const struct bitmap *b = plug ? &bm_usbclassic : &bm_usblogo;
+    const int n = b->width * b->height;
+    uint16_t *px = malloc((size_t)n * 2);
+    if (px) memcpy(px, b->data, (size_t)n * 2);
+    for (int i = 0; px && plug && i < n; i++) if (px[i] == 0xf81f) px[i] = 0;
+    *w = b->width;
+    *h = b->height;
+    return px;
+}
+static void blp_show(int at)
+{
+    char path[MAX_PATH];
+    blp_let_go();
+    blp.at = at;
+    blp.want = blp.peek = false;
+    blp.state = BLP_SHOWN;
+    if (blp.off_word) hidden_if_changed(blp.off_word, at != 0);
+    if (at == 0 && blp.wall)
+    {
+        if ((blp.px = blp_wall_px(wall_own_file[wall_own_of(blp.wall == 2)])) != NULL) bootlogo_dsc_set(&blp.dsc, blp.px, W, H);
+        else blp.state = BLP_UNREADABLE;
+        blp_picture(blp.px ? &blp.dsc : NULL);
+    }
+    else if (at == 0 && blp.off)
+    {
+        /* its lettering, at the frame's scale and never enlarged */
+        if ((blp.px = malloc(SL_TAG_W * SL_TAG_H * sizeof *blp.px)) != NULL)
+        {
+            tag_paint(blp.px, 0, SL_TAG_W - 1, -SL_TAG_W);
+            bootlogo_dsc_set(&blp.dsc, blp.px, SL_TAG_W, SL_TAG_H);
+            blp_picture(&blp.dsc);
+            lv_image_set_scale(blp.img, 256 * BLP_W / W);
+            lv_obj_align(blp.img, LV_ALIGN_CENTER, 0, -14);
+        }
+        else blp_picture(NULL);
+    }
+    else if (blp_wall_id(at) >= 0)
+    {
+        if ((blp.px = blp_wall_own_px(blp_wall_id(at))) != NULL) bootlogo_dsc_set(&blp.dsc, blp.px, W, H);
+        else blp.state = BLP_UNREADABLE;
+        blp_picture(blp.px ? &blp.dsc : NULL);
+    }
+    else if (blp.usb && at <= 1)
+    {
+        int w, h;
+        if ((blp.px = usb_builtin(at == 1, &w, &h)) != NULL) bootlogo_dsc_set(&blp.dsc, blp.px, w, h);
+        else blp.state = BLP_UNREADABLE;
+        blp_picture(blp.px ? &blp.dsc : NULL);
+    }
+    else if (at == 0) blp_picture(&splash_art_dsc);
+    else if (!blp_path(at, path, sizeof path)) { blp.state = BLP_UNREADABLE; blp_picture(NULL); }
+    else if ((blp.wall || blp.usb) && blp_is_gif(at) && blp_gif_large(path)) { blp.state = BLP_TOO_BIG; blp_picture(NULL); }
+    else if (!blp.wall && !blp.usb && blp_is_gif(at))
+    {
+        blp.gif_fd = open(path, O_RDONLY);
+        blp.gif = blp.gif_fd >= 0 ? malloc(sizeof *blp.gif) : NULL;
+        blp.state = BLP_UNREADABLE;
+        if (blp.gif && sl_gif_open(blp.gif, blp.gif_fd) == 0)
+        {
+            if (blp.gif->w > W || blp.gif->h > H) blp.state = BLP_TOO_BIG;
+            else if ((blp.px = calloc((size_t)blp.gif->w * blp.gif->h, 2)) != NULL)
+            {
+                int ms = sl_gif_next(blp.gif, blp.px);
+                if (ms >= 0)
+                {
+                    blp.state = BLP_SHOWN;
+                    blp.gif_due = lv_tick_get() + (uint32_t)ms;
+                    blp.moving = true;       /* until its second frame says there is none */
+                    bootlogo_dsc_set(&blp.dsc, blp.px, blp.gif->w, blp.gif->h);
+                }
+            }
+        }
+        if (blp.state != BLP_SHOWN) blp_let_go();
+        blp_picture(blp.state == BLP_SHOWN ? &blp.dsc : NULL);
+    }
+    else
+    {
+        blp.state = BLP_OPENING;         /* the worker's: blp_tick; its small one meanwhile */
+        if (blp.job == 0) blp.job = 1;
+        blp_meanwhile();
+    }
+    blp_words();
+    blp_sides();
+}
+static bool blp_use(void);
+static void pv_logo_cb(lv_event_t *e);       /* sloppy_preview.inc */
+static void blp_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (pv_shown()) return;
+    char path[MAX_PATH];
+    if (blp.moving && blp.gif && (int32_t)(lv_tick_get() - blp.gif_due) >= 0)
+    {
+        int ms = sl_gif_next(blp.gif, blp.px);
+        if (ms < 0)
+        {
+            /* the last frame: round again, unless it was the only one */
+            if (blp.gif->frames < 2 || !sl_gif_rewind(blp.gif)) blp.moving = false;
+            else ms = sl_gif_next(blp.gif, blp.px);
+        }
+        if (blp.moving && ms >= 0)
+        {
+            blp.gif_due = lv_tick_get() + (uint32_t)LV_MAX(ms, 60);
+            lv_image_cache_drop(&blp.dsc);
+            lv_obj_invalidate(blp.img);
+        }
+        else blp.moving = false;
+    }
+    if (blp.job == 2)
+    {
+        int r = sl_wall_poll();
+        if (!r) return;
+        blp.job = 0;
+        if (blp.fitting != blp.at) { if (blp.state == BLP_OPENING) blp.job = 1; return; }   /* moved on while it worked */
+        int w = W, h = H;
+        if (r > 0 && (blp.px = blp.wall ? blp_wall_px(BLP_WALL_FIT) : bootlogo_read(BLP_PREVIEW, &w, &h)) != NULL)
+        {
+            bootlogo_dsc_set(&blp.dsc, blp.px, w, h);
+            blp.state = BLP_SHOWN;
+            blp_picture(&blp.dsc);
+        }
+        else { blp.state = BLP_UNREADABLE; blp_picture(NULL); }
+        blp_words();
+        if (blp.want) blp_done_cb(NULL);
+        else if (blp.peek) pv_logo_cb(NULL);
+        return;
+    }
+    if (blp.job == 1 && !blp_orphan && !blg.hold && bootlogo_settled && blp_path(blp.at, path, sizeof path))
+    {
+        mkdir(ROCKBOX_DIR "/gabagool");
+        int rc = blp.wall ? sl_wall_start(path, BLP_WALL_FIT, W, H) : sl_bootlogo_start(path, BLP_PREVIEW, W, H);
+        if (rc == SL_PIC_BUSY) return;   /* another picture is being made: again next tick */
+        blp.job = 0;
+        if (rc == SL_PIC_STARTED) { blp.job = 2; blp.fitting = blp.at; }
+        else { blp.state = BLP_UNREADABLE; blp_picture(NULL); blp_words(); }
+    }
+}
+/* the one showing is the start's (or the turn-off's) from now on; false: it could not be, and it says so */
+/* the USB mode screen's */
+static bool blp_use_usb(void)
+{
+    char path[MAX_PATH], stamp[MAX_PATH + 64], old[sizeof global_settings.sloppy_usb_from];
+    char *from = (char *)global_settings.sloppy_usb_from;
+    strlcpy(old, from, sizeof old);
+    if (blp.at <= 1)
+    {
+        strlcpy(from, "*", sizeof old);
+        global_settings.sloppy_usb_classic = blp.at == 1;
+    }
+    else
+    {
+        snprintf(from, sizeof old, "%s/%s", pic_dirs[blp.dir[blp.at - 1]], blp.names[blp.at - 1]);
+        int fd = open(BLP_PREVIEW, O_RDONLY);
+        bool ok = fd >= 0 && usblogo_source(path, sizeof path, stamp, sizeof stamp);
+        if (fd >= 0) close(fd);
+        if (ok)
+        {
+            remove(USBLOGO_STAMP);       /* never the old one's note beside the new picture */
+            ok = rename(BLP_PREVIEW, USBLOGO_CACHE) == 0 && bootlogo_put(USBLOGO_STAMP, stamp, strlen(stamp), NULL, 0, NULL, 0);
+        }
+        if (!ok)
+        {
+            strlcpy(from, old, sizeof old);
+            toast_warn("GabagoolOS can't read this picture");
+            return false;
+        }
+    }
+    sl_log("usb picture: chosen: %s", from[0] != '*' ? from : blp.at ? "the plug" : "the dog");
+    if (settings_save() != 0) toast_warn("Could not save settings");
+    else toast("Shows the next time you connect to a computer");
+    return true;
+}
+static bool blp_use(void)
+{
+    char path[MAX_PATH], stamp[MAX_PATH + 64];
+    if (blp.state != BLP_SHOWN) return false;
+    if (blp.wall)
+    {
+        bool lock = blp.wall == 2;
+        if (blp_wall_id(blp.at) >= 0) { wallpaper_use(lock, blp_wall_id(blp.at)); return true; }
+        if (blp.at > 0 && !(blp_path(blp.at, path, sizeof path) && wall_own_put(BLP_WALL_FIT, path + strlen(bootlogo_root), lock)))
+        {
+            toast_warn(wall_no_room ? "Not enough space on the card" : "GabagoolOS can't make a wallpaper of this picture");
+            return false;
+        }
+        sl_log("wallpaper: chosen for the %s: %s", lock ? "lock screen" : "home", blp.at ? blp.names[blp.at - 1] : "the one kept");
+        wallpaper_use(lock, WALL_CUSTOM);
+        return true;
+    }
+    if (blp.usb) return blp_use_usb();
+    const char *cache = blp.off ? OFFLOGO_CACHE : BOOTLOGO_CACHE, *note = blp.off ? OFFLOGO_STAMP : BOOTLOGO_STAMP;
+    char old[sizeof global_settings.sloppy_bootlogo], from[sizeof global_settings.sloppy_start_from];
+    strlcpy(old, blp_chosen(), sizeof old);
+    strlcpy(from, blp_from(), sizeof from);
+    if (blp.at > 0 && blp.dir[blp.at - 1] != blp_own_dir())   /* beside the last one from its own folder, which an older version goes back to */
+        pic_from_set(blp_from(), sizeof from, blp_chosen(), pic_dirs[blp.dir[blp.at - 1]], blp.names[blp.at - 1]);
+    else
+    {
+        strlcpy(blp_chosen(), blp.at == 0 ? "*" : blp.names[blp.at - 1], sizeof old);
+        blp_from()[0] = 0;
+    }
+    bool ok = true;
+    if (blp.at == 0) { remove(note); remove(cache); }
+    else if (!blp_source(path, sizeof path, stamp, sizeof stamp)) ok = false;
+    else
+    {
+        /* the picture as fitted for this page is the start's: the GIF's first frame again, or the worker's
+         * file. The one in use stays, with its note, until the new one is whole */
+        const char *fit = blp_is_gif(blp.at) ? BLP_GIF_FIT : BLP_PREVIEW;
+        if (blp_is_gif(blp.at)) ok = bootlogo_gif_fit(path, fit) > 0;
+        else { int fd = open(BLP_PREVIEW, O_RDONLY); ok = fd >= 0; if (ok) close(fd); }
+        if (ok)
+        {
+            remove(note);                /* never the old one's note beside the new picture */
+            ok = rename(fit, cache) == 0 && bootlogo_put(note, stamp, strlen(stamp), NULL, 0, NULL, 0);
+        }
+    }
+    if (!ok)
+    {
+        strlcpy(blp_chosen(), old, sizeof old);
+        strlcpy(blp_from(), from, sizeof from);
+        toast_warn("GabagoolOS can't read this picture");
+        return false;
+    }
+    if (blp.off) global_settings.sloppy_off_screen = 1;   /* chosen: so there is to be one */
+    else { bootlogo_last = 0; start_copy_now(); }
+    sl_log("%s: chosen: %s", blp.off ? "turn-off screen" : "boot logo", blp.at == 0 ? "the built-in one" : blp.names[blp.at - 1]);
+    if (settings_save() != 0) toast_warn("Could not save settings");
+    toast(blp.off ? "Shows the next time you turn off" : "Shows from the next start");
+    return true;
+}
+static void blp_done_cb(lv_event_t *e)
+{
+    (void)e;
+    if (blp.state == BLP_OPENING) { blp.want = true; return; }   /* blp_tick comes back here with it */
+    blp.want = false;
+    if (blp.state != BLP_SHOWN) return;
+    if (!blp_in_use(blp.at))
+    {
+        if (!blp_use()) return;
+        if (blp.wall) return;            /* the pages come again in it, back where the wallpapers are */
+    }
+    blg_refresh();
+    page_pop();
+}
+static void blp_step(int dir)
+{
+    int to = blp.at + dir;
+    if (to < blp.lo || to > blp.n || !blp.stage) return;
+    sfx_play(SFX_UI_TICK);
+    blp_show(to);
+    /* it comes in from the side it was on */
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, blp.screen);
+    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_x);
+    int x = (W - BLP_W) / 2;
+    lv_anim_set_values(&a, x + dir * 70, x);
+    lv_anim_set_duration(&a, 180);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+static void blp_side_cb(lv_event_t *e) { if (!blp.dragged) blp_step((int)(intptr_t)lv_event_get_user_data(e)); }
+/* The picture and the two peeking follow the finger; let go after a drag or a short flick, the next that way
+ * comes in, and otherwise they go back. */
+#define BLP_TURN 24
+static void blp_shift(int dx)
+{
+    if ((dx > 0 && blp.at == blp.lo) || (dx < 0 && blp.at == blp.n)) dx /= 4;   /* nothing that way: it gives a little */
+    for (uint32_t k = 0; k < lv_obj_get_child_count(blp.stage); k++)
+        lv_obj_set_style_translate_x(lv_obj_get_child(blp.stage, (int32_t)k), dx, 0);
+}
+static void blp_shift_cb(void *var, int32_t v) { (void)var; if (blp.stage) blp_shift(v); }
+static void blp_drag_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *in = lv_indev_active();
+    lv_point_t p = { 0, 0 };
+    if (!blp.stage) return;
+    if (in) lv_indev_get_point(in, &p);
+    int dx = p.x - blp.press_x, dy = p.y - blp.press_y;
+    if (code == LV_EVENT_PRESSED)
+    {
+        blp.press_x = p.x;
+        blp.press_y = p.y;
+        blp.dragged = false;
+        lv_anim_delete(blp.stage, blp_shift_cb);
+        blp_shift(0);
+    }
+    else if (code == LV_EVENT_PRESSING)
+    {
+        if (LV_ABS(dx) > 8 && LV_ABS(dx) > LV_ABS(dy)) blp.dragged = true;
+        if (blp.dragged) blp_shift(dx);
+    }
+    else                                 /* let go, or taken away */
+    {
+        bool turn = code == LV_EVENT_RELEASED && LV_ABS(dx) >= BLP_TURN && LV_ABS(dx) > LV_ABS(dy);
+        int to = blp.at + (dx < 0 ? 1 : -1);
+        if (turn) blp.dragged = true;    /* a flick too quick to follow: not a tap on the one peeking as well */
+        if (turn && to >= blp.lo && to <= blp.n) { blp_shift(0); blp_step(dx < 0 ? 1 : -1); }
+        else if (blp.dragged)
+        {
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, blp.stage);
+            lv_anim_set_exec_cb(&a, blp_shift_cb);
+            lv_anim_set_values(&a, dx, 0);
+            lv_anim_set_duration(&a, 160);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_start(&a);
+        }
+    }
+}
+/* the stage takes it, and the picture's name under it: the thumb is often there */
+static void blp_draggable(lv_obj_t *o)
+{
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_USER_1);   /* no back-swipe: to the right is the picture before */
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(o, blp_drag_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(o, blp_drag_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(o, blp_drag_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(o, blp_drag_cb, LV_EVENT_PRESS_LOST, NULL);
+}
+/* The page closed while the worker was fitting for it: its result is collected here (the worker is not idle
+ * before, and the screensaver's pictures wait for that), and the file nobody will use goes. */
+static void blp_collect_tick(lv_timer_t *t)
+{
+    if (sl_wall_poll() == 0) return;
+    remove(BLP_PREVIEW);
+    remove(BLP_WALL_FIT);
+    blp_orphan = false;
+    lv_timer_delete(t);
+}
+static void blp_leave_job(void) { blp_orphan = true; lv_timer_create(blp_collect_tick, 200, NULL); }
+static void start_picture_usb_back(void) { blg.hold = false; logo_again(); }   /* the computer may have changed the pictures */
+static void blg_set(int i, uint16_t *px, int state);
+static void start_picture_usb_release(void)
+{
+    pv_close();                          /* it may be playing a GIF */
+    blg.hold = true;                     /* no picture is read or made until the card is back */
+    if (splash_gif.play) splash_gif_done();
+    if (blg.job >= 0)                    /* the small one being made is let finish, up to 3 s: it reads the card */
+    {
+        int r = 0;
+        for (int k = 0; k < 150 && !(r = sl_wall_poll()); k++) sleep(HZ / 50);
+        if (r < 0) blg_set(blg.job, NULL, BLG_BAD);
+        if (r) blg.job = -1;             /* made: read back once the card is */
+    }
+    /* the page's GIF stands on the frame it shows */
+    if (!blp.page) return;
+    blp.moving = false;
+    free(blp.gif);
+    blp.gif = NULL;
+    if (blp.gif_fd >= 0) close(blp.gif_fd);
+    blp.gif_fd = -1;
+}
+static void blp_deleted(lv_event_t *e)
+{
+    if (lv_event_get_current_target(e) != blp.page) return;   /* only its own */
+    if (blp.timer) lv_timer_delete(blp.timer);
+    blp.img = NULL;
+    blp_let_go();
+    if (blp.job == 2) blp_leave_job();
+    else { remove(BLP_PREVIEW); remove(BLP_WALL_FIT); }
+    blp_forget();
+}
+static lv_obj_t *blp_frame(lv_obj_t *parent, int w, int h)
+{
+    lv_obj_t *f = box(parent);
+    lv_obj_set_size(f, w, h);
+    lv_obj_set_style_radius(f, sl_zune() ? 0 : LV_MIN(w / 7, SL_R_MD * 3), 0);   /* square when the corners are */
+    lv_obj_set_style_clip_corner(f, true, 0);
+    lv_obj_set_style_bg_color(f, lv_color_hex(0x10161d), 0);   /* the splash's own ink */
+    lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(f, 1, 0);
+    lv_obj_set_style_border_color(f, lv_color_hex(C_TEXT), 0);
+    lv_obj_set_style_border_opa(f, LV_OPA_20, 0);
+    return f;
+}
+/* one cell's picture: sw x sh pixels (or none) shrunk or as they are into its middle, on the splash's ink, with the
+ * hairline and the page's own colour at the corners */
+static void blg_compose(uint16_t *out, const uint16_t *src, int sw, int sh, int dw, int dh, int up, uint32_t ink)
+{
+    const int r = sl_zune() ? 0 : LV_MIN(SL_R_MD, BLG_W / 4);
+    int x0 = (BLG_W - dw) / 2, y0 = (BLG_H - dh) / 2 - up;
+    uint16_t base = lv_color_to_u16(lv_color_hex(ink));
+    lv_color_t line = lv_color_hex(C_TEXT);
+    for (int i = 0; i < BLG_W * BLG_H; i++) out[i] = base;
+    for (int y = 0; src && y < dh; y++)
+        for (int x = 0; x < dw; x++)
+        {
+            int ox = x0 + x, oy = y0 + y;
+            if (ox < 0 || oy < 0 || ox >= BLG_W || oy >= BLG_H) continue;
+            int sx0 = x * sw / dw, sx1 = LV_MAX(sx0 + 1, (x + 1) * sw / dw), sy0 = y * sh / dh, sy1 = LV_MAX(sy0 + 1, (y + 1) * sh / dh);
+            unsigned cr = 0, cg = 0, cb = 0, n = 0;
+            for (int yy = sy0; yy < sy1; yy++)
+                for (int xx = sx0; xx < sx1; xx++, n++)
+                {
+                    unsigned c = src[yy * sw + xx];
+                    cr += c >> 11;
+                    cg += c >> 5 & 63;
+                    cb += c & 31;
+                }
+            out[oy * BLG_W + ox] = (uint16_t)((cr / n) << 11 | (cg / n) << 5 | cb / n);
+        }
+    for (int y = 0; y < BLG_H; y++)
+        for (int x = 0; x < BLG_W; x++)
+        {
+            int ex = LV_MIN(x, BLG_W - 1 - x), ey = LV_MIN(y, BLG_H - 1 - y);
+            bool corner = ex < r && ey < r;
+            if (!corner && ex > 0 && ey > 0) { x = LV_MAX(x, ey < r ? BLG_W - r - 1 : BLG_W - 2); continue; }
+            uint16_t *o = &out[y * BLG_W + x];
+            uint32_t was = (uint32_t)(*o >> 11) * 255 / 31 << 16 | (uint32_t)(*o >> 5 & 63) * 255 / 63 << 8 | (uint32_t)(*o & 31) * 255 / 31;
+            lv_color_t c = lv_color_hex(was);
+            int in = 256, core = 0;          /* how much of the pixel is inside the edge, and inside the hairline */
+            if (corner)
+            {
+                float d = sqrtf((r - ex - 0.5f) * (r - ex - 0.5f) + (r - ey - 0.5f) * (r - ey - 0.5f));
+                in = LV_CLAMP(0, (int)((r - d + 0.5f) * 256), 256);
+                core = LV_CLAMP(0, (int)((r - 1 - d + 0.5f) * 256), 256);
+            }
+            c = lv_color_mix(line, c, (uint8_t)(LV_MIN(in - core, 255) * LV_OPA_20 / 255));
+            *o = lv_color_to_u16(lv_color_mix(c, blg.ground, (uint8_t)LV_MIN(in, 255)));
+        }
+}
+static void blg_file(int i, char *b, size_t n) { snprintf(b, n, BLG_DIR "/%c%08lx.rgb565", blp.usb ? 'u' : blp_wall_id(i) >= 0 ? 'w' : 'b', (unsigned long)blp.keys[i - 1]); }
+static void blg_set(int i, uint16_t *px, int state)
+{
+    if (px)
+    {
+        lv_image_cache_drop(&blg.cell[i].dsc);
+        free(blg.cell[i].px);
+        blg.cell[i].px = px;
+        bootlogo_dsc_set(&blg.cell[i].dsc, px, BLG_W, BLG_H);
+        lv_image_set_src(blg.cell[i].img, &blg.cell[i].dsc);
+        lv_obj_invalidate(blg.cell[i].img);
+    }
+    blg.cell[i].state = state;
+    hidden_if_changed(blg.cell[i].why, state != BLG_BAD);
+    if (blp.page && LV_ABS(i - blp.at) <= 1)   /* made while the large one shows: there too */
+    {
+        blp_sides();
+        if (i == blp.at && blp.state == BLP_OPENING) blp_meanwhile();
+    }
+}
+/* the cell from what is kept on the card, or for the first one from the player itself; false: it has to be made */
+static bool blg_fill(int i)
+{
+    int w = 0, h = 0;
+    uint16_t *got = NULL, *px;
+    if (i > 0 && !(blp.usb && blp_own(i)))
+    {
+        char f[MAX_PATH];
+        blg_file(i, f, sizeof f);
+        if (!(got = bootlogo_read(f, &w, &h))) return false;
+        if (w > BLG_W || h > BLG_H) { free(got); return false; }
+    }
+    if ((px = malloc(BLG_W * BLG_H * sizeof *px)) != NULL)
+    {
+        if (blp.usb && i <= 1)
+        {
+            uint16_t *own = usb_builtin(i == 1, &w, &h);
+            blg_compose(px, own, w, h, w * BLG_W / W, h * BLG_H / H, 0, blp_ink());
+            free(own);
+        }
+        else if (i > 0) blg_compose(px, got, w, h, w, h, 0, blp_ink());
+        else if (blp.wall)
+        {
+            uint16_t *own = blp_wall_px(wall_own_file[wall_own_of(blp.wall == 2)]);
+            blg_compose(px, own, W, H, BLG_W, BLG_H, 0, 0x10161d);
+            free(own);
+        }
+        else if (!blp.off) blg_compose(px, (const uint16_t *)splash_art_dsc.data, W, H, BLG_W, BLG_H, 0, 0x10161d);
+        else
+        {
+            uint16_t *tag = malloc(SL_TAG_W * SL_TAG_H * sizeof *tag);
+            if (tag) tag_paint(tag, 0, SL_TAG_W - 1, -SL_TAG_W);
+            blg_compose(px, tag, SL_TAG_W, SL_TAG_H, SL_TAG_W * BLG_W / W, SL_TAG_H * BLG_W / W, 0, 0x000000);
+            free(tag);
+        }
+    }
+    free(got);
+    blg_set(i, px, px ? BLG_READY : BLG_BAD);
+    return true;
+}
+/* a small one of a wallpaper of the player's, made here and kept on the card as the others are */
+static void blg_wall_make(int i)
+{
+    uint16_t *px = blp_wall_own_px(blp_wall_id(i)), *small = px ? malloc(BLG_W * BLG_H * sizeof *small) : NULL;
+    if (!small) { free(px); blg_set(i, NULL, BLG_BAD); return; }
+    for (int y = 0; y < BLG_H; y++)
+        for (int x = 0; x < BLG_W; x++)
+        {
+            int x0 = x * W / BLG_W, x1 = (x + 1) * W / BLG_W, y0 = y * H / BLG_H, y1 = (y + 1) * H / BLG_H;
+            unsigned cr = 0, cg = 0, cb = 0, n = (unsigned)((x1 - x0) * (y1 - y0));
+            for (int yy = y0; yy < y1; yy++)
+                for (int xx = x0; xx < x1; xx++) { unsigned c = px[yy * W + xx]; cr += c >> 11; cg += c >> 5 & 63; cb += c & 31; }
+            small[y * BLG_W + x] = (uint16_t)((cr / n) << 11 | (cg / n) << 5 | cb / n);
+        }
+    free(px);
+    char f[MAX_PATH];
+    const unsigned char hd[8] = { 'S', 'L', 'B', 'L', BLG_W & 255, BLG_W >> 8, BLG_H & 255, BLG_H >> 8 };
+    mkdir(ROCKBOX_DIR "/gabagool");
+    mkdir(BLG_DIR);
+    blg_file(i, f, sizeof f);
+    if (!bootlogo_put(f, hd, sizeof hd, small, BLG_W * BLG_H * sizeof *small, NULL, 0) || !blg_fill(i))   /* a full card: only here */
+    {
+        uint16_t *cell = malloc(BLG_W * BLG_H * sizeof *cell);
+        if (cell) blg_compose(cell, small, BLG_W, BLG_H, BLG_W, BLG_H, 0, blp_ink());
+        blg_set(i, cell, cell ? BLG_READY : BLG_BAD);
+    }
+    free(small);
+}
+/* the corners are the page's own colour, which a Settings tile tints */
+static lv_color_t blg_ground(void)
+{
+    if (blg.page && npages && lv_obj_get_screen(blg.page)) return lv_obj_get_style_bg_color(blg.page, 0);
+    return lv_color_hex(C_BG);
+}
+static void blg_blank(void)
+{
+    if (!blg.blank && !(blg.blank = malloc(BLG_W * BLG_H * sizeof *blg.blank))) return;
+    lv_image_cache_drop(&blg.blank_dsc);
+    blg_compose(blg.blank, NULL, 0, 0, 0, 0, 0, blp_ink());
+    bootlogo_dsc_set(&blg.blank_dsc, blg.blank, BLG_W, BLG_H);
+}
+/* Only the cells near the screen have their pictures in memory (61 KB each): the rest are a read away */
+static bool blg_near(int i)
+{
+    lv_area_t a;
+    if (blp.page && LV_ABS(i - blp.at) <= 1) return true;
+    lv_obj_get_coords(blg.cell[i].box, &a);
+    return a.y2 > -BLG_H && a.y1 < H + BLG_H;
+}
+/* One small thing a tick: a picture read back (a few ms), or the worker started on one that has none yet. The
+ * large picture's own come first. */
+static void blg_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (pv_shown()) return;
+    if (blg.job >= 0)
+    {
+        int r = sl_wall_poll();
+        if (!r) return;
+        int i = blg.job;
+        blg.job = -1;
+        if (r < 0 || !blg_fill(i)) blg_set(i, NULL, BLG_BAD);
+        return;
+    }
+    if (blg.hold) return;
+    if (!lv_color_eq(blg.ground, blg_ground()))
+    {
+        blg.ground = blg_ground();
+        blg_blank();
+        for (int i = blp.lo; i < blg.n; i++)
+        {
+            if (blg.cell[i].state == BLG_READY) blg.cell[i].state = BLG_NEED;
+            lv_obj_invalidate(blg.cell[i].img);
+        }
+    }
+    int make = -1;
+    for (int i = blp.lo; i < blg.n; i++)
+    {
+        bool near = blg_near(i);
+        if (!near && blg.cell[i].px)
+        {
+            lv_image_set_src(blg.cell[i].img, &blg.blank_dsc);
+            lv_image_cache_drop(&blg.cell[i].dsc);
+            free(blg.cell[i].px);
+            blg.cell[i].px = NULL;
+            blg.cell[i].state = BLG_NEED;
+        }
+        if (!near || blg.cell[i].state != BLG_NEED) continue;
+        if (blg_fill(i)) return;
+        make = i;
+        break;
+    }
+    if (make >= 0 && blp_wall_id(make) >= 0) { blg_wall_make(make); return; }
+    if (make < 0 || blp.page || blp_orphan || !bootlogo_settled || !sl_wall_idle()) return;
+    char path[MAX_PATH], f[MAX_PATH];
+    mkdir(ROCKBOX_DIR "/gabagool");
+    mkdir(BLG_DIR);
+    blg_file(make, f, sizeof f);
+    int rc = blp_path(make, path, sizeof path) ? sl_logo_thumb_start(path, f, BLG_W, BLG_H, !blp.usb) : SL_PIC_UNREADABLE;
+    if (rc == SL_PIC_STARTED) blg.job = make;
+    else if (rc != SL_PIC_BUSY) blg_set(make, NULL, BLG_BAD);
+}
+/* the small ones of pictures no longer in the folder, or changed since, go */
+static void blg_prune(void)
+{
+    DIR *d = opendir(BLG_DIR);
+    if (!d) return;
+    struct dirent *e;
+    char gone[8][24];
+    int k = 0;
+    while (k < 8 && (e = readdir(d)))
+    {
+        if ((blp.usb ? e->d_name[0] != 'u' : e->d_name[0] != 'o' && e->d_name[0] != 'b' && !(blp.wall && e->d_name[0] == 'w')) || strlen(e->d_name) >= sizeof gone[0]) continue;
+        bool kept = false;
+        for (int i = 1; i <= blp.n && !kept; i++)
+        {
+            char f[MAX_PATH];
+            blg_file(i, f, sizeof f);
+            kept = !strcmp(strrchr(f, '/') + 1, e->d_name);
+        }
+        if (!kept) strlcpy(gone[k++], e->d_name, sizeof gone[0]);
+    }
+    closedir(d);
+    while (k-- > 0) { char f[MAX_PATH]; snprintf(f, sizeof f, BLG_DIR "/%s", gone[k]); remove(f); }
+}
+/* which one is in use, and what goes with that */
+static void blg_refresh(void)
+{
+    if (!blg.page) return;
+    for (int i = blp.lo; i < blg.n; i++) hidden_if_changed(blg.cell[i].tick, !blp_in_use(i));
+    if (blg.off_sw) lv_obj_set_state(blg.off_sw, LV_STATE_CHECKED, global_settings.sloppy_off_screen != 0);
+    if (blg.early) hidden_if_changed(blg.early, blp_in_use(0) || !early_there());   /* the poster is there from power-on as it is */
+}
+static void offlogo_switch(int v)
+{
+    global_settings.sloppy_off_screen = v;
+    if (settings_save() != 0) toast_warn("Could not save settings");
+    blg_refresh();
+}
+static void blg_end(void)
+{
+    if (blg.timer) lv_timer_delete(blg.timer);
+    if (blg.job >= 0) blp_leave_job();
+    if (blp.page)                        /* the large one goes too, but may go after */
+    {
+        lv_image_set_src(blp.side[0], NULL);
+        lv_image_set_src(blp.side[1], NULL);
+        if (blp.state == BLP_OPENING) lv_image_set_src(blp.img, NULL);
+    }
+    for (int i = blp.lo; i < blg.n; i++) { lv_image_set_src(blg.cell[i].img, NULL); free(blg.cell[i].px); }
+    free(blg.blank);
+    bool hold = blg.hold;
+    memset(&blg, 0, sizeof blg);
+    blg.job = -1;
+    blg.hold = hold;
+}
+static void blg_deleted(lv_event_t *e) { if (lv_event_get_current_target(e) == blg.page) blg_end(); }
+/* the second page, at one of them */
+static void blp_open(int at)
+{
+    lv_obj_t *p, *body = page_new(blp.usb ? "USB mode screen" : blp.wall == 2 ? "Lock wallpaper" : blp.wall ? "Home wallpaper" : blp.off ? "Turn-off screen" : "Start picture", &p);
+    header_button(p, LV_SYMBOL_EYE_OPEN, pv_logo_cb, NULL);
+    lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+    if (blp.timer) lv_timer_delete(blp.timer);   /* one left from a page not yet deleted */
+    if (blp.job == 2) blp_leave_job();
+    blp_let_go();
+    blp_forget();
+    blp.page = p;
+    lv_obj_t *stage = blp.stage = box(body);
+    lv_obj_set_size(stage, W, BLP_H + 16);
+    lv_obj_set_style_margin_left(stage, -SL_GUTTER, 0);   /* the two at the sides run off the screen's edges */
+    blp_draggable(stage);
+    const int sw = BLP_W * 4 / 5, sh = BLP_H * 4 / 5, gap = 20;
+    for (int k = 0; k < 2; k++)          /* the ones before and after, peeking: a tap goes to them */
+    {
+        lv_obj_t *side = blp.side[k] = lv_image_create(stage);
+        int mid = W / 2 + (k ? 1 : -1) * (BLP_W / 2 + gap + sw / 2);
+        lv_obj_set_size(side, BLG_W, BLG_H);
+        lv_obj_set_pos(side, mid - BLG_W / 2, 8 + BLP_H / 2 - BLG_H / 2);
+        lv_image_set_scale(side, 256 * sw / BLG_W);
+        lv_obj_set_style_image_opa(side, LV_OPA_40, 0);
+        blp_draggable(side);
+        lv_obj_set_ext_click_area(side, (sh - BLG_H) / 2);
+        lv_obj_add_event_cb(side, blp_side_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(k ? 1 : -1));
+    }
+    blp.screen = blp_frame(stage, BLP_W, BLP_H);
+    lv_obj_set_pos(blp.screen, (W - BLP_W) / 2, 8);
+    blp.img = lv_image_create(blp.screen);
+    lv_obj_set_style_bg_color(blp.screen, lv_color_hex(blp_ink()), 0);
+    if (blp.off)
+    {
+        blp.off_word = text(blp.screen, "See you soon", &ss_regular_16, 0x9caa9a);   /* the goodbye's own (BYE_NOTE) */
+        lv_obj_align(blp.off_word, LV_ALIGN_CENTER, 0, 24);
+    }
+    lv_obj_t *cap = box(body);
+    lv_obj_set_size(cap, SET_INNER, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(cap, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(cap, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(cap, SL_SP_S, 0);
+    lv_obj_set_style_pad_ver(cap, SL_SP_XS, 0);
+    blp_draggable(cap);
+    blp.name = text(cap, "", &ss_semibold_21, C_TEXT);
+    lv_obj_set_width(blp.name, SET_INNER);
+    lv_label_set_long_mode(blp.name, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(blp.name, LV_TEXT_ALIGN_CENTER, 0);
+    if (blp.n - blp.lo >= 25) blp.count = text(cap, "", &ss_regular_18, C_SUB);   /* more dots than fit */
+    else
+    {
+        blp.dots = box(cap);                 /* one alone says nothing */
+        if (blp.n == blp.lo) lv_obj_add_flag(blp.dots, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_size(blp.dots, LV_SIZE_CONTENT, SL_SP_S);
+        lv_obj_set_flex_flow(blp.dots, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_base_dir(blp.dots, LV_BASE_DIR_LTR, 0);   /* the next is to the right in every language, as the pictures are */
+        lv_obj_set_style_pad_column(blp.dots, SL_SP_S, 0);
+        for (int i = blp.lo; i <= blp.n; i++)
+        {
+            lv_obj_t *o = box(blp.dots);
+            lv_obj_set_size(o, SL_SP_S, SL_SP_S);
+            lv_obj_set_style_radius(o, SL_R_FULL, 0);
+            lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+        }
+    }
+    blp.foot = box(body);
+    lv_obj_set_size(blp.foot, SET_INNER, 84);
+    blp_show(at);
+    blp.timer = lv_timer_create(blp_tick, 30, NULL);
+    lv_obj_add_event_cb(p, blp_deleted, LV_EVENT_DELETE, NULL);
     page_push(p);
 }
+static void blg_cell_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i <= blp.n) blp_open(i);
+}
+/* opt_note, the size on one line: "480" had ended one and "x 800" begun the next */
+static void blg_note(lv_obj_t *body, const char *s)
+{
+    char b[640], *at;
+    strlcpy(b, sl_tr(s), sizeof b - 2);
+    if ((at = strstr(b, "480 x 800")) != NULL)
+    {
+        memmove(at + 11, at + 9, strlen(at + 9) + 1);
+        memcpy(at, "480\xc2\xa0x\xc2\xa0" "800", 11);
+    }
+    opt_note(body, b);
+    if (sl_ui_rtl() && sl_tr(s) != s) lv_obj_set_style_base_dir(lv_obj_get_child(body, -1), LV_BASE_DIR_RTL, 0);   /* as text() does for a phrase */
+}
+static void blg_folder_note(lv_obj_t *body)
+{
+    char b[640];
+    snprintf(b, sizeof b, sl_tr("Your own pictures go in a folder called %s at the top of the card. Put one there once, and use it for the start picture, the turn-off screen, home, the lock screen and USB mode."), PIC_SHARED);
+    opt_note(body, b);
+    blg_note(body, "JPG, PNG and BMP work, and GIF up to 480 x 800. Other files are not shown.");
+}
+static void blg_help_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_obj_t *p, *body = page_new("Add your own pictures", &p);
+    blg_folder_note(body);
+    if (blp.usb) blg_note(body, "Best is a picture exactly 480 x 800: it fills the screen. A smaller one stands in the middle.");
+    else blg_note(body, "Best is a picture exactly 480 x 800, or one of the same tall shape (3 wide to 5 tall): it fills the screen. A smaller one is enlarged to the screen's width.");
+    if (blp.wall)
+    {
+        opt_note(body, "A wallpaper is cut to fill the screen, and a bright one is made a little darker, so what is on it can be read.");
+        opt_note(body, "A GIF stands still as a wallpaper.");
+    }
+    else if (blp.usb) opt_note(body, "A GIF stands still in USB mode.");
+    else if (blp.off)
+    {
+        opt_note(body, "A GIF plays once, for up to 2.5 seconds, after everything is saved. A restart shows this screen too.");   /* BYE_GIF_MOST_MS */
+        opt_note(body, "On a low battery the player only says so, and turns off sooner.");
+    }
+    else
+    {
+        opt_note(body, "A GIF plays when the player starts.");
+        opt_note(body, "Change your picture any time. That never installs anything.");
+    }
+    char b[640];
+    snprintf(b, sizeof b, sl_tr("Pictures in the folders from before, %s, are listed here too. They can stay where they are."), "Bootlogo, Offlogo, USBlogo");
+    opt_note(body, b);
+    page_push(p);
+}
+static void pv_wall_cb(lv_event_t *e);
+static void pv_usb_cb(lv_event_t *e);
+/* wall: a wallpaper's, 1 home's, 2 the lock screen's; or 3, the USB mode screen's */
+static void logo_page_for(bool off, int wall)
+{
+    bool usb = wall == 3;
+    if (usb) wall = 0;
+    lv_obj_t *p, *body = page_new(usb ? "USB mode screen" : wall == 2 ? "Lock wallpaper" : wall ? "Home wallpaper" : off ? "Turn-off screen" : "Start picture", &p);
+    header_button(p, LV_SYMBOL_EYE_OPEN, usb ? pv_usb_cb : wall ? pv_wall_cb : pv_logo_cb, (void *)(intptr_t)(wall == 2));
+    if (blg.page) blg_end();             /* one left from a page not yet deleted */
+    blp.off = off;
+    blp.wall = wall;
+    blp.usb = usb;
+    {   /* the folder is there to be found: made, empty, the first time the page is opened without one */
+        char dir[MAX_PATH];
+        snprintf(dir, sizeof dir, "%s/%s", bootlogo_root, PIC_SHARED);
+        DIR *d = opendir(dir);
+        if (d) closedir(d);
+        else if (mkdir(dir) == 0) sl_log("boot logo: made the %s folder", PIC_SHARED);
+    }
+    char first[MAX_PATH];
+    blp_list();
+    blp.lo = wall && !blp_kept();
+    blg_prune();
+    blg.page = p;
+    if (off)
+        blg.off_sw = set_switch(set_group(body, NULL), "Show a turn-off screen", "Off: the screen goes dark at once and the player turns off.",
+                                global_settings.sloppy_off_screen != 0, offlogo_switch);
+    else if (!wall && !usb)
+    {
+        struct sl_ota_status s;
+        sl_ota_status(&s);
+        blg.early = set_group(body, NULL);
+        blg.early_sw = set_switch(blg.early, "Show my picture sooner",
+                                  early_can() ? "There as soon as the screen lights up"
+                                  : s.bm == SL_OTA_BM_FAILED ? "The boot menu didn't install last time. The player still has the old one."
+                                  : "Needs the new boot menu: one restart, about a minute", early_on(), early_switch);
+    }
+    if (wall)                            /* one colour is made on its wheel, which has its own preview */
+    {
+        lv_obj_t *row = set_pick(set_group(body, NULL), "Color", NULL, wall_set_id(wall == 2) == WALL_COLOR, wallpaper_choice_cb,
+                                 (void *)(intptr_t)(WALL_COLOR | (wall == 2 ? 64 : 0)));
+        lv_obj_t *sample = box(set_pic_screen(lv_obj_get_child(row, 2), 60, 100, C_BG));
+        lv_obj_set_size(sample, lv_pct(100), lv_pct(100));
+        lv_obj_add_event_cb(sample, wallpaper_preview_draw, LV_EVENT_DRAW_MAIN, (void *)(intptr_t)WALL_COLOR);
+    }
+    if (off && !global_settings.sloppy_offlogo[0] && !pic_from((const char *)global_settings.sloppy_off_from, "")[0] && global_settings.sloppy_off_screen && blp_using(first, sizeof first)) opt_note(body, "Until you choose one, the first picture in Offlogo is shown.");
+    if (usb && !global_settings.sloppy_usb_from[0] && blp_using(first, sizeof first)) opt_note(body, "Until you choose one, the first picture in USBlogo is shown.");
+    blg.ground = page_wash_next ? set_tint_on(page_wash_next & 0xffffff, C_BG, SET_TINT) : lv_color_hex(C_BG);
+    if (page_wash_next) lv_obj_set_style_bg_color(p, blg.ground, 0);   /* as the push gives it */
+    blg_blank();
+    lv_obj_t *g = blg.grid = box(body);
+    lv_obj_set_size(g, SET_INNER, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(g, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_base_dir(g, sl_ui_rtl() ? LV_BASE_DIR_RTL : LV_BASE_DIR_LTR, 0);
+    lv_obj_set_style_pad_column(g, SL_GUTTER, 0);
+    lv_obj_set_style_pad_row(g, SL_GUTTER - SL_SP_XS, 0);
+    lv_obj_set_style_margin_top(g, SL_GUTTER, 0);
+    blg.n = blp.n + 1;
+    for (int i = blp.lo; i < blg.n; i++)
+    {
+        char b[160];
+        int id = blp_wall_id(i), before = blp_wall_id(i - 1);
+        if (wall && i == 1) set_header(g, "Background");
+        else if (id >= WALL_CARD && before < WALL_CARD) set_header(g, "Deep space");
+        if (id >= WALL_CARD + 8 && before < WALL_CARD + 8) set_header(g, "Animals");
+        if (wall && i == blp.own + 1) set_header(g, "Your pictures");
+        lv_obj_t *c = blg.cell[i].box = box(g);
+        lv_obj_set_size(c, BLG_W, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_bottom(c, SL_SP_XS, 0);   /* some scripts reach under their line */
+        press_motion(c);
+        on_click(c, blg_cell_cb, (void *)(intptr_t)i);
+        blg.cell[i].img = lv_image_create(c);
+        lv_image_set_src(blg.cell[i].img, &blg.blank_dsc);
+        lv_obj_t *why = blg.cell[i].why = text(c, LV_SYMBOL_WARNING, &sl_sym_28, 0xb8c0c8);   /* on the pictures' own dark ground, whatever the theme */
+        lv_obj_align(why, LV_ALIGN_TOP_MID, 0, BLG_H / 2 - 14);
+        lv_obj_add_flag(why, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *t = blg.cell[i].tick = box(c);
+        lv_obj_set_size(t, 32, 32);
+        lv_obj_align(t, LV_ALIGN_TOP_RIGHT, -SL_SP_S, SL_SP_S);
+        lv_obj_set_style_radius(t, sl_zune() ? 0 : SL_R_FULL, 0);
+        lv_obj_set_style_bg_color(t, lv_color_hex(C_ACCENT), 0);
+        lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+        lv_obj_center(text(t, LV_SYMBOL_OK, &sl_sym_18, sl_accent_ink()));
+        blp_called(i, b, sizeof b);
+        if (!i && !wall && !usb) strlcpy(b, "GabagoolOS", sizeof b);   /* its whole name is under the large one: too long for here */
+        lv_obj_t *l = text(c, "", &ss_regular_16, C_SUB);
+        lv_label_set_text(l, b);
+        lv_obj_set_pos(l, 0, BLG_H + SL_SP_XS);
+        lv_obj_set_width(l, BLG_W);
+        if (i <= blp.own) sl_fit_now(l, BLG_W);      /* the player's own names whole at the largest text; a file's ends in dots */
+        label_lines(l, 1);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        if (i < 6) blg_fill(i);          /* what the page opens on, when it is kept: there as it slides in */
+    }
+    if (blp.more)
+    {
+        char b[160];
+        snprintf(b, sizeof b, sl_tr("Only the first %d by name are listed here."), BLP_MAX);
+        opt_note(body, b);
+    }
+    if (blp.n == blp.own) blg_folder_note(body);     /* no files */
+    set_link(set_group(body, NULL), LV_SYMBOL_PLUS, 0x8a5cf0, "Add your own pictures", NULL, blg_help_cb, NULL);
+    blg_refresh();
+    blg.timer = lv_timer_create(blg_tick, 30, NULL);
+    lv_obj_add_event_cb(p, blg_deleted, LV_EVENT_DELETE, NULL);
+    page_push(p);
+}
+
+static void logo_page(bool off) { logo_page_for(off, 0); }
+static void bootlogo_page(void) { logo_page(false); }
+static void offlogo_page(void) { logo_page(true); }
+static void usb_screen_page(void) { logo_page_for(false, 3); }
+/* a picture an add-on just brought: opened large, the others behind it */
+static void bootlogo_page_on(const char *name)
+{
+    page_push_quiet = npages > 0;
+    bootlogo_page();
+    int at = 0;                          /* the one in the shared folder, or its twin in one from before */
+    for (int i = blp.n; i >= 1; i--) if (!strcmp(blp.names[i - 1], name) && (!at || blp.dir[i - 1] <= blp.dir[at - 1])) at = i;
+    if (at) blp_open(at);
+}
+#include "sloppy_addons.inc"
 
 /* The logo poster: the wordmark and the pool photo on deep ink, a pool-blue
  * halftone rising under them (splash/make_splash.py). Already RGB565 at
@@ -10064,18 +12362,41 @@ static const lv_image_dsc_t splash_art_dsc = {
     .data = (const uint8_t *)splash_art,
     .data_size = sizeof splash_art,
 };
-static void splash_build(void)
+/* The poster as a fitted picture on the card, for the boot menu: it puts up the start picture before
+ * GabagoolOS runs, and with none chosen it shows this, so the screen is the same from the boot menu
+ * on. Written once (768 KB), and again when it is not whole or not this build's poster: four bytes
+ * after the picture, which the boot menu does not use, say which poster it is. */
+#define BOOTPOSTER ROCKBOX_DIR "/gabagool/bootposter.rgb565"
+static void bootposter_keep(void)
+{
+    const size_t size = sizeof splash_art;
+    uint32_t mark = 2166136261u, had = 0;
+    for (size_t i = 0; i < size / sizeof splash_art[0]; i += 61) mark = (mark ^ splash_art[i]) * 16777619u;
+    int fd = open(BOOTPOSTER, O_RDONLY);
+    if (fd >= 0)
+    {
+        bool whole = lseek(fd, 0, SEEK_END) == (off_t)(8 + size + sizeof had) && lseek(fd, (off_t)(8 + size), SEEK_SET) >= 0 &&
+                     read(fd, &had, sizeof had) == (ssize_t)sizeof had && had == mark;
+        close(fd);
+        if (whole) return;
+    }
+    unsigned char hd[8] = { 'S', 'L', 'B', 'L', (unsigned char)(W & 255), (unsigned char)(W >> 8), (unsigned char)(H & 255), (unsigned char)(H >> 8) };
+    mkdir(ROCKBOX_DIR "/gabagool");
+    bool ok = bootlogo_put(BOOTPOSTER, hd, 8, splash_art, size, &mark, sizeof mark);
+    sl_log("boot logo: the poster %s for the boot menu", ok ? "kept on the card" : "could not be written to the card");
+}
+static void splash_build_as(bool own)        /* your picture, in the middle; or the poster */
 {
     splash = box(lv_layer_top());
     lv_obj_set_size(splash, W, H);
     lv_obj_set_style_bg_color(splash, lv_color_hex(0x10161d), 0);
     lv_obj_set_style_bg_opa(splash, LV_OPA_COVER, 0);
-    /* your picture, in the middle; or the poster */
-    bool own = bootlogo_load();
     splash_word = lv_image_create(splash);
     lv_image_set_src(splash_word, own ? &bootlogo_dsc : &splash_art_dsc);
+    if (own) lv_image_set_scale(splash_word, bootlogo_zoom(bootlogo_dsc.header.w, bootlogo_dsc.header.h));
     lv_obj_center(splash_word);
 }
+static void splash_build(void) { splash_build_as(bootlogo_load()); }
 
 void sloppy_boot_splash(void)
 {
@@ -10272,7 +12593,101 @@ static void splash_gone(lv_anim_t *a) { lv_obj_delete(a->var); bootlogo_free(); 
 static void splash_lift(void *o, int32_t v) { lv_obj_set_style_translate_y(o, v, 0); }
 /* Off it goes as the home screen rushes in: the word lifts away while the
  * backdrop dissolves. */
+/* your own picture has the screen to itself until it goes; the poster's send-off wants the bar over it, as ever */
+static void splash_in_front(void) { if (splash && bootlogo_px) lv_obj_move_foreground(splash); }
+static void splash_fade_go(void);
+/* The GIF has played since the screen lit up, by a process of its own (start-picture.h). Home is ready: it
+ * plays to the end of its pass, SP_GIF_FINISH_MS at most, and home takes over from the frame it ended on. */
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+static void start_gif_finish(void) { sp_player_finish(); }
+static uint16_t *start_gif_last(int *w, int *h) { return sp_player_last(w, h); }
+#elif !defined(SL_START_GIF_TEST)       /* the harness has its own four */
+static bool lcd_start_held(void) { return false; }
+static void lcd_start_take(void) { }
+static void start_gif_finish(void) { }
+static uint16_t *start_gif_last(int *w, int *h) { (void)w; (void)h; return NULL; }
+#endif
+/* the GIF has played: said in the log, and off it goes */
+static void start_gif_over(void);
+static void splash_gif_done(void)
+{
+    if (lcd_start_held()) { start_gif_over(); return; }
+    if (splash_gif.t0 && !pv_shown())
+        sl_log("boot: the start picture (a GIF) played %d frames in %lu ms (%lu of them reading it), %d whole passes, then home",
+               splash_gif.shown, (unsigned long)(sl_ms() - splash_gif.t0), (unsigned long)splash_gif.decode_ms, splash_gif.passes);
+    splash_gif_stop();
+    splash_fade_go();
+}
+static uint32_t start_gif_t0;
+static void start_gif_over(void)
+{
+    int w = 0, h = 0;
+    lcd_start_take();
+    uint16_t *last = start_gif_last(&w, &h);
+    sl_log("boot: the start picture (a GIF) moved from the first moment; home came %lu ms after it was ready%s",
+           (unsigned long)(sl_ms() - start_gif_t0), last ? "" : ", its last frame not known");
+    if (last && bootlogo_px && w == (int)bootlogo_dsc.header.w && h == (int)bootlogo_dsc.header.h)
+    {
+        memcpy(bootlogo_px, last, (size_t)w * h * 2);
+        lv_image_cache_drop(&bootlogo_dsc);
+    }
+    free(last);
+    splash_gif_stop();
+    lv_obj_invalidate(lv_layer_top());
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(disp);
+    splash_fade_go();
+}
+static void start_gif_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (!lcd_start_held() || sl_ms() - start_gif_t0 >= SP_GIF_FINISH_MS + 100) start_gif_over();
+}
+static void start_gif_tap(lv_event_t *e) { (void)e; if (splash_gif.play) start_gif_over(); }
+static void splash_gif_tap(lv_event_t *e) { (void)e; if (splash_gif.play) splash_gif_done(); }
+static void splash_gif_tick(lv_timer_t *t)
+{
+    (void)t;
+    uint32_t now = sl_ms();
+    if (!splash || !bootlogo_px || !splash_gif.g) { splash_gif_done(); return; }
+    if (!splash_gif.t0) { splash_gif.t0 = now ? now : 1; splash_gif.due = now; }   /* the main loop runs: from here on it is smooth */
+    if (now - splash_gif.t0 >= SPLASH_GIF_MOST_MS) { splash_gif_done(); return; }
+    if ((int32_t)(now - splash_gif.due) < 0) return;
+    if (!splash_gif_frame(now)) { splash_gif_done(); return; }
+    lv_image_cache_drop(&bootlogo_dsc);
+    lv_obj_invalidate(splash_word);
+    splash_gif.shown++;
+}
 static void splash_fade_out(void)
+{
+    if (!splash || show_timer || splash_gif.play) return;
+    if (!pv_shown()) sl_log("boot: the start picture was %s", bootlogo_drew);
+    if (lcd_start_held())
+    {
+        start_gif_t0 = sl_ms();
+        start_gif_finish();
+        splash_in_front();
+        lv_obj_add_flag(splash, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(splash, start_gif_tap, LV_EVENT_CLICKED, NULL);
+        splash_gif.play = lv_timer_create(start_gif_tick, 10, NULL);
+        return;
+    }
+    if (splash_gif.on && bootlogo_px && !sl_quiet_start && splash_gif_open())
+    {
+        splash_gif.t0 = splash_gif.decode_ms = 0;
+        splash_gif.shown = splash_gif.passes = 0;
+        splash_gif.under = lv_screen_active();
+        lv_obj_add_flag(splash_gif.under, LV_OBJ_FLAG_HIDDEN);
+        splash_in_front();
+        lv_obj_add_flag(splash, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(splash, splash_gif_tap, LV_EVENT_CLICKED, NULL);
+        splash_gif.play = lv_timer_create(splash_gif_tick, 5, NULL);
+        return;
+    }
+    splash_gif_stop();
+    splash_fade_go();
+}
+static void splash_fade_go(void)
 {
     if (!splash || show_timer) return;
     if (lv_image_get_src(splash_word) == &splash_art_dsc) { show_start(); return; }
@@ -10296,31 +12711,177 @@ static void splash_fade_out(void)
     splash = splash_word = NULL;
 }
 
-/* The goodbye screen: the splash's logo on black, an accent line drawing in
- * under it while the shutdown chime plays. Rockbox's clean_shutdown() shows
- * it in place of its "Shutting down" text, and leaves it up while it saves. */
-static lv_obj_t *bye, *bye_logo, *bye_line, *bye_note;
+/* The goodbye screen: the logo's own lettering on black with a word under it, and one shine that crosses the
+ * letters. Rockbox's clean_shutdown() keeps it up while it saves; the shine comes once all is saved (or while the
+ * shutdown chime sounds, which is waited for anyway), so nothing on the card ever waits for it. */
+static lv_obj_t *bye, *bye_logo, *bye_note;
+static uint16_t *bye_px;                 /* the lettering as shown; NULL: no memory for it, Settings' own stands in */
+static bool bye_saving, bye_shone;       /* clean_shutdown() has begun; the shine is over, once a goodbye */
+enum { BYE_OFF, BYE_LOW, BYE_EMPTY, BYE_RESTART };
+#define BYE_SAGE   0xc8dcc4
+#define BYE_YELLOW 0xdcd76e
+#define BYE_NOTE   0x9caa9a
+#define BYE_SHINE_MS 520
+#define BYE_BAND 46                      /* half the shine's width; it leans as a slash does */
+#define BYE_LEAN(y_) ((SL_TAG_H - (y_)) * 2 / 5)
 static void bye_opa(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
-static void bye_rise(void *o, int32_t v) { lv_obj_set_style_translate_y(o, v, 0); }
-static void bye_grow(void *o, int32_t v) { lv_obj_set_width(o, v); }
-static void bye_anim(lv_obj_t *o, lv_anim_exec_xcb_t cb, int32_t from, int32_t to, int ms, int delay)
+/* columns x0 to x1 of the lettering, with the shine's middle at mid (at the foot of the letters) */
+static void tag_paint(uint16_t *px, int x0, int x1, int mid)
 {
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, o);
-    lv_anim_set_values(&a, from, to);
-    lv_anim_set_duration(&a, ms);
-    lv_anim_set_delay(&a, delay);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_set_exec_cb(&a, cb);
-    lv_anim_start(&a);
+    x0 = LV_MAX(x0, 0);
+    x1 = LV_MIN(x1, SL_TAG_W - 1);
+    for (int y = 0; y < SL_TAG_H; y++)
+        for (int x = x0; x <= x1; x++)
+        {
+            unsigned a = sl_tag_a[y * SL_TAG_W + x];
+            uint32_t c = x < SL_TAG_SPLIT ? BYE_SAGE : BYE_YELLOW;
+            unsigned r = c >> 16, g = c >> 8 & 0xff, b = c & 0xff;
+            int d = LV_ABS(x - mid - BYE_LEAN(y));
+            if (d < BYE_BAND)            /* to white, soft at both sides */
+            {
+                unsigned k = (unsigned)(BYE_BAND - d) * 256 / BYE_BAND;
+                k = k * k / 256 * (768 - 2 * k) / 256;
+                r += (255 - r) * k / 256; g += (255 - g) * k / 256; b += (255 - b) * k / 256;
+            }
+            px[y * SL_TAG_W + x] = (uint16_t)((r * a / 255 >> 3) << 11 | (g * a / 255 >> 2) << 5 | b * a / 255 >> 3);
+        }
 }
-/* why: 0 a plain power off, 1 battery low, 2 battery empty */
+static void bye_paint(int x0, int x1, int mid) { tag_paint(bye_px, x0, x1, mid); }
+/* the shine ms after it began: only the columns it left and those it is on are painted and shown */
+static void bye_shine_at(uint32_t ms)
+{
+    static int was;
+    const int from = -BYE_BAND - BYE_LEAN(0), to = SL_TAG_W + BYE_BAND;
+    if (!bye_px || !bye_logo) return;
+    if (ms > BYE_SHINE_MS) ms = BYE_SHINE_MS;
+    if (!ms) was = from;
+    int mid = from + (int)((to - from) * (int32_t)ms / BYE_SHINE_MS);
+    int x0 = LV_MIN(was, mid) - BYE_BAND, x1 = LV_MAX(was, mid) + BYE_BAND + BYE_LEAN(0);
+    bye_paint(x0, x1, mid);
+    was = mid;
+    lv_area_t a;
+    lv_obj_get_coords(bye_logo, &a);
+    lv_area_t p = { a.x1 + LV_MAX(x0, 0), a.y1, a.x1 + LV_MIN(x1, SL_TAG_W - 1), a.y2 };
+    if (p.x2 >= p.x1) lv_obj_invalidate_area(bye_logo, &p);
+}
+/* Settings > Customization > Turn-off screen: the goodbye above, your own picture, or none (the screen dark at
+ * once). A battery that is low or empty always has the goodbye's words, whatever was chosen. */
+enum { BYE_TAG, BYE_PICTURE, BYE_NONE };
+#define BYE_STILL_MS    900              /* a picture's least time on the screen */
+#define BYE_GIF_MOST_MS 2500             /* a GIF's most, once through */
+static int bye_kind;
+static struct
+{
+    uint16_t *px;
+    lv_image_dsc_t dsc;
+    lv_obj_t *img;
+    struct sl_gif *g;                    /* open while there are frames to come */
+    int fd, delay;                       /* the first frame's */
+    uint32_t t0;                         /* when it came up */
+} byo;
+static void byo_close(void)
+{
+    if (byo.g) close(byo.fd);
+    free(byo.g);
+    byo.g = NULL;
+}
+static void byo_free(void)
+{
+    byo_close();
+    if (byo.img) lv_image_set_src(byo.img, NULL);
+    free(byo.px);
+    byo.px = NULL;
+}
+/* a GIF open at its first frame */
+static bool byo_gif(const char *path, int *w, int *h)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    if (!(byo.g = malloc(sizeof *byo.g))) { close(fd); return false; }
+    byo.fd = fd;
+    if (sl_gif_open(byo.g, fd) != 0 || byo.g->w > W || byo.g->h > H ||
+        (byo.px = calloc((size_t)byo.g->w * byo.g->h, 2)) == NULL || (byo.delay = sl_gif_next(byo.g, byo.px)) < 0)
+    {
+        byo_free();
+        return false;
+    }
+    *w = byo.g->w;
+    *h = byo.g->h;
+    return true;
+}
+/* your picture into memory; false (and the goodbye comes) when there is none, or it can't be read */
+static bool byo_load(void)
+{
+    char path[MAX_PATH], stamp[MAX_PATH + 64];
+    bool gif = false;
+    int w = 0, h = 0;
+    if (byo.px) return true;
+    if (!offlogo_source(path, sizeof path, stamp, sizeof stamp)) return false;
+    if (bootlogo_kind(strrchr(path, '/') + 1, &gif) && gif) { if (!byo_gif(path, &w, &h)) return false; }
+    else if (!logo_stamp_is(OFFLOGO_STAMP, stamp) || !(byo.px = bootlogo_read(OFFLOGO_CACHE, &w, &h))) return false;
+    bootlogo_dsc_set(&byo.dsc, byo.px, w, h);
+    return true;
+}
+static int bye_as = -1;                  /* a preview's: this kind, whatever was chosen */
+static int bye_pick(int why)
+{
+    if (bye_as >= 0) return bye_kind = bye_as;
+    return bye_kind = why == BYE_LOW || why == BYE_EMPTY ? BYE_TAG : !global_settings.sloppy_off_screen ? BYE_NONE : byo_load() ? BYE_PICTURE : BYE_TAG;
+}
+/* The GIF's frame that is due, frames whose time has passed read and passed over while that is quick; false:
+ * that was all of it */
+static bool byo_step(uint32_t *due)
+{
+    uint32_t f0 = sl_ms();
+    bool more = true;
+    if ((int32_t)(f0 - *due) < 0) return true;
+    do
+    {
+        int ms = sl_gif_next(byo.g, byo.px);
+        if (ms < 0) { more = false; break; }
+        *due += (uint32_t)ms;
+    } while ((int32_t)(sl_ms() - *due) >= 0 && sl_ms() - f0 < SPLASH_GIF_DECODE_MS);
+    if ((int32_t)(sl_ms() - *due) >= 0) *due = sl_ms();
+    lv_image_cache_drop(&byo.dsc);
+    lv_obj_invalidate(byo.img);
+    return more;
+}
+/* A picture's end, with all saved: a GIF once through; one that stands still stays its least time. */
+static void byo_play(void)
+{
+    uint32_t t0 = sl_ms(), due = t0 + (uint32_t)byo.delay;
+    bool more = byo.g != NULL && byo.g->frames > 0;
+    while (more && sl_ms() - t0 < BYE_GIF_MOST_MS)
+    {
+        if ((int32_t)(sl_ms() - due) < 0) { sleep(1); continue; }
+        more = byo_step(&due);
+        lv_refr_now(disp);
+    }
+    byo_close();                         /* the card can be let go */
+    while (sl_ms() - byo.t0 < BYE_STILL_MS) sleep(1);
+}
+/* the whole shine, nothing else of ours running: all is saved by now */
+static void bye_shine(void)
+{
+    if (bye_shone || bye_kind == BYE_NONE || (bye_kind == BYE_TAG && !bye_px)) return;
+    bye_shone = true;
+    if (bye_kind == BYE_PICTURE) { byo_play(); return; }
+    uint32_t t0 = sl_ms(), ms;
+    bye_shine_at(0);
+    do
+    {
+        ms = sl_ms() - t0;
+        bye_shine_at(ms);
+        lv_refr_now(disp);
+        sleep(1);
+    } while (ms < BYE_SHINE_MS);
+}
 static void bye_show(int why, bool animate)
 {
-    static const char *const notes[] = { "See you soon", "Battery low", "Battery empty" };
+    static const char *const notes[] = { "See you soon", "Battery low", "Battery empty", "Restarting" };
     if (!bye)
     {
+        static lv_image_dsc_t im;
         cf_close();                         /* the logo is portrait */
         bye = box(lv_layer_top());
         lv_obj_set_size(bye, W, H);
@@ -10329,39 +12890,67 @@ static void bye_show(int why, bool animate)
         lv_obj_add_flag(bye, LV_OBJ_FLAG_CLICKABLE);   /* nothing below takes a touch */
         lv_obj_remove_flag(bye, LV_OBJ_FLAG_EVENT_BUBBLE);
         lv_obj_t *mid = box(bye);
-        lv_obj_set_size(mid, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_size(mid, W, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(mid, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(mid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(mid, 22, 0);
+        lv_obj_set_style_pad_row(mid, 26, 0);
         lv_obj_center(mid);
-        bye_logo = brand_mark(mid, &sl_brand_50, 5);
-        bye_line = box(mid);
-        lv_obj_set_size(bye_line, 180, 4);
-        lv_obj_set_style_radius(bye_line, SL_R_FULL, 0);
-        lv_obj_set_style_bg_color(bye_line, lv_color_hex(0xff6a1f), 0);
-        lv_obj_set_style_bg_opa(bye_line, LV_OPA_COVER, 0);
-        bye_note = text(mid, notes[0], &ss_regular_23, 0x8b95a5);
+        bye_px = malloc(SL_TAG_W * SL_TAG_H * sizeof *bye_px);
+        if (bye_px)
+        {
+            im.header.magic = LV_IMAGE_HEADER_MAGIC;
+            im.header.cf = LV_COLOR_FORMAT_RGB565;
+            im.header.w = SL_TAG_W;
+            im.header.h = SL_TAG_H;
+            im.header.stride = SL_TAG_W * 2;
+            im.data = (const uint8_t *)bye_px;
+            im.data_size = SL_TAG_W * SL_TAG_H * 2;
+            bye_logo = lv_image_create(mid);
+            lv_image_set_src(bye_logo, &im);
+        }
+        else bye_logo = poster_wordmark(mid);
+        bye_note = text(mid, notes[0], &ss_regular_23, BYE_NOTE);
+        byo.img = lv_image_create(bye);
+        lv_obj_set_width(bye_note, W - 2 * SL_INSET);
+        lv_label_set_long_mode(bye_note, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(bye_note, LV_TEXT_ALIGN_CENTER, 0);
     }
-    if (why < 0 || why > 2) why = 0;
+    if (why < 0 || why >= (int)ARRAYLEN(notes)) why = 0;
+    if (!bye_saving && !bye_shone && bye_px) bye_paint(0, SL_TAG_W - 1, -SL_TAG_W);
+    lv_obj_set_style_text_font(bye_note, &ss_regular_23, 0);
+    lv_obj_set_style_base_dir(bye_note, sl_ui_rtl() ? LV_BASE_DIR_RTL : LV_BASE_DIR_AUTO, 0);
     lv_label_set_text(bye_note, sl_tr(notes[why]));
-    lv_obj_set_style_text_color(bye_note, lv_color_hex(why ? 0xff6a1f : 0x8b95a5), 0);
+    lv_obj_set_style_text_color(bye_note, lv_color_hex(why == BYE_LOW || why == BYE_EMPTY ? BYE_YELLOW : BYE_NOTE), 0);
+    bye_pick(why);
+    hidden_if_changed(lv_obj_get_parent(bye_logo), bye_kind != BYE_TAG);
+    hidden_if_changed(byo.img, bye_kind != BYE_PICTURE);
+    if (bye_kind == BYE_PICTURE && lv_image_get_src(byo.img) != &byo.dsc)
+    {
+        lv_image_set_src(byo.img, &byo.dsc);
+        lv_image_set_scale(byo.img, bootlogo_zoom(byo.dsc.header.w, byo.dsc.header.h));
+        lv_obj_center(byo.img);
+        byo.t0 = sl_ms();
+    }
     lv_obj_remove_flag(bye, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_to_index(bye, -1);
     lv_anim_delete(bye_logo, NULL);
-    lv_anim_delete(bye_line, NULL);
     lv_anim_delete(bye_note, NULL);
-    if (animate)
-    {
-        bye_anim(bye_logo, bye_opa, LV_OPA_TRANSP, LV_OPA_COVER, 260, 0);
-        bye_anim(bye_logo, bye_rise, 18, 0, 420, 0);
-        bye_anim(bye_line, bye_grow, 0, 180, 520, 120);
-        bye_anim(bye_note, bye_opa, LV_OPA_TRANSP, LV_OPA_COVER, 300, 300);
-        return;
-    }
     bye_opa(bye_logo, LV_OPA_COVER);
-    bye_rise(bye_logo, 0);
-    bye_grow(bye_line, 180);
     bye_opa(bye_note, LV_OPA_COVER);
+    if (!animate || bye_kind != BYE_TAG) return;
+    /* half there in its first frame: never a black screen between the power sheet and this */
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_values(&a, LV_OPA_50, LV_OPA_COVER);
+    lv_anim_set_duration(&a, 180);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, bye_opa);
+    lv_anim_set_var(&a, bye_logo);
+    lv_anim_start(&a);
+    lv_anim_set_var(&a, bye_note);
+    lv_anim_start(&a);
+    bye_opa(bye_logo, LV_OPA_50);
+    bye_opa(bye_note, LV_OPA_50);
 }
 /* Light a dark or locked screen for it: shutting down, nothing else wants
  * the panel. The panel is enabled before drawing, as on wake. */
@@ -10372,17 +12961,47 @@ static void bye_light(void)
     lcd_enable(true);
 #endif
 }
-/* Power off from GabagoolOS: play the goodbye while the chime sounds. */
+/* the screen lit for what is to be shown, or dark once the last page is off it */
+static void bye_up(int why, bool animate)
+{
+    pv_close();
+    lcd_start_take();                    /* a start picture still moving would keep this from the screen */
+    if (bye_pick(why) != BYE_NONE) bye_light();
+    bye_show(why, animate);
+    if (bye_kind != BYE_NONE) return;
+    lcd_set_viewport(NULL);
+    lv_refr_now(disp);
+    backlight_off();
+}
+/* Power off from GabagoolOS: the goodbye comes in; with the chime on, its shine crosses while that sounds */
 static void bye_play(bool chime)
 {
-    bye_light();
-    bye_show(0, true);
-    uint32_t t0 = sl_ms();
-    while (sl_ms() - t0 < (chime ? 700u : 560u))
+    bye_shone = bye_saving = false;
+    bye_up(BYE_OFF, true);
+    uint32_t t0 = sl_ms(), ms;
+    if (bye_kind != BYE_TAG)             /* only the chime is waited for: a picture plays when all is saved */
     {
+        lcd_set_viewport(NULL);
+        lv_refr_now(disp);
+        while (chime && sl_ms() - t0 < 700) sleep(1);
+        return;
+    }
+    if (chime) { bye_shone = true; bye_shine_at(0); }
+    while ((ms = sl_ms() - t0) < (chime ? 700u : 190u))
+    {
+        if (chime && ms > 180) bye_shine_at(ms - 180);
         lv_timer_handler();
         sleep(1);
     }
+    if (chime) bye_shine_at(BYE_SHINE_MS);   /* gone from the letters, however slow the frames were */
+}
+/* A restart asked for: the same, up while things are saved, its shine the last thing before the reboot */
+static void bye_restart(void)
+{
+    bye_shone = bye_saving = false;
+    bye_up(BYE_RESTART, false);
+    lcd_set_viewport(NULL);
+    lv_refr_now(disp);
 }
 bool sloppy_boot_changed(void)
 {
@@ -10394,23 +13013,51 @@ static uint32_t bat_empty_ms;           /* the battery-empty countdown's start; 
 bool sloppy_shutdown_screen(int why)
 {
     if (!sl_power_running) return false;    /* classic Rockbox owns the screen */
-    if (why == 1 && bat_empty_ms) why = 2;   /* the countdown said empty: no change of words at the end */
-    bye_light();
-    bye_show(why, false);
+    if (why != 2 && bat_empty_ms) why = 2;   /* the countdown said empty: no change of words at the end */
+    if (why == BYE_OFF && bye_saving && bat_empty_ms == 0)   /* asked again: everything is saved */
+    {
+        bye_shine();
+        return true;
+    }
+    dl_repeat_back();                       /* a phone's song had Repeat off: the settings are saved after this */
+    bye_up(why, false);
+    bye_saving = true;
     lcd_set_viewport(NULL);
     lv_refr_now(disp);
+    if (why != 2) start_copy_leave();   /* not on an empty battery */
     /* the log's file let go, so the card can be unmounted before the power
      * goes (usb_card_park): switched off mounted, it was left dirty */
+#if SL_APPS
+    xa_hold();                          /* its files closed, and no failure of its own */
+#endif
     sl_log("power: off, the card let go");
     sl_log_hold(true);
     return true;
 }
+static void bye_away(void)
+{
+    if (bye) lv_obj_add_flag(bye, LV_OBJ_FLAG_HIDDEN);
+    byo_free();
+    bye_saving = bye_shone = false;
+}
+/* its lettering's memory back: a real one makes it again */
+static void bye_forget(void)
+{
+    if (!bye) return;
+    if (bye_px) lv_image_cache_drop(lv_image_get_src(bye_logo));
+    lv_obj_delete(bye);
+    bye = bye_logo = bye_note = byo.img = NULL;
+    free(bye_px);
+    bye_px = NULL;
+}
 /* clean_shutdown() gave up (the database was busy): carry on */
 static void bye_cancel(void)
 {
-    if (bye) lv_obj_add_flag(bye, LV_OBJ_FLAG_HIDDEN);
+    if (bye && bye_kind == BYE_NONE && !lv_obj_has_flag(bye, LV_OBJ_FLAG_HIDDEN)) bye_light();
+    bye_away();
     sl_log_hold(false);                 /* the log again: the player goes on */
 }
+#include "sloppy_preview.inc"
 
 static void log_boot_times(void)
 {
@@ -10444,9 +13091,9 @@ static void *flash_copy_thread(void *arg)
     if (!why) sl_log("start: the flash copy of this build is made (%lu ms): the next start runs from it", (unsigned long)(sl_ms() - t0));
     else if (why == 4)
     {
-        /* the stock player's room would be gone: say what fills the flash, for the report */
+        /* the stock player's room would be gone: say what fills the flash, for the report (-x: not the card, mounted under it) */
         char line[160], all[400] = "";
-        FILE *fp = popen("du -sk /usr/data/* 2>/dev/null | sort -rn | head -5", "r");
+        FILE *fp = popen("du -xsk /usr/data/* 2>/dev/null | sort -rn | head -5", "r");
         while (fp && fgets(line, sizeof line, fp))
         {
             line[strcspn(line, "\n")] = '\0';
@@ -10519,6 +13166,8 @@ static void log_start_facts(void)
         sl_log("start: and %d more files too big to copy", sl_savebackup_done.skipped - 1);
     else if (sl_savebackup_done.why > 2)
         sl_log("start: no copy of the saves made for this build (%d)", sl_savebackup_done.why);
+    extern bool sl_keyfiles_done;                          /* main.c */
+    if (!sl_keyfiles_done) sl_log("start: a sign-in is still in a copy of the saves; the next start tries again");
     if (flash_run_state() == FLASH_RUN_NO_COPY) lv_timer_create(flash_copy_tick, 30000, NULL);
     lv_timer_set_repeat_count(lv_timer_create(cable_wake_tick, 4000, NULL), 1);
     static const char *const at[] = { "/usr/data", "/tmp", "/" };
@@ -10716,6 +13365,19 @@ static void sl_mem_release(const char *why, bool images)
         nps.glow_buf = NULL;
         nps.glow_ready = false;
         sl_log("memory: released Now Playing's glass (%s)", why);
+    }
+    /* The cassette's pictures, while Now Playing is shut: about 2 MB, made again as it opens (a second or
+     * two), so only when memory is short, not at each screen off. Kept, they left Cover Flow short and it
+     * asked to stop the music, only with the cassette. */
+    if (images && !np_open && tape)
+    {
+        /* the glass under it stays owed: showing its own again made it here, 140 ms and 1.5 MB, for a page that is shut */
+        bool owed = np_glow_owed;
+        np_glow_owed = false;
+        tape_stock_show(true);
+        np_glow_owed = owed;
+        tape_free();
+        sl_log("memory: released the cassette's pictures (%s)", why);
     }
     if (!np_open && (nc_bd_px || lyr_bd_px))   /* Centred's backdrop and the lyrics': remade when it opens */
     {
@@ -10944,7 +13606,7 @@ static void sl_audio_watch(void)
     unsigned x = pcm_alsa_get_xruns();
     if (x != seen)
         sl_log("audio: %u underruns in the last minute, %u Hz, %s", x - seen,
-               pcm_alsa_get_rate(), bt_is_routed_fast() ? "Bluetooth" : "jack");
+               pcm_alsa_get_rate(), bt_is_routed_fast() ? "Bluetooth" : sl_usbc_on() ? "USB-C" : "jack");
     seen = x;
 #endif
 }
@@ -11105,6 +13767,14 @@ static bool sl_sleep_system(long secs, long *slept)
     return ok;
 }
 #endif
+/* The shown percentage falls 1 % a minute at most, on a clock that stops asleep: after a night it stood
+ * 11 % too high and came down only once a cable went in. Is it above the gauge's after this sleep? The
+ * gauge's as r1_battery_level() turns it into the shown one; at the gauge's 0 the voltage counts, not it. */
+#define SL_SLEEP_LEVEL_S 60
+static bool sl_sleep_level_late(long slept, int shown, long gauge)
+{
+    return slept >= SL_SLEEP_LEVEL_S && gauge > 0 && (700 + 93 * gauge + 50) / 100 < shown;
+}
 static uint32_t sl_sleep_dark_ms;        /* the dark stretch that sl_sleep_slept_s belongs to */
 static long sl_sleep_slept_s;            /* asleep in it: the uptime clock missed this */
 static int sl_sleep_n;
@@ -11157,13 +13827,16 @@ static void sl_sleep_tick(void)
             sl_log("sleep: after waking, USB was %s; cable %d", was, usb_inserted() || charger_inserted());
     }
 #endif
+    bool playing = is_playing() || sl_btrx_active || ap_active || st_active;
+    /* Auto power off, sleep and Bluetooth's rest count from when it is dark and silent. Counted from the
+     * dark alone, a pause after a long listen with the screen off turned the player off at once. */
+    if (wallpaper_screen_dark && playing) sl_power_dark_ms = now;
 #ifdef HAVE_HIBY_BLUETOOTH
     /* Bluetooth rests through a dark stretch with nothing on it, and wakes with the screen */
-    sl_bt_rest_tick(wallpaper_screen_dark, now - sl_power_dark_ms, is_playing() || sl_btrx_active || ap_active || st_active);
+    sl_bt_rest_tick(wallpaper_screen_dark, now - sl_power_dark_ms, playing);
 #endif
     if (!wallpaper_screen_dark) { told = NULL; return; }
     if (sl_sleep_dark_ms != (sl_power_dark_ms | 1)) { sl_sleep_dark_ms = sl_power_dark_ms | 1; sl_sleep_slept_s = 0; }
-    bool playing = is_playing() || sl_btrx_active || ap_active || st_active;
     bool busy = log_held || bat_empty_ms || sl_ota_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY;
     /* the 13 MB in /tmp ran a long start out of memory (GB-8KDUC); a cable in, it never slept to move */
     if (flash_move_ready() && now - sl_power_dark_ms >= SL_FLASH_MOVE_DARK_MS && !playing && !busy) { flash_move(); return; }
@@ -11228,10 +13901,9 @@ static void sl_sleep_tick(void)
     if (audio_status() == 0) closed = pcm_alsa_sleep(true);
     unbound = usb_sleep_unbind(true);
 #endif
-#ifdef SL_BATTERY_TRIAL
-    sl_log("sleep %d: panel off, sound device %s, USB %s", sl_sleep_n + 1,
-           closed ? "closed" : "left open", unbound ? "let go" : "left bound");
-#endif
+    if (say)
+        sl_log("sleep %d: panel off, sound device %s, USB %s", sl_sleep_n + 1,
+               closed ? "closed" : "left open", unbound ? "let go" : "left bound");
     if (!sleep_test_irqs(irq_was, sizeof irq_was)) sl_log("sleep: /proc/interrupts not read");
     long slept = 0;
     /* Going down and coming back is this pass's (the kernel's suspend and resume, the sound device and USB):
@@ -11257,6 +13929,15 @@ static void sl_sleep_tick(void)
         return;
     }
     if (slept > 0) sl_sleep_slept_s += slept;
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    gauge = devhud_read_long("/sys/class/power_supply/battery/capacity");
+    if (sl_sleep_level_late(slept, pct, gauge))
+    {
+        /* as a cable does, which lets it fall at once; the battery look within the second shows it */
+        extern int r1_battery_level(int gauge, int millivolts, bool charging);
+        r1_battery_level((int)gauge, battery_voltage(), true);
+    }
+#endif
     bool alarm = slept >= secs - 2;
     if (say || !alarm)
     {
@@ -11328,8 +14009,8 @@ static void sl_battery_empty(int level, bool charging)
         bat_empty_ms = sl_ms() | 1;
         sl_log("battery empty: %d mV, turning off in %d s", battery_voltage(), BAT_EMPTY_S);
         bye_light();
-        bye_show(2, true);
-        lv_obj_set_style_text_align(bye_note, LV_TEXT_ALIGN_CENTER, 0);
+        pv_close();
+        bye_show(BYE_EMPTY, true);
         sfx_play(SFX_SYS_BATT_LOW);
     }
     int32_t gone = (int32_t)(sl_ms() - bat_empty_ms);   /* signed: the start's | 1 can be a ms ahead */
@@ -11408,6 +14089,7 @@ static void periodic(lv_timer_t *t)
      * album chaining and the battery warning on time */
     if (t) lv_timer_set_period(t, wallpaper_screen_dark ? 1000 : 250);
     bl_tick();
+    sm_settle();
     sl_splash_tick();
     sl_kernel_misuse_note();       /* dark too: a screen-off freeze is where it was seen */
     sl_torture_poll();                   /* a run asked for on the card (sloppy_torture.inc) */
@@ -11425,6 +14107,7 @@ static void periodic(lv_timer_t *t)
     usb_trace_flush();                   /* a plug that did not become USB mode, say: onto the card */
 #endif
     rs_tick();                           /* a crash report waiting for Wi-Fi, or one on its way */
+    recall_tick();
     sl_saved_song_note();                /* the playing song's words, for after a restart */
     per_mark("reports and saved song");
 #if CONFIG_CHARGING
@@ -11955,6 +14638,7 @@ static void sl_looks_keep(void)
             }
         if (!strstr(cfg, "sloppy settings layout:")) global_settings.sloppy_settings_tiles = strstr(cfg, SL_RELEASE_16) ? 1 : 0;
     }
+    else global_settings.sloppy_recall_asked = 1;   /* a new player has lost no plays */
     global_settings.sloppy_looks_kept = 1;
     sl_log("looks: %s", n > 0 ? "kept as they were before 1.6.1" : "a new player, Theme 1");
     settings_save();
@@ -11994,6 +14678,7 @@ static void sloppy_run(void)
         er_boot();
         sloppy_boot_trace("run: update check");
         sl_ota_boot();          /* then a swap cut short is finished */
+        sl_addon_boot();
         sloppy_boot_trace("run: card guards");
         sl_card_guards();
 #if defined(HIBY_LINUX) && !defined(SIMULATOR)
@@ -12004,6 +14689,7 @@ static void sloppy_run(void)
         sloppy_boot_trace("run: lag load");
         lag_load();
         sl_looks_keep();         /* before anything is built in a look */
+        picks_start();
         gp.on = file_exists(ROCKBOX_DIR "/gabagool/perf-trace");   /* measuring on a player */
         sloppy_boot_trace("run: log");
     }
@@ -12039,11 +14725,16 @@ static void sloppy_run(void)
         statusbar_update();
         devhud_show(global_settings.sloppy_dev_overlay);
         sloppy_boot_mark("players");
+        splash_in_front();               /* the status bar was made after it, and stood over your picture for 0.4 s */
         lv_refr_now(disp);
         sloppy_boot_mark("drawn");
         splash_fade_out();
         lv_timer_create(bootlogo_tick, 3000, NULL);   /* once the start has settled */
+        lv_timer_create(start_copy_tick, 5000, NULL);
+        lv_timer_set_repeat_count(lv_timer_create(sg_start_tick, 8000, NULL), 1);   /* the start GIFs, once each */
         lv_timer_create(usblogo_tick, 3000, NULL);    /* and the USB picture after it */
+        lv_timer_create(offlogo_tick, 3000, NULL);    /* and the turn-off screen's */
+        lv_timer_create(picks_tick, 5000, NULL);
         sv_pic_prep();                        /* Your pictures, after it */
         if (sl_trouble_start) lv_timer_set_repeat_count(lv_timer_create(trouble_note_tick, 3000, NULL), 1);
         if (!sl_quiet_start) sfx_play(SFX_SYS_BOOT);
@@ -12311,6 +15002,9 @@ static void sloppy_run(void)
     sl_btrx_shutdown();
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     hiby_bt_volume_by_ui = false;
+#endif
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    if (!usb_out_device()) usb_out_sleep();   /* the port's turns end here: open to a computer or a charger, not left looking for earphones */
 #endif
     hist_flush();
     notes_flush();

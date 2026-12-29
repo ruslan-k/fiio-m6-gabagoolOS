@@ -52,7 +52,10 @@ bool get_monkeys_metadata(int fd, struct mp3entry* id3)
         return rc;
     }
 
-    read(fd, buf + 4, MAX_PATH - 4);
+    int got = read(fd, buf + 4, MAX_PATH - 4);
+    if (got < 32 - 4)
+        return false;
+    got += 4;
 
     fileversion = get_short_le(buf+4);
     if (fileversion < 3970)
@@ -65,6 +68,8 @@ bool get_monkeys_metadata(int fd, struct mp3entry* id3)
     {
         descriptorlength = get_long_le(buf+8);
 
+        if (descriptorlength > (uint32_t)got - 24)   /* outside what was read: damaged */
+            return false;
         header = buf + descriptorlength;
 
         blocksperframe = get_long_le(header+4);
@@ -89,7 +94,11 @@ bool get_monkeys_metadata(int fd, struct mp3entry* id3)
     if (totalframes > 1)
         totalsamples += blocksperframe * (totalframes-1);
 
+    if (!id3->frequency)
+        return false;
     id3->length = ((int64_t) totalsamples * 1000) / id3->frequency;
+    if (!id3->length)
+        return false;
     id3->bitrate = (id3->filesize * 8) / id3->length;
 
     read_ape_tags(fd, id3);

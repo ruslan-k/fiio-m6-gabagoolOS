@@ -302,7 +302,7 @@ static bool car_keeps_lit(void)
 }
 
 /* Settings */
-static const char *set_v_car(void) { return car_on() ? "On" : "Off"; }
+
 static lv_obj_t *car_parts_box;
 static void car_parts_deleted(lv_event_t *e) { (void)e; car_parts_box = NULL; }
 static void car_set_bit(int bit, bool on)
@@ -319,22 +319,19 @@ static void car_set_play(int on) { car_set_bit(CAR_NO_PLAY, !on); }
 static void car_set_big(int on) { car_set_bit(CAR_NO_BIG, !on); }
 static void car_set_off(int on) { car_set_bit(CAR_NO_OFF, !on); }
 static void car_open_cb(lv_event_t *e) { (void)e; car_show(); }
-static void car_page(void)
+/* the car's part of Settings > USB and car */
+static void car_cards(lv_obj_t *body)
 {
-    lv_obj_t *p, *body = page_new("Car mode", &p);
-    set_switch_ex(set_group(body, NULL), LV_SYMBOL_CHARGE, 0x2d7ff0, "Car mode",
+    set_switch_ex(set_group(body, "In the car"), LV_SYMBOL_CHARGE, 0x2d7ff0, "Car mode",
                   "For a player on a car's USB power", car_on(), car_set_on);
     car_parts_box = box(body);
     lv_obj_set_size(car_parts_box, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(car_parts_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_add_event_cb(car_parts_box, car_parts_deleted, LV_EVENT_DELETE, NULL);
-    lv_obj_t *g = set_group(car_parts_box, "When the power comes");
-    set_switch(g, "Play", "Where it stopped, 3 s after the car starts", !(global_settings.sloppy_car & CAR_NO_PLAY), car_set_play);
+    lv_obj_t *g = set_group(car_parts_box, NULL);
+    set_switch(g, "Play when the car starts", "Where it stopped, 3 s after the car starts", !(global_settings.sloppy_car & CAR_NO_PLAY), car_set_play);
     set_switch(g, "Big controls", "Large buttons, lit while the car powers it", !(global_settings.sloppy_car & CAR_NO_BIG), car_set_big);
-    g = set_group(car_parts_box, "When the power goes");
-    set_switch(g, "Turn off", "The music pauses; the player turns off 30 s later unless you stay", !(global_settings.sloppy_car & CAR_NO_OFF), car_set_off);
-    g = set_group(car_parts_box, NULL);
+    set_switch(g, "Turn off with the car", "The music pauses; the player turns off 30 s later unless you stay", !(global_settings.sloppy_car & CAR_NO_OFF), car_set_off);
     set_action(g, LV_SYMBOL_PLAY, 0xe8408a, "Open the big controls", NULL, car_open_cb, NULL);
     lv_obj_update_flag(car_parts_box, LV_OBJ_FLAG_HIDDEN, !car_on());
-    page_push(p);
 }

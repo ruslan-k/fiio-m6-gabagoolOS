@@ -33,6 +33,7 @@
 #include "lvgl.h"
 #include "sloppy_int.h"
 #include "sloppy_net.h"
+#include "sloppy_gif.h"
 #include <pthread.h>
 #ifdef __linux__
 #include <sys/resource.h>
@@ -47,6 +48,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG
+#define STBI_ONLY_BMP
 #define STBI_NO_STDIO
 #define STBI_NO_LINEAR
 #define STBI_NO_HDR
@@ -492,6 +494,7 @@ static struct wall_job {
     char in[MAX_PATH], out[MAX_PATH];
     int tw, th;
     bool fit;                        /* a boot logo: all of it, no bigger than it is, undimmed */
+    int small;                       /* and a small one of it: 1 grown to fill, 2 as large as it is on the screen */
     pthread_t thread;
 } wj;
 static int wj_state(void) { return __atomic_load_n(&wj.state, __ATOMIC_ACQUIRE); }
@@ -536,7 +539,8 @@ static unsigned char *pic_load(const char *real, long max, long extra_kb, const 
     int comp = 0;
     if (!stbi_info_from_memory(in, (int)got, w, h, &comp) || *w <= 0 || *h <= 0)
     { free(in); return NULL; }
-    long need_kb = (long)((uint64_t)*w * *h * 9 / 1024) + got / 1024 + extra_kb;   /* 9: as the covers' */
+    /* 9: as the covers'. A 16-bit PNG is held twice at up to 8 while it is made into 8-bit */
+    long need_kb = (long)((uint64_t)*w * *h * (stbi_is_16_bit_from_memory(in, (int)got) ? 16 : 9) / 1024) + got / 1024 + extra_kb;
     avail = art_mem_available_kb();
     if (avail < 0 ? (uint64_t)*w * *h > 12000000u : need_kb + STB_HEADROOM_KB > avail)
     {
@@ -596,6 +600,52 @@ static unsigned pic_dim565(uint16_t *px, int n, unsigned mean)
         }
     return k;
 }
+/* A GIF's still for a small picture, RGB888: its first frame, or, when that is all one colour or close to
+ * it (many fade in), the liveliest of the first few. Only one that a start could use: no larger than the
+ * screen. The caller frees it. */
+#define GIF_STILL_LOOK 16
+static unsigned char *gif_still(const char *real, int *w, int *h)
+{
+    long avail = art_mem_available_kb();
+    if (avail >= 0 && (long)LCD_WIDTH * LCD_HEIGHT * 5 / 1024 + STB_HEADROOM_KB > avail) return NULL;
+    int fd = open(real, O_RDONLY);
+    struct sl_gif *g = fd >= 0 ? malloc(sizeof *g) : NULL;
+    uint16_t *px = NULL;
+    unsigned char *rgb = NULL;
+    if (g && sl_gif_open(g, fd) == 0 && g->w <= LCD_WIDTH && g->h <= LCD_HEIGHT)
+    {
+        int n = g->w * g->h, step = n / 4096 + 1;
+        long best = -1;
+        px = calloc((size_t)n, 2);
+        rgb = px ? malloc((size_t)n * 3) : NULL;
+        for (int f = 0; rgb && f < GIF_STILL_LOOK && sl_gif_next(g, px) >= 0; f++)
+        {
+            long sum = 0, off = 0, k = 0;
+            for (int i = 0; i < n; i += step, k++) sum += (px[i] >> 5) & 63;
+            for (int i = 0; i < n; i += step) off += labs(((px[i] >> 5) & 63) - sum / k);
+            off = off * 16 / k;          /* how far from one shade, in sixteenths of a step of 64 */
+            if (off > best)
+            {
+                best = off;
+                for (int i = 0; i < n; i++)
+                {
+                    unsigned c = px[i], r = c >> 11, gr = c >> 5 & 63, b = c & 31;
+                    rgb[i * 3] = (unsigned char)(r << 3 | r >> 2);
+                    rgb[i * 3 + 1] = (unsigned char)(gr << 2 | gr >> 4);
+                    rgb[i * 3 + 2] = (unsigned char)(b << 3 | b >> 2);
+                }
+            }
+            if (best >= 24) break;
+        }
+        if (best < 0) { free(rgb); rgb = NULL; }
+        *w = g->w;
+        *h = g->h;
+    }
+    free(px);
+    free(g);
+    if (fd >= 0) close(fd);
+    return rgb;
+}
 static bool wall_make(void)
 {
     char real[MAX_PATH + 64];
@@ -603,8 +653,17 @@ static bool wall_make(void)
     if (!wall_real(real, sizeof real, wj.in)) return false;
     long refused;
     big_wait(BIG_WALL);                  /* after a cover or a photo being decoded */
-    unsigned char *rgb = pic_load(real, 16 * 1024 * 1024, (long)wj.tw * wj.th * 2 / 1024, "wallpaper", &w, &h, &refused);
-    if (wj.fit && rgb)
+    const char *x = strrchr(real, '.');
+    unsigned char *rgb = x && !strcasecmp(x, ".gif") ? gif_still(real, &w, &h)
+                       : pic_load(real, 16 * 1024 * 1024, (long)wj.tw * wj.th * 2 / 1024, "wallpaper", &w, &h, &refused);
+    if (wj.small && rgb)
+    {
+        /* as a start shows it: grown or shrunk until it meets the sides or the top and bottom */
+        if (wj.small == 2 && w <= LCD_WIDTH && h <= LCD_HEIGHT) { wj.tw = LV_MAX(1, w * wj.tw / LCD_WIDTH); wj.th = LV_MAX(1, h * wj.th / LCD_HEIGHT); }
+        else if ((long)w * wj.th > (long)h * wj.tw) wj.th = LV_MAX(1, (int)((long)h * wj.tw / w));
+        else wj.tw = LV_MAX(1, (int)((long)w * wj.th / h));
+    }
+    else if (wj.fit && rgb)
     {
         /* a boot logo: the whole picture, shrunk to the screen if it is
          * bigger, never grown (a small logo stays crisp, in the middle) */
@@ -657,20 +716,21 @@ static void *wall_worker(void *arg)
     __atomic_store_n(&wj.state, 2, __ATOMIC_RELEASE);
     return NULL;
 }
-static int wall_start(const char *path, const char *out, int tw, int th, bool fit)
+static int wall_start(const char *path, const char *out, int tw, int th, bool fit, int small)
 {
     if (wj_state() == 1) return SL_PIC_BUSY;
     if (wj_state() == 2) { pthread_join(wj.thread, NULL); wj.state = 0; }
     if (!path || !out || tw <= 0 || th <= 0) return SL_PIC_UNREADABLE;
     strlcpy(wj.in, path, sizeof wj.in);
     strlcpy(wj.out, out, sizeof wj.out);
-    wj.tw = tw; wj.th = th; wj.ok = false; wj.fit = fit;
+    wj.tw = tw; wj.th = th; wj.ok = false; wj.fit = fit; wj.small = small;
     __atomic_store_n(&wj.state, 1, __ATOMIC_RELEASE);
     if (pthread_create(&wj.thread, NULL, wall_worker, NULL) != 0) { wj.state = 0; return SL_PIC_UNREADABLE; }
     return SL_PIC_STARTED;
 }
-int sl_wall_start(const char *path, const char *out, int tw, int th) { return wall_start(path, out, tw, th, false); }
-int sl_bootlogo_start(const char *path, const char *out, int tw, int th) { return wall_start(path, out, tw, th, true); }
+int sl_wall_start(const char *path, const char *out, int tw, int th) { return wall_start(path, out, tw, th, false, 0); }
+int sl_bootlogo_start(const char *path, const char *out, int tw, int th) { return wall_start(path, out, tw, th, true, 0); }
+int sl_logo_thumb_start(const char *path, const char *out, int tw, int th, bool grow) { return wall_start(path, out, tw, th, true, grow ? 1 : 2); }
 bool sl_wall_idle(void) { return wj_state() == 0; }
 int sl_wall_poll(void)
 {
@@ -1413,6 +1473,22 @@ static bool decode_art(struct art_job *j, struct bitmap *bm, int size, unsigned 
 /* Area-average downscale of an RGB565 image. */
 static void scale565(const uint16_t *src, int sw, int sh, uint16_t *dst, int dw, int dh)
 {
+    if (sw <= dw && sh <= dh && dw <= 480)
+    {
+        /* enlarging: each area is one pixel, so it is copied, and a row like the last one whole */
+        uint16_t at[480];
+        for (int x = 0; x < dw; x++) at[x] = (uint16_t)(x * sw / dw);
+        for (int y = 0, was = -1; y < dh; y++)
+        {
+            int y0 = y * sh / dh;
+            uint16_t *d = dst + y * dw;
+            if (y0 == was) { memcpy(d, d - dw, (size_t)dw * 2); continue; }
+            const uint16_t *s = src + y0 * sw;
+            for (int x = 0; x < dw; x++) d[x] = s[at[x]];
+            was = y0;
+        }
+        return;
+    }
     for (int y = 0; y < dh; y++)
     {
         int y0 = y * sh / dh, y1 = (y + 1) * sh / dh;

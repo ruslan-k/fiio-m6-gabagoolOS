@@ -269,7 +269,10 @@ static bool codec_advance_buffer_counters(size_t amount)
 {
     if (bufadvance(ci.audio_hid, amount) < 0)
     {
-        bufseek(ci.audio_hid, ci.filesize);
+        /* to where it ends now: a file that was cut short ends before its
+           size, and a seek past that is refused, which left a codec at its
+           last, cut-off frame for good */
+        bufseek(ci.audio_hid, buf_filesize(ci.audio_hid));
         ci.curpos = ci.filesize;
         return false;
     }

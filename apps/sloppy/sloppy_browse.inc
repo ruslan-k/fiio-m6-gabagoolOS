@@ -256,17 +256,17 @@ static lv_obj_t *pls_page_build(const char *path)
     else sl_count(b, sizeof b, missing, "%s SONG", "%s SONGS");
     section(body, b);
     lv_obj_t *row = box(body);
-    lv_obj_set_size(row, lv_pct(100), 2 * SL_R_PILL + 8);
+    lv_obj_set_size(row, lv_pct(100), SL_PILL_H + 8);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(row, 12, 0);
     lv_obj_set_style_pad_bottom(row, 8, 0);
     if (sl_ui_rtl()) lv_obj_set_style_base_dir(row, LV_BASE_DIR_RTL, 0);   /* Hebrew and Arabic: Play, the first, on the right */
-    lv_obj_t *go = mn_pill(row, LV_SYMBOL_PLAY "  Play", 10, 2 * SL_R_PILL, true, pls_play_cb, (void *)0);
+    lv_obj_t *go = mn_pill(row, LV_SYMBOL_PLAY "  Play", 10, SL_PILL_H, true, pls_play_cb, (void *)0);
     lv_obj_set_flex_grow(go, 1);
     lv_obj_set_style_transform_pivot_x(go, lv_pct(50), 0);
     if (n > 1)
     {
-        lv_obj_t *sh = mn_pill(row, LV_SYMBOL_SHUFFLE "  Shuffle", 10, 2 * SL_R_PILL, false, pls_play_cb, (void *)1);
+        lv_obj_t *sh = mn_pill(row, LV_SYMBOL_SHUFFLE "  Shuffle", 10, SL_PILL_H, false, pls_play_cb, (void *)1);
         lv_obj_set_flex_grow(sh, 1);
         lv_obj_set_style_transform_pivot_x(sh, lv_pct(50), 0);
     }

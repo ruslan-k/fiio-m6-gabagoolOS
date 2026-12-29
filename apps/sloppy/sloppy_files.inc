@@ -370,6 +370,10 @@ static lv_obj_t *fm_tile(lv_obj_t *parent, struct fm_view *v, int k, int size)
     lv_obj_center(text(t, fm_symbol(en->kind), size > 50 ? &sl_sym_28 : &sl_sym_22, 0xfefefe));
     return t;
 }
+/* how a long name drifts */
+#define FM_DRIFT_SPEED 28                /* px a second: read along, not chased */
+#define FM_DRIFT_REST  1400              /* ms still at each end, and before it first moves */
+static void fm_drift_x(void *o, int32_t x) { lv_obj_set_x(o, x); }
 static lv_obj_t *fm_row(struct fm_view *v, int k)
 {
     lv_obj_t *r = box(v->host);
@@ -381,13 +385,41 @@ static lv_obj_t *fm_row(struct fm_view *v, int k)
     int ty = LV_MAX(0, (FM_ROW_H - lh1 - lh2) / 2), tw = W - 2 * SL_GUTTER - 80 - 56;
     lv_obj_t *t1 = text(r, "", &ss_semibold_23, 0xffffff);
     lv_label_set_text(t1, fm_name(v, k));        /* a name as it is: never translated */
+    lv_point_t name_sz;
+    lv_text_get_size(&name_sz, lv_label_get_text(t1), &ss_semibold_23, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     lv_obj_set_size(t1, tw, lh1);
-    lv_label_set_long_mode(t1, LV_LABEL_LONG_DOT);
+    lv_label_set_long_mode(t1, name_sz.x > tw ? LV_LABEL_LONG_CLIP : LV_LABEL_LONG_DOT);   /* too long: it drifts, below */
     sl_place(t1, 80, ty);
     /* read the way the interface reads, from by the tile: "05 שיר.mp3"
      * stayed whole at the start, not turned into "mp3.שיר 05" at the far end */
     lv_obj_set_style_base_dir(t1, sl_ui_rtl() ? LV_BASE_DIR_RTL : LV_BASE_DIR_LTR, 0);
     lv_obj_set_style_text_align(t1, sl_ui_rtl() ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
+    /* a name too long for the row: whole on one line behind a window the row's width, drifting slowly
+     * to its end and back and resting at each. It starts at its first letter (the right end, read
+     * right to left). One that fits is the plain label above, still. */
+    if (name_sz.x > tw)
+    {
+        int over = name_sz.x - tw, from = sl_ui_rtl() ? -over : 0, to = sl_ui_rtl() ? 0 : -over;
+        lv_obj_t *win = box(r);
+        lv_obj_set_size(win, tw, lh1);
+        sl_place(win, 80, ty);
+        lv_obj_move_to_index(win, lv_obj_get_index(t1));   /* where the name was among the row's parts */
+        lv_obj_set_parent(t1, win);
+        lv_obj_set_size(t1, name_sz.x, lh1);
+        lv_obj_set_pos(t1, from, 0);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, t1);
+        lv_anim_set_exec_cb(&a, fm_drift_x);
+        lv_anim_set_values(&a, from, to);
+        lv_anim_set_duration(&a, LV_MAX(1500, over * 1000 / FM_DRIFT_SPEED));   /* the same pace for any length */
+        lv_anim_set_playback_duration(&a, LV_MAX(1500, over * 1000 / FM_DRIFT_SPEED));
+        lv_anim_set_delay(&a, FM_DRIFT_REST);
+        lv_anim_set_playback_delay(&a, FM_DRIFT_REST);
+        lv_anim_set_repeat_delay(&a, FM_DRIFT_REST);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_start(&a);
+    }
     char line[64];
     fm_line(line, sizeof line, v, k);
     lv_obj_t *t2 = text(r, line, &ss_regular_18, C_SUB);
@@ -645,6 +677,8 @@ static void fm_nm_go_cb(lv_event_t *e)
         bool music = v->e[fm_nm.k].kind == FK_DIR || v->e[fm_nm.k].kind == FK_AUDIO;
         if (rename(from, to) != 0) { toast_warn("Could not rename it"); return; }
         sl_log("files: renamed %s to %s", from, to);
+        logo_file_changed(from);
+        logo_file_changed(to);
         toast("Renamed");
         if (music) db_update_begin(false);   /* the library finds them by their new names */
     }
@@ -794,6 +828,8 @@ static void fm_move_run(int mode)
         }
         if (rename(src, to) != 0) { failed++; sl_log("files: move failed %s -> %s", src, to); continue; }
         sl_log("files: moved %s -> %s", src, to);
+        logo_file_changed(src);
+        logo_file_changed(to);
         moved++;
         if (dir || sl_audio_name(src)) music = true;
     }
@@ -905,8 +941,8 @@ static void fm_dest_bar(struct fm_view *v)
     lv_obj_set_width(l, W - 2 * SL_FLOAT - 2 * SL_INSET - pw - SL_SP_S);
     label_lines(l, 1);
     sl_align(l, LV_ALIGN_LEFT_MID, SL_INSET, 0);
-    lv_obj_t *go = mn_pill(bar, fm_op.kind == FM_MOVE ? "Move here" : "Copy here", pw, 2 * SL_R_PILL - 4, true, fm_here_cb, v);
-    sl_align(go, LV_ALIGN_RIGHT_MID, -(82 - (2 * SL_R_PILL - 4)) / 2, 0);
+    lv_obj_t *go = mn_pill(bar, fm_op.kind == FM_MOVE ? "Move here" : "Copy here", pw, SL_PILL_H - 4, true, fm_here_cb, v);
+    sl_align(go, LV_ALIGN_RIGHT_MID, -(82 - (SL_PILL_H - 4)) / 2, 0);
     lv_obj_set_style_pad_bottom(v->body, 82 + 2 * SL_FLOAT + SL_SP_S, 0);
 }
 static void fm_dest_page(const char *path) { fm_open(path, true); }
@@ -1075,6 +1111,7 @@ static void cp_tick(lv_timer_t *t)
         fm_parent(dir, sizeof dir, dst);
         if (ok) ok = fm_free_name(final, sizeof final, dir, fm_base(dst), false) && rename(cp.part, final) == 0;
         if (!ok) { remove(cp.part); cp.failed = true; cp_finish("failed"); return; }
+        logo_file_changed(final);
         cp.copied++;
         cp.at++;
     }
@@ -1114,8 +1151,8 @@ static lv_obj_t *fm_progress_page(const char *title, lv_obj_t **count, lv_obj_t 
     sl_align(*fill, LV_ALIGN_LEFT_MID, 0, 0);
     *line = text(c, "", &ss_regular_16, C_SUB);
     lv_obj_t *row = box(body);
-    lv_obj_set_size(row, lv_pct(100), 2 * SL_R_PILL + 2 * SL_GUTTER);
-    lv_obj_t *stop = mn_pill(row, "Stop", W - 2 * SL_GUTTER, 2 * SL_R_PILL, false, stop_cb, NULL);
+    lv_obj_set_size(row, lv_pct(100), SL_PILL_H + 2 * SL_GUTTER);
+    lv_obj_t *stop = mn_pill(row, "Stop", W - 2 * SL_GUTTER, SL_PILL_H, false, stop_cb, NULL);
     lv_obj_center(stop);
     page_push(p);
     return p;
@@ -1357,6 +1394,7 @@ static void fd_run(uint32_t budget, int max)
         if ((dir ? rmdir(path) : remove(path)) == 0)
         {
             fdl.gone++;
+            logo_file_changed(path);
             if (!dir && sl_audio_name(path)) fdl.music = true;
         }
         else { fdl.failed++; sl_log("files: could not delete %s", path); }
@@ -2135,11 +2173,11 @@ static void fm_cue_page(const char *path)
     else
     {
         lv_obj_t *row = box(body);
-        lv_obj_set_size(row, lv_pct(100), 2 * SL_R_PILL + 8);
+        lv_obj_set_size(row, lv_pct(100), SL_PILL_H + 8);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_style_pad_column(row, 12, 0);
         lv_obj_set_style_pad_bottom(row, 8, 0);
-        lv_obj_t *go = mn_pill(row, LV_SYMBOL_PLAY "  Play", 10, 2 * SL_R_PILL, true, cue_pill_cb, (void *)0);
+        lv_obj_t *go = mn_pill(row, LV_SYMBOL_PLAY "  Play", 10, SL_PILL_H, true, cue_pill_cb, (void *)0);
         lv_obj_set_flex_grow(go, 1);
         lv_obj_set_style_transform_pivot_x(go, lv_pct(50), 0);
     }

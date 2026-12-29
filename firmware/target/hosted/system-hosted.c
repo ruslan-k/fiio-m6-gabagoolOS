@@ -31,6 +31,7 @@
 #include "mv.h"
 #include "font.h"
 #include "power.h"
+#include "powermgmt.h"
 #include "button.h"
 #include "button-devinput.h"
 #include "backlight-target.h"
@@ -150,6 +151,9 @@ static void sig_handler(int sig, siginfo_t *siginfo, void *context)
     logf_panic_dump(&line);
 #endif
 
+#if defined(HIBY_R1) && !defined(SIMULATOR)
+    lcd_start_take();                    /* to be seen, whatever still plays */
+#endif
     lcd_update();
 
     system_exception_wait(); /* If this returns, try to reboot */
@@ -228,6 +232,9 @@ static void run_halt(const char *path)
 
 void power_off(void)
 {
+#if defined(HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT) && !defined(BOOTLOADER)
+    hold_charging(false);
+#endif
 #ifdef HAVE_SHUTDOWN_WATCHDOG
     shutdown_watchdog_arm(false);
 #endif
@@ -280,6 +287,9 @@ void system_init(void)
 
 void system_reboot(void)
 {
+#if defined(HAVE_HIBY_LINUX_POWER_CHARGE_LIMIT) && !defined(BOOTLOADER)
+    hold_charging(false);
+#endif
 #ifdef HAVE_SHUTDOWN_WATCHDOG
     shutdown_watchdog_arm(true);
 #endif

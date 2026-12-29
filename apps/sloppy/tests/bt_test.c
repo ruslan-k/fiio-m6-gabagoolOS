@@ -89,6 +89,16 @@ static long now_ms(void)
     return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
 static void wait_sends(void) { usleep(900000); }
+/* until the server has heard n of them (a busy computer takes its time), 5 s at most */
+static void wait_heard(int n)
+{
+    for (int i = 0; i < 500; i++)
+    {
+        pthread_mutex_lock(&srv_lock); int heard = srv_count; pthread_mutex_unlock(&srv_lock);
+        if (heard >= n) return;
+        usleep(10000);
+    }
+}
 static void state(const char *file, bool on)
 {
     char p[512];
@@ -432,10 +442,11 @@ static void pair_tests(void)
 
     /* headphones that never answer the page (off, in their case, out of
      * range): BlueZ gives up after its timeout, and sloppy.log says so */
-    file_put("page", "0.5");
+    char page[16]; snprintf(page, sizeof page, "%.1f", (BT_NO_ANSWER_MS + 200) / 1000.0);
+    file_put("page", page);
     assert(hiby_bt_reconnect() == 0);
     printf("no answer: %s\n", last_why());
-    assert(!strncmp(last_why(), "no answer in 0.", 15) && strstr(last_why(), "out of range"));
+    assert(!strncmp(last_why(), "no answer in ", 13) && strstr(last_why(), "out of range"));
     assert(bt_log_has("reconnect: 00:1A:7D:DA:71:13 not there: no answer in"));
     state("page", false);
     printf("PASS: reconnect: a page nobody answers says \"no answer\", a quick refusal \"turned down\", a hang \"12 s\".\n");
@@ -601,6 +612,11 @@ static void *plain_disconnects(void *arg)
     return NULL;
 }
 
+/* the interface's (sloppy_bluetooth.inc): the level, then the route */
+static int lost_calls;
+static bool lost_routed;                 /* still on Bluetooth when it was called */
+void sloppy_bt_lost(void) { lost_calls++; lost_routed = hiby_pcm_get_bt_mac() != NULL; bt_route_to_local(); }
+
 int main(void)
 {
     bt_test_main = pthread_self();
@@ -677,9 +693,9 @@ int main(void)
     int back = hiby_volume_to_absvol_step(-300);
     pthread_mutex_lock(&srv_lock); srv_delay_ms = 200; srv_count = 0; pthread_mutex_unlock(&srv_lock);
     audiohw_set_volume(-295, -295);
-    usleep(50000);                     /* the up is out, not answered yet */
+    wait_heard(1);                     /* the up is out, not answered yet */
     audiohw_set_volume(-300, -300);
-    wait_sends();
+    wait_heard(2); wait_sends();
     printf("reversal in flight: %d sent, last step %d (want %d)\n", srv_count, srv_last, back);
     assert(srv_count == 2 && srv_last == back);
     pthread_mutex_lock(&srv_lock); srv_delay_ms = 40; pthread_mutex_unlock(&srv_lock);
@@ -714,6 +730,19 @@ int main(void)
     assert(!hiby_bt_take_audio_pause() && hiby_bt_take_audio_kick());
     jack = 0;
     printf("PASS: disconnect pauses with an empty jack, keeps playing on wired, no re-route fight.\n");
+    /* from the classic menus the jack gets its own level before the sound moves; the interface's own
+     * disconnect leaves that to its follow */
+    {
+        int lost = lost_calls;
+        assert(hiby_bt_connect(&phones) && hiby_pcm_get_bt_mac());
+        hiby_bt_disconnect();
+        assert(lost_calls == lost && !hiby_pcm_get_bt_mac());
+        assert(hiby_bt_connect(&phones) && hiby_pcm_get_bt_mac());
+        bt_embedded_ui = false; bt_disconnect();
+        assert(lost_calls == lost + 1 && lost_routed && !hiby_pcm_get_bt_mac());
+        hiby_bt_take_audio_pause(); hiby_bt_take_audio_kick(); bt_dropped_mac[0] = '\0';
+        printf("PASS: a disconnect in the classic menus puts the jack's level back first.\n");
+    }
 
     /* headphones switched on by themselves (not the dropped one) route */
     bt_dropped_mac[0] = '\0';

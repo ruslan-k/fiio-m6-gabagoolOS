@@ -255,7 +255,7 @@ static int libsize_storenames (lua_State *L, const char* libname, const luaL_Reg
 }
 
 
-#if 0
+#ifdef LUAI_PLAINLIBS
 LUALIB_API void (luaL_register) (lua_State *L, const char *libname,
                                 const luaL_Reg *l) {
   luaI_openlib(L, libname, l, 0);

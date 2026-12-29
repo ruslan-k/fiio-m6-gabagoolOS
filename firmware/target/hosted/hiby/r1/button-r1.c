@@ -88,6 +88,8 @@ int button_map_with_id(int keycode, int id)
     if (id < 4)
         return hw_button_map(keycode);
     
+    /* all with a delayed release: USB-C earphones let go of a key 2 ms after
+     * it goes down, between two looks, and four presses in five were lost */
     switch(keycode)
     {
         //Map bluetooth buttons:
@@ -98,18 +100,18 @@ int button_map_with_id(int keycode, int id)
            button, and they were dropped (u/tdagari-me) */
         case KEY_PLAYPAUSE:
         case KEY_PAUSE:
-            return BUTTON_PLAY;
+            return BUTTON_PLAY | BUTTON_DELAY_RELEASE;
         /* a remote's own volume keys, as the player's */
         case KEY_VOLUMEUP:
-            return BUTTON_UP;
+            return BUTTON_UP | BUTTON_DELAY_RELEASE;
         case KEY_VOLUMEDOWN:
-            return BUTTON_DOWN;
+            return BUTTON_DOWN | BUTTON_DELAY_RELEASE;
         case KEY_REWIND:
         case KEY_PREVIOUSSONG:
-            return BUTTON_PREV;
+            return BUTTON_PREV | BUTTON_DELAY_RELEASE;
         case KEY_FASTFORWARD:
         case KEY_NEXTSONG:
-            return BUTTON_NEXT;
+            return BUTTON_NEXT | BUTTON_DELAY_RELEASE;
 
         default:
             return 0;

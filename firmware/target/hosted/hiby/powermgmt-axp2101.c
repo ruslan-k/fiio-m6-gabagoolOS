@@ -77,9 +77,9 @@ static int axp2101_icc_stock(void)
     if (stock < 0)
     {
         int v = axp2101_read_reg(0x62);
-        if (v <= 0)
+        if (v < 0)
             return -1;
-        stock = v & 0x1f;
+        stock = v & 0x1f ? v & 0x1f : 0x0d;    /* 0: only ever held by us */
         if ((f = fopen(AXP2101_ICC_STOCK, "w")))
         {
             fprintf(f, "%d\n", stock);
@@ -128,9 +128,12 @@ void set_charge_limit_voltage(int value)
     axp2101_write_reg(0x64, reg_val);
 }
 
+static bool charging_held;                /* hold_charging() */
+static int charge_current_asked;
 void set_charge_current(int value)
 {
     int reg_val = 0;
+    charge_current_asked = value;
     
     /*
      * AXP2101 REG 62H (ICC charger setting)
@@ -165,12 +168,24 @@ void set_charge_current(int value)
     int stock = axp2101_icc_stock();
     if (stock < 0)
         return;
-    int want = reg_val && reg_val < stock ? reg_val : stock;
+    int want = charging_held ? 0 : reg_val && reg_val < stock ? reg_val : stock;
     int now = axp2101_read_reg(0x62);
     if (now < 0 || (now & 0x1f) == want)
         return;
     axp2101_write_reg(0x62, (unsigned char)((now & ~0x1f) | want));
 }
+
+/* GabagoolOS: no charging while a computer plays through the player, when
+ * the switch says so: 0 mA, as the system's own "charger" file does. The
+ * chip keeps the number with the player off, so power_off() lets go. */
+void hold_charging(bool on)
+{
+    if (on == charging_held)
+        return;
+    charging_held = on;
+    set_charge_current(charge_current_asked);
+}
+
 /* GabagoolOS: plugging a charger into a player that is off should start
  * it. The power chip does try, but the system's driver sets an 8 ms PWROK
  * delay (bits 1:0 of 25H) at every start and with that the processor never

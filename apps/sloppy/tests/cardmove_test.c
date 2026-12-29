@@ -385,6 +385,16 @@ int main(void)
                 assert(all(gname, "4\tgood") && there(bname));
             }
 
+    /* your wallpaper: from 1.6.2's folder whole; one made after going back there is the one kept, 1.6.6's stays beside it,
+     * and the lock screen's own (1.6.6) is left as it is */
+    fresh();
+    put(".rockbox/sloppy/wallpaper.rgb565", "from 1.6.2", 100);
+    assert(sl_cardmove(at(".rockbox"), &r) && all(".rockbox/gabagool/wallpaper.rgb565", "from 1.6.2") && !there(".rockbox/sloppy"));
+    put(".rockbox/gabagool/wallpaper.rgb565", "from 1.6.6", 9000);
+    put(".rockbox/gabagool/wallpaper-lock.rgb565", "lock, 1.6.6", 9000);
+    put(".rockbox/sloppy/wallpaper.rgb565", "made there since", 10);
+    assert(sl_cardmove(at(".rockbox"), &r) && all(".rockbox/gabagool/wallpaper.rgb565", "made there since") && all(".rockbox/gabagool/wallpaper.rgb565.older1", "from 1.6.6") && all(".rockbox/gabagool/wallpaper-lock.rgb565", "lock, 1.6.6"));
+
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
     system(cmd);

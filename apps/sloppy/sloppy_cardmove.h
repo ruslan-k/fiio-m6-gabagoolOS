@@ -8,7 +8,8 @@
  * .rockbox/sloppy and began new ones there. So the listening history is joined, and so are the lists a
  * line a thing (stars, likes, favourite albums, hidden artists, names kept together); of any other save
  * the copy that gives way stays beside the one kept, as <name>.older1 and on. A join the card had no
- * room for leaves both copies where they are, for the next start.
+ * room for leaves both copies where they are, for the next start. Of a sign-in only the one kept stays
+ * (sloppy_keyfiles.h).
  *
  * A power cut can leave a save empty, cut short or with zeros in it. Such a copy never wins over a good
  * one, whichever is newer, and is kept aside like any other. */
@@ -23,6 +24,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "sloppy_keyfiles.h"
 
 /* what the move did, for the log once it opens */
 struct sl_cardmove { int moved, replaced, dropped, left; };
@@ -275,6 +277,8 @@ static bool sl_cardmove_has_head(const char *path, const char *header)
 static bool sl_cardmove_bad(const char *rel, const char *path)
 {
     const struct sl_cardmove_list *t = sl_cardmove_list(rel);
+    const struct sl_keyfile *k = sl_keyfile(rel);
+    if (k) return !sl_keyfile_sound(k, path);
     return sl_cardmove_shape(path) >= SL_CARDMOVE_BLANK || (!strcmp(rel, "plays.dat") && !sl_cardmove_is_plays(path)) ||
            (t && t->header && !sl_cardmove_has_head(path, t->header));
 }
@@ -327,12 +331,22 @@ static bool sl_cardmove_aside(const char *path, const char *b)
  * else is somebody's save and is never deleted. */
 static bool sl_cardmove_cache(const char *rel)
 {
-    static const char *const dirs[] = { "thumbs/", "waves/", "artists/", "tape/", "fonts/", "licences/", "podcasts/art/" };
+    static const char *const dirs[] = { "thumbs/", "waves/", "artists/", "tape/", "fonts/", "licences/",
+                                        "podcasts/art/", "subsonic/art/", "abs/art/", "books/art/" };
     for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++)
         if (!strncmp(rel, dirs[i], strlen(dirs[i]))) return true;
+    /* a song a phone sent, kept while it plays: cast-<number>, with its kind */
+    if (!strncmp(rel, "cast-", 5))
+    {
+        size_t d = strspn(rel + 5, "0123456789");
+        if (d && (!rel[5 + d] || (rel[5 + d] == '.' && !strchr(rel, '/')))) return true;
+    }
     const char *base = strrchr(rel, '/');
     base = base ? base + 1 : rel;
     size_t n = strlen(base);
+    /* the start's and USB mode's pictures as fitted, their notes and the poster: made again from the pictures
+     * in /Bootlogo, /Offlogo and /USBlogo. Not the wallpaper's: its picture may be gone from the card. */
+    if (!strncmp(base, "bootlogo", 8) || !strncmp(base, "bootposter", 10) || !strncmp(base, "usblogo", 7) || !strncmp(base, "offlogo", 7)) return true;
     return !strcmp(base, "library.bin") || !strncmp(base, "update-check", 12) || (n > 4 && !strcmp(base + n - 4, ".log"));
 }
 /* two files with the same bytes: either may go, nothing is lost */
@@ -405,7 +419,9 @@ static void sl_cardmove_merge(const char *from, const char *to, const char *rel,
                     if (!unlink(a)) { r->dropped++; changed++; }
                     continue;
                 }
-                if (!sl_cardmove_cache(sub))
+                const struct sl_keyfile *key = sl_keyfile(sub);
+                if (key && sl_keyfile_sound(key, newer ? a : b)) ;   /* a sign-in that works: no second one kept */
+                else if (!sl_cardmove_cache(sub))
                 {
                     /* a save: the copy that gives way is kept beside the other; with nowhere to put
                      * it, both stay where they are */

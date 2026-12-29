@@ -410,6 +410,9 @@ void lv_obj_scroll_to_view_recursive(lv_obj_t * obj, lv_anim_enable_t anim_en)
     }
 }
 
+/*GabagoolOS: moves the pixels already on the screen and invalidates only the rest; false: redraw it all*/
+bool (*lv_obj_scroll_move_cb)(lv_obj_t * obj, int32_t x, int32_t y);
+
 lv_result_t lv_obj_scroll_by_raw(lv_obj_t * obj, int32_t x, int32_t y)
 {
     if(x == 0 && y == 0) return LV_RESULT_OK;
@@ -420,9 +423,10 @@ lv_result_t lv_obj_scroll_by_raw(lv_obj_t * obj, int32_t x, int32_t y)
     obj->spec_attr->scroll.y += y;
 
     lv_obj_move_children_by(obj, x, y, true);
+    bool moved = lv_obj_scroll_move_cb && lv_obj_scroll_move_cb(obj, x, y);   /*before the handlers: what they invalidate is in its new place*/
     lv_result_t res = lv_obj_send_event(obj, LV_EVENT_SCROLL, NULL);
     if(res != LV_RESULT_OK) return res;
-    lv_obj_invalidate(obj);
+    if(!moved) lv_obj_invalidate(obj);
     return LV_RESULT_OK;
 }
 

@@ -5,6 +5,7 @@
  * or sent, except over HTTPS to a server that takes no tokens. */
 #include "sloppy_subsonic.h"
 #include "sloppy_lastfm_state.h"           /* MD5 */
+#include "sloppy_stream.h"
 
 char sl_sub_folder[64] = "/Subsonic";
 #if defined(SIMULATOR) || defined(SLOPPY_NET_TEST)
@@ -36,7 +37,7 @@ struct sj_song {
     uint8_t pinned, starred;
     char *f[SF_N];                        /* f[0] is the block */
 };
-struct sj_dl { struct sj_song s; unsigned session; bool pin; uint32_t est_kb; };
+struct sj_dl { struct sj_song s; unsigned session; bool pin; uint32_t est_kb; int stream; };   /* stream: it can play while it comes */
 struct sj_srv { struct sl_sub_server pub; char secret[160]; char uid[40], dev[20]; };   /* Jellyfin's and Emby's: the user's id, ours */
 struct sj_pin { uint32_t server; uint8_t kind; char id[48], name[96]; int n; char *ids; };   /* ids: NUL separated */
 struct sj_scrob { uint32_t server, when; bool sub; char id[48]; };
@@ -77,8 +78,10 @@ static struct {
     bool q_read;
     struct sj_dl *q;
     int n_q, cap_q;
-    bool dl_on;
+    bool dl_on, dl_cover;                 /* dl_cover: its folder's cover has been seen to */
     struct sl_net_dl dl;
+    uint32_t dl_from;
+    unsigned dl_no;
     int dl_fails;
     uint32_t dl_retry_at;
     /* answers for the interface */
@@ -680,6 +683,14 @@ static bool sj_make_room(uint32_t need_kb)
     return sj.used_kb + need_kb <= sj_limit_kb();
 }
 
+/* the song of a file under our folder, here or on its way */
+static struct sj_song *sj_song_rel(const char *rel)
+{
+    struct sj_song *e = sj_cache_rel(rel);
+    for (int i = 0; i < sj.n_q && !e; i++) if (!strcmp(sj.q[i].s.f[SF_REL], rel)) e = &sj.q[i].s;
+    return e;
+}
+
 /* kept offline */
 static void sj_pins_load(void)
 {
@@ -1169,6 +1180,7 @@ static int sj_jf_played(const struct sj_srv *s, const char *id, uint32_t when)
 /* downloads */
 static void sj_q_drop(int k)
 {
+    sl_stream_let_go(sj.q[k].stream);
     sj_song_free(&sj.q[k].s);
     memmove(&sj.q[k], &sj.q[k + 1], (size_t)(sj.n_q - k - 1) * sizeof *sj.q);
     sj.n_q--;
@@ -1317,10 +1329,24 @@ static void sj_dl_start_next(void)
     snprintf(rb, sizeof rb, "%s/%s", sl_sub_folder, q->s.f[SF_REL]);
     char *sl = strrchr(rb, '/');
     if (sl) { *sl = '\0'; pj_mkdirs(rb); }
-    bool started = sl_net_dl_start_checked(&sj.dl, url, SL_SUB_UA, part);
+    /* it may play while it comes. A length that is not told: the server's own file is as long as
+     * its list said, one it makes smaller for us can be a good deal shorter than reckoned */
+    char song[600], rpart[620];
+    snprintf(song, sizeof song, "%s/%s", sl_sub_folder, q->s.f[SF_REL]);
+    snprintf(rpart, sizeof rpart, "%s.part", song);
+    const char *ext = strrchr(song, '.');
+    long long est = (long long)q->est_kb * 1024;
+    bool own = s->pub.family ? ext && !strcasecmp(ext + 1, q->s.f[SF_SUFFIX]) : sj.prefs.quality == SL_SUB_Q_ORIGINAL;
+    struct sl_stream_words w = { q->s.f[SF_TITLE], q->s.f[SF_ARTIST], q->s.f[SF_ALBUM] };
+    q->stream = sl_stream_begin(song, part, rpart, -1, est, q->s.dur * 1000, &w);
+    struct sl_net_song how = { .id = q->stream, .least = own ? est / 10 * 9 : est / 4 };
+    bool started = q->stream ? sl_net_dl_start_song(&sj.dl, url, SL_SUB_UA, part, &how) : sl_net_dl_start_checked(&sj.dl, url, SL_SUB_UA, part);
     memset(url, 0, sizeof url);
     if (!started) { sj.dl_fails++; sj.dl_retry_at = sj_ms() + 30000; return; }
     sj.dl_on = true;
+    sj.dl_cover = false;
+    sj.dl_from = sj_ms();
+    sj.dl_no++;
     sj.st.dl_server = q->s.server;
     snprintf(sj.st.dl_id, sizeof sj.st.dl_id, "%s", q->s.f[SF_ID]);
     snprintf(sj.st.dl_title, sizeof sj.st.dl_title, "%s", q->s.f[SF_TITLE]);
@@ -1376,13 +1402,36 @@ static bool sj_is_answer(const char *path)
     while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
     return (*p == '{' || *p == '<') && (strstr(b, "subsonic-response") || strstr(b, "\"error\""));
 }
+/* the album's cover beside its songs, from the server the song is from. The lock is let go meanwhile */
+static void sj_song_cover(const struct sj_song *e)
+{
+    struct sj_srv *sv = sj_srv_find(e->server);
+    if (!sv) return;
+    struct sj_srv s = *sv;                /* copies: the lists may move */
+    char rel[400], cover[48];
+    snprintf(rel, sizeof rel, "%s", e->f[SF_REL]);
+    snprintf(cover, sizeof cover, "%s", e->f[SF_COVER]);
+    sj_folder_cover(&s, rel, cover);
+    memset(&s, 0, sizeof s);
+}
 static void sj_dl_step(void)
 {
     if (!sj.dl_on) return;
+    if (!sj.dl_cover)
+    {
+        /* while its first bytes come: Now Playing looks for it when the song starts */
+        unsigned no = sj.dl_no;
+        sj_song_cover(&sj.q[0].s);
+        if (!sj.dl_on || sj.dl_no != no) return;
+        sj.dl_cover = true;
+        sj.st.seq++;
+    }
     struct stat st;
     if (!stat(sj.dl.path, &st) && (long long)st.st_size != sj.st.dl_got)
     {
         sj.st.dl_got = (long long)st.st_size;
+        long long all = sl_stream_known(sj.q[0].stream);
+        if (all > 0) sj.st.dl_total = all;
         if (sj.st.dl_total < sj.st.dl_got) sj.st.dl_total = 0;
         sj.st.seq++;
     }
@@ -1401,6 +1450,7 @@ static void sj_dl_step(void)
     sj.st.dl_server = 0;
     sj.st.dl_id[0] = sj.st.dl_title[0] = '\0';
     sj.st.dl_got = sj.st.dl_total = 0;
+    if (whole && !sj.hold) sl_stream_end(q.stream, true);   /* before its file takes its own name */
     if (whole && !sj.hold && !stat(part, &st) && st.st_size > 0 && !rename(part, fin))
     {
         memmove(&sj.q[0], &sj.q[1], (size_t)(sj.n_q - 1) * sizeof *sj.q);
@@ -1422,32 +1472,32 @@ static void sj_dl_step(void)
             sj.cache[sj.n_cache++] = e;
             sj.used_kb += e.size_kb;
             sj_cache_save();
-            struct sj_srv *sv = sj_srv_find(e.server);
-            if (sv)
-            {
-                /* copies: the lock is let go while it comes */
-                struct sj_srv s = *sv;
-                char rel[400], cover[48];
-                snprintf(rel, sizeof rel, "%s", e.f[SF_REL]);
-                snprintf(cover, sizeof cover, "%s", e.f[SF_COVER]);
-                sj_folder_cover(&s, rel, cover);
-                memset(&s, 0, sizeof s);
-            }
+            sj_song_cover(&e);
         }
         else { unlink(fin); sj_song_free(&e); }
         sj.dl_fails = 0;
         sj.st.dl_err = room ? SL_SUB_OK : SL_SUB_E_NOMEM;
         sj.st.cache_seq++;
     }
+    else if (sj.dl.full)
+    {
+        /* what is here plays to its end; it takes no more of the card */
+        sl_stream_end(q.stream, false);
+        unlink(part);
+        sj_q_drop(0);
+        sj.st.dl_err = SL_SUB_E_CARD;
+    }
     else if (r == 404 || r == 410 || r == 403 || r == 401)
     {
+        sl_stream_end(q.stream, false);
         unlink(part);
         sj_q_drop(0);
         sj.st.dl_err = r == 401 || r == 403 ? SL_SUB_E_AUTH : SL_SUB_E_NOTFOUND;
     }
     else if (!sj.hold)
     {
-        /* cut off: its part stays, it carries on soon */
+        /* cut off: its part stays, it carries on soon. Not the part of a song that is another one now */
+        if (sj.dl.changed) { sl_stream_end(q.stream, false); unlink(part); }
         sj.dl_fails++;
         sj.dl_retry_at = sj_ms() + (sj.dl_fails < 3 ? 3000u : 30000u);
         sj.st.dl_err = SL_SUB_E_NET;
@@ -1530,10 +1580,11 @@ static void sj_signin(struct sj_job *j)
     bool jf = t.pub.family != SL_SUB_SUBSONIC;
     if (!err && jf) err = sj_jf_signin(&t, typed, keep);
     else if (!err) err = sj_call(&t, "ping", NULL, false, NULL, &b);
-    /* an OpenSubsonic server may take an API key where the password goes: tried when it refuses
-     * tokens for this user, or over HTTPS after a wrong password (a key is long; over plain http
-     * a mistyped password would travel as it is, so not there) */
-    if (!jf && (err == SL_SUB_E_TOKEN || (err == SL_SUB_E_AUTH && !strncasecmp(t.pub.url, "https://", 8) && strlen(t.secret) >= 16)))
+    /* an OpenSubsonic server may take an API key where the password goes: tried when it refuses tokens
+     * for this user, or after a wrong password (a key is long). What was typed travels as it is, and it
+     * may be the password: over HTTPS alone */
+    if (!jf && !strncasecmp(t.pub.url, "https://", 8) && sl_net_tls_checked() &&
+        (err == SL_SUB_E_TOKEN || (err == SL_SUB_E_AUTH && strlen(t.secret) >= 16)))
     {
         struct sj_build x;
         memset(&x, 0, sizeof x);
@@ -2158,7 +2209,8 @@ void sl_sub_hold(bool hold)
     if (hold)
     {
         if (sj.cache_dirty) sj_cache_save();
-        sj_dl_end(true);                  /* wget lets go of its file now */
+        sj_dl_end(true);                  /* its file is let go of now */
+        sl_stream_drop_all();
         sj.stop_job = true;
     }
     sj.hold = hold;
@@ -2231,8 +2283,10 @@ bool sl_sub_use(uint32_t id)
     pthread_mutex_unlock(&sj_lock);
     return ok;
 }
+static void sj_tls_forget(const char *url);   /* sloppy_absjob.inc: it asks both workers, under neither's lock */
 bool sl_sub_remove(uint32_t id)
 {
+    char url[sizeof ((struct sl_sub_server *)0)->url] = "";
     pthread_mutex_lock(&sj_lock);
     struct sj_srv *s = sj_srv_find(id);
     bool ok = s && !sj.hold;
@@ -2242,6 +2296,7 @@ bool sl_sub_remove(uint32_t id)
         if (sj.dl_on && sj.st.dl_server == id) sj_dl_end(false);
         for (int i = 0; i < sj.n_q; ) if (sj.q[i].s.server == id) sj_q_drop(i); else i++;
         sj_queue_save();
+        snprintf(url, sizeof url, "%s", s->pub.url);
         memset(s, 0, sizeof *s);
         memmove(&sj.srv[at], &sj.srv[at + 1], (size_t)(sj.n_srv - at - 1) * sizeof *sj.srv);
         sj.n_srv--;
@@ -2253,10 +2308,12 @@ bool sl_sub_remove(uint32_t id)
             if (pj_real(p, sizeof p, SJ_SERVERS)) unlink(p);
             sj.st.servers_seq++;
         }
+        if (ok) pj_keys_gone(SL_KEYS_MUSIC);
         sj.st.queued = sj.n_q;
         sj.st.seq++;
     }
     pthread_mutex_unlock(&sj_lock);
+    if (url[0]) sj_tls_forget(url);
     return ok;
 }
 bool sl_sub_signin(const char *url, const char *user, const char *secret, uint32_t id, bool save)
@@ -2414,6 +2471,40 @@ bool sl_sub_cached(uint32_t server, const char *id, char *path, size_t n)
     pthread_mutex_unlock(&sj_lock);
     return ok;
 }
+bool sl_sub_playable(uint32_t server, const char *id, char *path, size_t n)
+{
+    if (sl_sub_cached(server, id, path, n)) return true;
+    pthread_mutex_lock(&sj_lock);
+    const struct sj_dl *q = sj.n_q ? &sj.q[0] : NULL;
+    bool ok = q && q->stream && q->s.server == server && !strcmp(q->s.f[SF_ID], id) && sl_stream_ready(q->stream) &&
+              (sj.dl_cover || sj_ms() - sj.dl_from > 1500) && (!path || sj_rb_path(path, n, q->s.f[SF_REL]));
+    pthread_mutex_unlock(&sj_lock);
+    return ok;
+}
+void sl_sub_hurry(uint32_t server, const char *id)
+{
+    pthread_mutex_lock(&sj_lock);
+    for (int i = 1; i < sj.n_q; i++)
+        if (sj.q[i].s.server == server && !strcmp(sj.q[i].s.f[SF_ID], id))
+        {
+            if (sj.dl_on) sj_dl_end(true);
+            struct sj_dl t = sj.q[i];
+            memmove(&sj.q[1], &sj.q[0], (size_t)i * sizeof *sj.q);
+            sj.q[0] = t;
+            if (sj.q[1].pin && !t.pin)    /* one kept offline waits behind the play's own */
+            {
+                int k = 1;
+                t = sj.q[1];
+                while (k + 1 < sj.n_q && !sj.q[k + 1].pin) { sj.q[k] = sj.q[k + 1]; k++; }
+                sj.q[k] = t;
+            }
+            sj.dl_fails = 0;
+            sj.dl_retry_at = 0;
+            sj_start();
+            break;
+        }
+    pthread_mutex_unlock(&sj_lock);
+}
 bool sl_sub_is_cached_path(const char *path)
 {
     size_t n = strlen(sl_sub_folder);
@@ -2423,7 +2514,7 @@ bool sl_sub_which(const char *path, uint32_t *server, char *id, size_t n)
 {
     if (!sl_sub_is_cached_path(path)) return false;
     pthread_mutex_lock(&sj_lock);
-    const struct sj_song *e = sj_cache_rel(path + strlen(sl_sub_folder) + 1);
+    const struct sj_song *e = sj_song_rel(path + strlen(sl_sub_folder) + 1);
     if (e) { if (server) *server = e->server; if (id) snprintf(id, n, "%s", e->f[SF_ID]); }
     pthread_mutex_unlock(&sj_lock);
     return e != NULL;
@@ -2607,7 +2698,7 @@ bool sl_sub_scrobble(const char *path, uint32_t when, bool submission)
     if (!sl_sub_is_cached_path(path)) return false;
     pthread_mutex_lock(&sj_lock);
     sj_scrob_load();
-    const struct sj_song *e = sj_cache_rel(path + strlen(sl_sub_folder) + 1);
+    const struct sj_song *e = sj_song_rel(path + strlen(sl_sub_folder) + 1);
     const struct sj_srv *sv = e ? sj_srv_find(e->server) : NULL;
     if (!sj.scrob) sj.scrob = calloc(SJ_SCROB_MAX, sizeof *sj.scrob);
     bool ok = e && sj.scrob;
