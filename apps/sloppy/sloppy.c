@@ -11762,7 +11762,7 @@ static void sl_sleep_tick(void)
     if (!wallpaper_screen_dark) { told = NULL; return; }
     if (sl_sleep_dark_ms != (sl_power_dark_ms | 1)) { sl_sleep_dark_ms = sl_power_dark_ms | 1; sl_sleep_slept_s = 0; }
     bool playing = is_playing() || sl_btrx_active || ap_active || st_active || nw_active;
-    bool busy = log_held || bat_empty_ms || sl_ota_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY;
+    bool busy = log_held || bat_empty_ms || sl_ota_busy() || sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || db_update_state != DBU_IDLE || lib_state != SL_LIB_READY;
     /* the 13 MB in /tmp ran a long start out of memory (GB-8KDUC); a cable in, it never slept to move */
     if (flash_move_ready() && now - sl_power_dark_ms >= SL_FLASH_MOVE_DARK_MS && !playing && !busy) { flash_move(); return; }
     if (refused || (int32_t)(now - sl_sleep_next_ms) < 0) return;
@@ -11900,7 +11900,8 @@ static void sl_poweroff_late(void)
 #else
     int charger = 0;
 #endif
-    bool held = charger || usb_inserted() || sl_btrx_active || ap_active || st_active || nw_active;   /* a cable, or music from elsewhere */
+    bool held = charger || usb_inserted() || sl_btrx_active || ap_active || st_active || nw_active ||
+                sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || sl_ota_busy();   /* a cable, music from elsewhere, or active background sync */
     if (held) return;
     if (told_for != (sl_power_dark_ms | 1))
     {
@@ -12047,6 +12048,8 @@ static void periodic(lv_timer_t *t)
     sl_splash_tick();
     sl_kernel_misuse_note();       /* dark too: a screen-off freeze is where it was seen */
     sl_torture_poll();                   /* a run asked for on the card (sloppy_torture.inc) */
+    if (sl_abs_busy() || sl_sub_busy() || sl_pod_busy() || sl_ota_busy())
+        reset_poweroff_timer();          /* active background sync/download: Auto power off waits */
     sl_sleep_tick();                     /* sleep when dark */
     sl_poweroff_late();
     per_mark("sleep");

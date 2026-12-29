@@ -2402,6 +2402,15 @@ static void aj_sync_set_cur(int done_b, long long done_bytes, const char *book_t
     pthread_mutex_unlock(&aj_sync_lock);
 }
 
+static void aj_sync_sleep_ms(int ms)
+{
+#ifdef SLOPPY_NET_TEST
+    if (ms > 100) ms = 100;
+#endif
+    for (int waited = 0; waited < ms && !aj_sync_stop_flag; waited += 100)
+        usleep(100000);
+}
+
 static void *aj_sync_worker(void *unused)
 {
     (void)unused;
@@ -2577,7 +2586,23 @@ static void *aj_sync_worker(void *unused)
                 char id_enc[160], ipath[400];
                 lj_enc(id_enc, sizeof id_enc, ent->id);
                 snprintf(ipath, sizeof ipath, "/api/items/%s?expanded=1", id_enc);
-                int ierr = aj_call_ex(&srv, "GET", ipath, NULL, 60000, &aj_sync_stop_flag, &ib, NULL);
+                int ierr = SL_ABS_E_NET;
+                for (int iatt = 0; iatt < 3 && !aj_sync_stop_flag; iatt++)
+                {
+                    memset(&l, 0, sizeof l);
+                    memset(&ib, 0, sizeof ib);
+                    ib.l = &l;
+                    ib.mode = AB_ITEM;
+                    ierr = aj_call_ex(&srv, "GET", ipath, NULL, 60000, &aj_sync_stop_flag, &ib, NULL);
+                    if (!ierr || aj_sync_stop_flag) break;
+                    if ((ierr == SL_ABS_E_NET || ierr == SL_ABS_E_SERVER) && iatt < 2)
+                    {
+                        sl_abs_list_free(&l);
+                        aj_sync_sleep_ms(2000 << iatt);
+                        continue;
+                    }
+                    break;
+                }
                 if (aj_sync_stop_flag) { sl_abs_list_free(&l); break; }
                 if (ierr)
                 {
@@ -2756,7 +2781,8 @@ static void *aj_sync_worker(void *unused)
                     if (!file_ok)
                     {
                         const char *turl = sl_abs_s(&l, it->url);
-                        for (int attempt = 0; attempt < 2 && !aj_sync_stop_flag; attempt++)
+                        bool relogged = false;
+                        for (int attempt = 0; attempt < 4 && !aj_sync_stop_flag; attempt++)
                         {
                             char full_url[1400], hdr[AJ_TOK + 96];
                             if (snprintf(full_url, sizeof full_url, "%s%s", srv.pub.url, turl) >= (int)sizeof full_url) break;
@@ -2780,17 +2806,27 @@ static void *aj_sync_worker(void *unused)
                             memset(full_url, 0, sizeof full_url);
                             if (dsc.fd >= 0) close(dsc.fd);
 
-                            if ((dcode == 401 || dcode == 403) && attempt == 0 && !srv.pub.api_token && !aj_relogin(&srv))
-                                continue;
+                            if ((dcode == 401 || dcode == 403) && !relogged && !srv.pub.api_token && !aj_relogin(&srv))
+                            { relogged = true; continue; }
                             if ((dcode == 200 || dcode == 206) && !dsc.io_err &&
                                 stat(part, &st) == 0 && st.st_size > 0 &&
                                 (fsize <= 0 || (long long)st.st_size == fsize))
                             {
                                 file_ok = true;
+                                break;
                             }
-                            else if (dcode == 404 || dcode == 410 || dcode == 401 || dcode == 403)
+                            if (dcode == 404 || dcode == 410 || dcode == 401 || dcode == 403)
                             {
                                 unlink(part);
+                                break;
+                            }
+                            if ((dcode < 0 || dcode == 408 || dcode == 429 || dcode >= 500) && attempt < 3)
+                            {
+                                if (stat(part, &st) == 0 && S_ISREG(st.st_mode) &&
+                                    (fsize <= 0 || (long long)st.st_size < fsize))
+                                    have = (long long)st.st_size;
+                                aj_sync_sleep_ms(2000 << attempt);
+                                continue;
                             }
                             break;
                         }

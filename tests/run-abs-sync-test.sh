@@ -93,6 +93,7 @@ stats = {
     "item_gets": 0,
     "lib_pages": [],
     "huge_mode": False,
+    "transient_503": 0,
 }
 
 def active_ids():
@@ -296,6 +297,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with lock:
                 stats["file_gets"] += 1
+                if bid == "b1" and ino == "102" and stats["transient_503"] == 0:
+                    stats["transient_503"] = 1
+                    inject_503 = True
+                else:
+                    inject_503 = False
+            if inject_503:
+                self.send_response(503)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", "16")
+                self.end_headers()
+                self.wfile.write(b"restarting webd\n")
+                return
             rng = self.headers.get("Range", "")
             if rng.startswith("bytes="):
                 start = int(rng[6:].split("-")[0])
@@ -524,6 +537,7 @@ int main(int argc, char **argv)
     assert(strstr(ctl, "\"range_hits\": 1") != NULL);
     assert(strstr(ctl, "\"range_header\": \"bytes=1000-\"") != NULL);
     assert(strstr(ctl, "\"lib_pages\": [0, 1]") != NULL);
+    assert(strstr(ctl, "\"transient_503\": 1") != NULL);
 
     /* Pass 2: incremental skip (0 item gets, 0 file gets) */
     http_ctl(port, "/__test/reset_counts", ctl, sizeof ctl);
