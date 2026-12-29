@@ -152,6 +152,14 @@ grep -qx 'running=0' "$M6_TS_STATUS_FILE"
 grep -qx 'running=1' "$M6_TS_STATUS_FILE"
 grep -qx 'state=Running' "$M6_TS_STATUS_FILE"
 
+mkdir -p "$TMP/bad-bin"
+printf '#!/bin/sh\nexit 126\n' > "$TMP/bad-bin/timeout"
+chmod 0755 "$TMP/bad-bin/timeout"
+out="$(PATH="$TMP/bad-bin:$PATH" "$ROOT/utils/m6-native/m6-tailscale.sh" status)"
+printf '%s\n' "$out" | grep -qx 'state=Running'
+printf '%s\n' "$out" | grep -qx 'online=1'
+printf '%s\n' "$out" | grep -qx 'dns=fiio-m6.tail1234.ts.net'
+
 out="$("$ROOT/utils/m6-native/m6-tailscale.sh" disable)"
 [ ! -e "$M6_TS_STATE_DIR/enabled" ]
 printf '%s\n' "$out" | grep -qx 'enabled=0'

@@ -123,10 +123,15 @@ pick_ca_file() {
     printf ''
 }
 
+HAVE_TIMEOUT=0
+if timeout 1 true >/dev/null 2>&1; then
+    HAVE_TIMEOUT=1
+fi
+
 run_with_timeout() {
     tmo="$1"
     shift
-    if command -v timeout >/dev/null 2>&1; then
+    if [ "$HAVE_TIMEOUT" = "1" ]; then
         timeout "$tmo" "$@"
         return $?
     fi
@@ -171,7 +176,7 @@ stop_daemon() {
         kill "$p" 2>/dev/null || true
         i=0
         while [ "$i" -lt 30 ] && kill -0 "$p" 2>/dev/null; do
-            if command -v usleep >/dev/null 2>&1; then usleep 100000; else sleep 1; fi
+            usleep 100000 2>/dev/null || sleep 1
             i=$((i + 1))
         done
         kill -9 "$p" 2>/dev/null || true
@@ -218,7 +223,7 @@ start_daemon() {
             rm -f "$PIDFILE" 2>/dev/null || true
             return 1
         fi
-        if command -v usleep >/dev/null 2>&1; then usleep 200000; else sleep 1; fi
+        usleep 200000 2>/dev/null || sleep 1
         i=$((i + 1))
     done
     [ -S "$SOCK" ]
@@ -417,7 +422,7 @@ cmd_login() {
 
     i=0
     while [ "$i" -lt 15 ]; do
-        if command -v usleep >/dev/null 2>&1; then usleep 400000; else sleep 1; fi
+        usleep 400000 2>/dev/null || sleep 1
         if [ -f "$UP_LOG" ]; then
             u="$(grep -oE 'https://login\.tailscale\.com/[^[:space:]]+' "$UP_LOG" 2>/dev/null | head -n 1 || true)"
             if [ -n "$u" ]; then
