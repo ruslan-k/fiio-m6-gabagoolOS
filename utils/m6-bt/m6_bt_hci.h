@@ -22,6 +22,8 @@
 #define M6_BT_CMD_Q_LEN     24
 #define M6_BT_ACL_Q_LEN     24
 #define M6_BT_ACL_MAX_BYTES 1040
+#define M6_BT_LE_ACL_Q_LEN  4
+#define M6_BT_LE_ACL_BYTES  128
 
 struct m6_bt_link_key {
     uint8_t bd[6];      /* MSB order: AA:BB:CC:DD:EE:FF */
@@ -56,6 +58,15 @@ struct m6_bt_hci_cb {
     void (*on_scan_update)(struct m6_bt_hci *hci, bool finished, void *ud);
     void (*on_peer_name)(struct m6_bt_hci *hci, const uint8_t bd[6],
                          const char *name, void *ud);
+    /* Minimal BLE callbacks (for GATT Battery Service 0x180F/0x2A19) */
+    void (*on_le_adv_report)(struct m6_bt_hci *hci, uint8_t addr_type,
+                             const uint8_t bd[6], const uint8_t *adv,
+                             uint8_t adv_len, void *ud);
+    void (*on_le_connected)(struct m6_bt_hci *hci, uint16_t handle,
+                            uint8_t addr_type, const uint8_t bd[6],
+                            uint8_t status, void *ud);
+    void (*on_le_disconnected)(struct m6_bt_hci *hci, uint16_t handle,
+                               uint8_t reason, void *ud);
 };
 
 struct m6_hci_cmd_slot {
@@ -67,6 +78,11 @@ struct m6_hci_cmd_slot {
 struct m6_hci_acl_slot {
     uint16_t len;       /* total H4 packet bytes including 0x02 + 4-byte hdr */
     uint8_t  buf[M6_BT_ACL_MAX_BYTES];
+};
+
+struct m6_hci_le_acl_slot {
+    uint16_t len;
+    uint8_t  buf[M6_BT_LE_ACL_BYTES];
 };
 
 struct m6_bt_hci {
@@ -83,6 +99,18 @@ struct m6_bt_hci {
     uint16_t acl_max_pkts;
     uint16_t acl_avail_pkts;
     uint8_t  cmd_credits;
+
+    /* Minimal BLE dual-mode state (independent of Classic A2DP ACL) */
+    bool     le_supported;
+    uint16_t le_acl_mtu;
+    uint16_t le_acl_max_pkts;
+    uint16_t le_acl_avail_pkts;
+    bool     le_scanning;
+    bool     le_connecting;
+    bool     le_up;
+    uint16_t le_handle;
+    uint8_t  le_peer[6];
+    uint8_t  le_peer_type;
 
     /* Active ACL link (FiiO M6 streams to one sink at a time) */
     bool     acl_connecting;
@@ -135,6 +163,11 @@ struct m6_bt_hci {
     int acl_q_head;
     int acl_q_count;
 
+    /* Pending BLE ACL packets (small ATT PDUs, never stall Classic A2DP) */
+    struct m6_hci_le_acl_slot le_acl_q[M6_BT_LE_ACL_Q_LEN];
+    int le_acl_q_head;
+    int le_acl_q_count;
+
     struct m6_bt_hci_cb cb;
     void *ud;
 };
@@ -172,6 +205,14 @@ int  m6_hci_send_acl(struct m6_bt_hci *hci, uint16_t handle,
 /* Classic Inquiry scan (6 * 1.28s = 7.68s) */
 int  m6_hci_scan_start(struct m6_bt_hci *hci, uint8_t length_1280ms);
 void m6_hci_scan_cancel(struct m6_bt_hci *hci);
+
+/* Minimal BLE Central helpers (for unpaired GATT Battery Service read) */
+int  m6_hci_le_scan_start(struct m6_bt_hci *hci);
+int  m6_hci_le_scan_stop(struct m6_bt_hci *hci);
+int  m6_hci_le_connect(struct m6_bt_hci *hci, const uint8_t bd[6], uint8_t addr_type);
+int  m6_hci_le_connect_cancel(struct m6_bt_hci *hci);
+int  m6_hci_send_le_acl(struct m6_bt_hci *hci, uint16_t handle,
+                        const uint8_t *l2cap_pdu, size_t len);
 
 /* Link key management */
 void m6_hci_keys_load(struct m6_bt_hci *hci);

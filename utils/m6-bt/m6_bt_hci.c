@@ -42,10 +42,19 @@
 #define HCI_CMD_WRITE_CLASS_OF_DEV         0x0C24u
 #define HCI_CMD_WRITE_INQUIRY_MODE         0x0C45u
 #define HCI_CMD_WRITE_SSP_MODE             0x0C56u
+#define HCI_CMD_WRITE_LE_HOST_SUPPORT      0x0C6Du
 
 #define HCI_CMD_READ_LOCAL_VERSION         0x1001u
 #define HCI_CMD_READ_BUFFER_SIZE           0x1005u
 #define HCI_CMD_READ_BD_ADDR               0x1009u
+
+/* LE Controller HCI Opcodes (OGF=0x08) */
+#define HCI_CMD_LE_SET_EVENT_MASK          0x2001u
+#define HCI_CMD_LE_READ_BUFFER_SIZE        0x2002u
+#define HCI_CMD_LE_SET_SCAN_PARAMS         0x200Bu
+#define HCI_CMD_LE_SET_SCAN_ENABLE         0x200Cu
+#define HCI_CMD_LE_CREATE_CONN             0x200Du
+#define HCI_CMD_LE_CREATE_CONN_CANCEL      0x200Eu
 
 /* HCI Event Codes */
 #define HCI_EVT_INQUIRY_COMPLETE           0x01u
@@ -69,6 +78,7 @@
 #define HCI_EVT_IO_CAP_RESP                0x32u
 #define HCI_EVT_USER_CONFIRM_REQ           0x33u
 #define HCI_EVT_SSP_COMPLETE               0x36u
+#define HCI_EVT_LE_META                    0x3Eu
 
 static inline void put_le16(uint8_t *p, uint16_t v)
 {
@@ -190,6 +200,22 @@ static void hci_pump_queues(struct m6_bt_hci *hci)
         hci->acl_q_head = (hci->acl_q_head + 1) % M6_BT_ACL_Q_LEN;
         hci->acl_q_count--;
         hci->acl_avail_pkts--;
+    }
+
+    /* Pump BLE ACL packets (dedicated LE buffer pool, or shared Classic pool) */
+    while (hci->le_acl_q_count > 0) {
+        uint16_t *credits = (hci->le_acl_max_pkts > 0)
+                                ? &hci->le_acl_avail_pkts
+                                : &hci->acl_avail_pkts;
+        if (*credits == 0)
+            break;
+        struct m6_hci_le_acl_slot *s = &hci->le_acl_q[hci->le_acl_q_head];
+        if (tx_free(hci) < s->len)
+            break;
+        tx_push(hci, s->buf, s->len);
+        hci->le_acl_q_head = (hci->le_acl_q_head + 1) % M6_BT_LE_ACL_Q_LEN;
+        hci->le_acl_q_count--;
+        (*credits)--;
     }
 
     /* Opportunistic non-blocking flush to fd */
@@ -400,13 +426,34 @@ static void hci_init_advance(struct m6_bt_hci *hci)
         hci->init_wait_opcode = HCI_CMD_WRITE_SCAN_ENABLE;
         hci_send_cmd(hci, HCI_CMD_WRITE_SCAN_ENABLE, p, 1);
         break;
-    case 11: {
+    case 11:
+        p[0] = 0x01; /* LE_Supported_Host = 1 */
+        p[1] = 0x00; /* Simultaneous_LE_Host = 0 */
+        hci->init_wait_opcode = HCI_CMD_WRITE_LE_HOST_SUPPORT;
+        hci_send_cmd(hci, HCI_CMD_WRITE_LE_HOST_SUPPORT, p, 2);
+        break;
+    case 12: {
+        /* Enable LE Connection Complete (0x01), Adv Report (0x02), Enhanced Conn (0x0A) */
+        static const uint8_t le_mask[8] = {
+            0x1F, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+        hci->init_wait_opcode = HCI_CMD_LE_SET_EVENT_MASK;
+        hci_send_cmd(hci, HCI_CMD_LE_SET_EVENT_MASK, le_mask, 8);
+        break;
+    }
+    case 13:
+        hci->init_wait_opcode = HCI_CMD_LE_READ_BUFFER_SIZE;
+        hci_send_cmd(hci, HCI_CMD_LE_READ_BUFFER_SIZE, NULL, 0);
+        break;
+    case 14: {
         char mac[18];
         m6_bt_mac_str(hci->local_bd, mac);
         hci->ready = true;
         hci->init_wait_opcode = 0;
-        printf("HCI_STATE_WORKING local=%s acl_mtu=%u acl_pkts=%u\n",
-               mac, (unsigned)hci->acl_mtu, (unsigned)hci->acl_max_pkts);
+        printf("HCI_STATE_WORKING local=%s acl_mtu=%u acl_pkts=%u le=%d(mtu=%u pkts=%u)\n",
+               mac, (unsigned)hci->acl_mtu, (unsigned)hci->acl_max_pkts,
+               hci->le_supported ? 1 : 0,
+               (unsigned)hci->le_acl_mtu, (unsigned)hci->le_acl_max_pkts);
         fflush(stdout);
         if (hci->cb.on_ready)
             hci->cb.on_ready(hci, hci->ud);
@@ -512,11 +559,21 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
                     hci->acl_mtu = M6_BT_ACL_MAX_BYTES - 5;
                 if (hci->acl_max_pkts < 1) hci->acl_max_pkts = 1;
                 hci->acl_avail_pkts = hci->acl_max_pkts;
+            } else if (op == HCI_CMD_LE_READ_BUFFER_SIZE && status == 0 && plen >= 7) {
+                hci->le_supported = true;
+                hci->le_acl_mtu = get_le16(&p[4]);
+                hci->le_acl_max_pkts = p[6];
+                if (hci->le_acl_mtu > M6_BT_LE_ACL_BYTES - 5)
+                    hci->le_acl_mtu = M6_BT_LE_ACL_BYTES - 5;
+                hci->le_acl_avail_pkts = hci->le_acl_max_pkts;
             } else if (status != 0 && op == HCI_CMD_RESET) {
                 printf("HCI_INIT failed: Reset status=0x%02x\n", status);
                 fflush(stdout);
                 hci->failed = true;
                 break;
+            } else if (status != 0) {
+                printf("HCI_INIT cmd 0x%04x status=0x%02x (continuing)\n", (unsigned)op, status);
+                fflush(stdout);
             }
             hci->init_step++;
             hci_init_advance(hci);
@@ -526,6 +583,9 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
                 hci->connect_after_scan_cancel = false;
                 m6_hci_connect(hci, hci->pending_connect_bd);
             }
+        } else if (status != 0 && (op & 0xFC00u) == 0x2000u) {
+            printf("HCI LE cmd 0x%04x complete status=0x%02x\n", (unsigned)op, status);
+            fflush(stdout);
         }
         hci_pump_queues(hci);
         break;
@@ -543,6 +603,10 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
                 hci->acl_connecting = false;
                 if (hci->cb.on_acl_connected)
                     hci->cb.on_acl_connected(hci, 0, hci->acl_peer, status, hci->ud);
+            } else if (op == HCI_CMD_LE_CREATE_CONN && hci->le_connecting) {
+                hci->le_connecting = false;
+                if (hci->cb.on_le_connected)
+                    hci->cb.on_le_connected(hci, 0, hci->le_peer_type, hci->le_peer, status, hci->ud);
             } else if (op == HCI_CMD_INQUIRY && hci->scanning) {
                 hci->scanning = false;
                 if (hci->cb.on_scan_update)
@@ -557,17 +621,30 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
         if (plen < 1) break;
         uint8_t n = p[0];
         if (plen < 1u + n * 4u) break;
-        uint16_t total = 0;
+        uint16_t classic_done = 0;
+        uint16_t le_done = 0;
         for (uint8_t i = 0; i < n; i++) {
+            uint16_t h = get_le16(&p[1u + i * 4u]) & 0x0FFFu;
             uint16_t done = get_le16(&p[1u + i * 4u + 2u]);
-            total += done;
+            if (hci->le_acl_max_pkts > 0 && hci->le_up && h == hci->le_handle)
+                le_done += done;
+            else
+                classic_done += done;
         }
-        if (hci->acl_avail_pkts + total <= hci->acl_max_pkts)
-            hci->acl_avail_pkts += total;
-        else
-            hci->acl_avail_pkts = hci->acl_max_pkts;
+        if (classic_done) {
+            if (hci->acl_avail_pkts + classic_done <= hci->acl_max_pkts)
+                hci->acl_avail_pkts += classic_done;
+            else
+                hci->acl_avail_pkts = hci->acl_max_pkts;
+        }
+        if (le_done) {
+            if (hci->le_acl_avail_pkts + le_done <= hci->le_acl_max_pkts)
+                hci->le_acl_avail_pkts += le_done;
+            else
+                hci->le_acl_avail_pkts = hci->le_acl_max_pkts;
+        }
         hci_pump_queues(hci);
-        if (hci->cb.on_acl_credits)
+        if (classic_done && hci->cb.on_acl_credits)
             hci->cb.on_acl_credits(hci, hci->ud);
         break;
     }
@@ -669,6 +746,17 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
             fflush(stdout);
             if (hci->cb.on_acl_disconnected)
                 hci->cb.on_acl_disconnected(hci, handle, reason, hci->ud);
+        } else if (status == 0 && hci->le_up && handle == hci->le_handle) {
+            hci->le_up = false;
+            hci->le_handle = 0;
+            hci->le_acl_q_head = 0;
+            hci->le_acl_q_count = 0;
+            hci->le_acl_avail_pkts = hci->le_acl_max_pkts;
+            printf("HCI LE disconnected handle=0x%04x reason=0x%02x\n",
+                   (unsigned)handle, reason);
+            fflush(stdout);
+            if (hci->cb.on_le_disconnected)
+                hci->cb.on_le_disconnected(hci, handle, reason, hci->ud);
         }
         break;
     }
@@ -907,6 +995,50 @@ static void hci_on_event(struct m6_bt_hci *hci, uint8_t ev,
         break;
     }
 
+    case HCI_EVT_LE_META: {
+        if (plen < 1) break;
+        uint8_t sub = p[0];
+        if ((sub == 0x01u && plen >= 19) || (sub == 0x0Au && plen >= 31)) {
+            uint8_t status = p[1];
+            uint16_t handle = get_le16(&p[2]) & 0x0FFFu;
+            uint8_t addr_type = p[5] & 0x01u;
+            uint8_t bd[6];
+            get_bd_le(&p[6], bd);
+            hci->le_connecting = false;
+            char mac[18];
+            m6_bt_mac_str(bd, mac);
+            if (status == 0) {
+                hci->le_up = true;
+                hci->le_handle = handle;
+                memcpy(hci->le_peer, bd, 6);
+                hci->le_peer_type = addr_type;
+                printf("HCI LE connected handle=0x%04x peer=%s type=%u\n",
+                       (unsigned)handle, mac, (unsigned)addr_type);
+            } else {
+                printf("HCI LE connect failed status=0x%02x peer=%s type=%u\n",
+                       status, mac, (unsigned)addr_type);
+            }
+            fflush(stdout);
+            if (hci->cb.on_le_connected)
+                hci->cb.on_le_connected(hci, handle, addr_type, bd, status, hci->ud);
+        } else if (sub == 0x02u && plen >= 2) {
+            uint8_t n = p[1];
+            size_t off = 2u;
+            for (uint8_t i = 0; i < n && off + 10u <= plen; i++) {
+                uint8_t addr_type = p[off + 1u] & 0x01u;
+                uint8_t bd[6];
+                get_bd_le(&p[off + 2u], bd);
+                uint8_t dlen = p[off + 8u];
+                if (off + 10u + dlen > plen)
+                    break;
+                if (hci->le_scanning && hci->cb.on_le_adv_report)
+                    hci->cb.on_le_adv_report(hci, addr_type, bd, &p[off + 9u], dlen, hci->ud);
+                off += 10u + dlen;
+            }
+        }
+        break;
+    }
+
     case HCI_EVT_HW_ERROR:
         printf("HCI Hardware Error code=0x%02x\n", plen ? p[0] : 0);
         fflush(stdout);
@@ -1052,7 +1184,8 @@ int m6_hci_on_writable(struct m6_bt_hci *hci)
     }
     /* Space opened up in tx_buf; pump any queued commands/ACL */
     if ((hci->cmd_q_count > 0 && hci->cmd_credits > 0) ||
-        (hci->acl_q_count > 0 && hci->acl_avail_pkts > 0)) {
+        (hci->acl_q_count > 0 && hci->acl_avail_pkts > 0) ||
+        (hci->le_acl_q_count > 0)) {
         hci_pump_queues(hci);
     }
     return 0;
@@ -1199,4 +1332,102 @@ void m6_hci_scan_cancel(struct m6_bt_hci *hci)
 {
     if (hci->scanning)
         hci_send_cmd(hci, HCI_CMD_INQUIRY_CANCEL, NULL, 0);
+}
+
+/* ---- Minimal BLE Central HCI Helpers ---- */
+
+int m6_hci_le_scan_start(struct m6_bt_hci *hci)
+{
+    if (!hci->ready || !hci->le_supported || hci->le_scanning || hci->le_connecting || hci->le_up)
+        return -1;
+    /* Gentle active scan (40 ms window / 100 ms interval = 40%) so BLE adverts
+     * and Scan Response names are captured reliably alongside A2DP streaming. */
+    uint8_t sp[7];
+    sp[0] = 0x01u;              /* Active scan (receives SCAN_RSP LocalName too) */
+    put_le16(&sp[1], 0x00A0u);  /* Interval: 100 ms */
+    put_le16(&sp[3], 0x0040u);  /* Window: 40 ms */
+    sp[5] = 0x00u;              /* Own address type: Public */
+    sp[6] = 0x00u;              /* Filter policy: accept all */
+    uint8_t en[2] = { 0x01u, 0x00u };
+    if (hci_send_cmd(hci, HCI_CMD_LE_SET_SCAN_PARAMS, sp, sizeof sp) != 0)
+        return -1;
+    if (hci_send_cmd(hci, HCI_CMD_LE_SET_SCAN_ENABLE, en, sizeof en) != 0)
+        return -1;
+    hci->le_scanning = true;
+    return 0;
+}
+
+int m6_hci_le_scan_stop(struct m6_bt_hci *hci)
+{
+    if (!hci->le_scanning)
+        return 0;
+    hci->le_scanning = false;
+    uint8_t en[2] = { 0x00u, 0x00u };
+    return hci_send_cmd(hci, HCI_CMD_LE_SET_SCAN_ENABLE, en, sizeof en);
+}
+
+int m6_hci_le_connect(struct m6_bt_hci *hci, const uint8_t bd[6], uint8_t addr_type)
+{
+    if (!hci->ready || !hci->le_supported || !bd || hci->le_connecting || hci->le_up)
+        return -1;
+    if (hci->le_scanning)
+        m6_hci_le_scan_stop(hci);
+    uint8_t p[25];
+    memset(p, 0, sizeof p);
+    put_le16(&p[0], 0x0060u);   /* Scan interval: 60 ms */
+    put_le16(&p[2], 0x0030u);   /* Scan window: 30 ms */
+    p[4] = 0x00u;               /* Initiator filter policy */
+    p[5] = addr_type & 0x01u;   /* Peer address type (0=Public, 1=Random) */
+    put_bd_le(&p[6], bd);       /* Peer BD_ADDR (LE) */
+    p[12] = 0x00u;              /* Own address type: Public */
+    put_le16(&p[13], 0x0018u);  /* Conn interval min: 30 ms */
+    put_le16(&p[15], 0x0028u);  /* Conn interval max: 50 ms */
+    put_le16(&p[17], 0x0000u);  /* Peripheral latency: 0 */
+    put_le16(&p[19], 0x012Cu);  /* Supervision timeout: 3000 ms */
+    hci->le_connecting = true;
+    memcpy(hci->le_peer, bd, 6);
+    hci->le_peer_type = addr_type & 0x01u;
+    return hci_send_cmd(hci, HCI_CMD_LE_CREATE_CONN, p, sizeof p);
+}
+
+int m6_hci_le_connect_cancel(struct m6_bt_hci *hci)
+{
+    if (!hci->le_connecting)
+        return 0;
+    return hci_send_cmd(hci, HCI_CMD_LE_CREATE_CONN_CANCEL, NULL, 0);
+}
+
+int m6_hci_send_le_acl(struct m6_bt_hci *hci, uint16_t handle,
+                       const uint8_t *l2cap_pdu, size_t len)
+{
+    if (!hci->le_up || handle != hci->le_handle || !l2cap_pdu || len == 0)
+        return -1;
+    size_t mtu = (hci->le_acl_mtu >= 27u) ? hci->le_acl_mtu : hci->acl_mtu;
+    if (mtu > M6_BT_LE_ACL_BYTES - 5u)
+        mtu = M6_BT_LE_ACL_BYTES - 5u;
+    size_t frags = (len + mtu - 1u) / mtu;
+    if ((size_t)(M6_BT_LE_ACL_Q_LEN - hci->le_acl_q_count) < frags)
+        return -1;
+
+    size_t off = 0;
+    bool first = true;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > mtu)
+            chunk = mtu;
+        int idx = (hci->le_acl_q_head + hci->le_acl_q_count) % M6_BT_LE_ACL_Q_LEN;
+        struct m6_hci_le_acl_slot *s = &hci->le_acl_q[idx];
+        /* LE-U logical link requires PB=0 (First Non-Flushable) on Host->Controller */
+        uint16_t pb = first ? 0x0000u : 0x1000u;
+        s->buf[0] = HCI_H4_ACL;
+        put_le16(&s->buf[1], (uint16_t)((handle & 0x0FFFu) | pb));
+        put_le16(&s->buf[3], (uint16_t)chunk);
+        memcpy(&s->buf[5], l2cap_pdu + off, chunk);
+        s->len = (uint16_t)(5u + chunk);
+        hci->le_acl_q_count++;
+        off += chunk;
+        first = false;
+    }
+    hci_pump_queues(hci);
+    return 0;
 }

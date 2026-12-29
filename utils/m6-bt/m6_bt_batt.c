@@ -16,7 +16,10 @@
 #define SDP_STAGE_FASTPAIR 1u
 #define SDP_STAGE_HFP      2u
 #define SDP_STAGE_HSP      3u
-#define SDP_STAGE_DONE     4u
+#define SDP_STAGE_SC_ALL   4u
+#define SDP_STAGE_SC_A20   5u
+#define SDP_STAGE_SC_A30   6u
+#define SDP_STAGE_DONE     7u
 
 /* RFCOMM control bytes */
 #define RFCOMM_SABM 0x2Fu
@@ -36,6 +39,22 @@
 static const uint8_t FASTPAIR_UUID128[16] = {
     0xDF, 0x21, 0xFE, 0x2C, 0x25, 0x15, 0x4F, 0xDB,
     0x88, 0x86, 0xF1, 0x2C, 0x4D, 0x67, 0x92, 0x7C
+};
+
+/* Anker Soundcore vendor RFCOMM UUID prefix: 0CF12D31-FAC3-4553-BD80-D6832E7xxxxx */
+static const uint8_t SOUNDCORE_UUID_PREFIX[13] = {
+    0x0C, 0xF1, 0x2D, 0x31, 0xFA, 0xC3, 0x45, 0x53,
+    0xBD, 0x80, 0xD6, 0x83, 0x2E
+};
+
+static const uint8_t SOUNDCORE_A20_UUID128[16] = {
+    0x0C, 0xF1, 0x2D, 0x31, 0xFA, 0xC3, 0x45, 0x53,
+    0xBD, 0x80, 0xD6, 0x83, 0x2E, 0x7B, 0x66, 0x11
+};
+
+static const uint8_t SOUNDCORE_A30_UUID128[16] = {
+    0x0C, 0xF1, 0x2D, 0x31, 0xFA, 0xC3, 0x45, 0x53,
+    0xBD, 0x80, 0xD6, 0x83, 0x2E, 0x7D, 0x13, 0x01
 };
 
 static inline uint16_t get_be16(const uint8_t *p)
@@ -265,6 +284,96 @@ static uint8_t sdp_find_rfcomm_ch(const uint8_t *p, size_t len)
     return sdp_find_rfcomm_ch_depth(p, len, 0);
 }
 
+static bool sdp_find_soundcore_uuid_depth(const uint8_t *p, size_t len,
+                                          uint32_t *model_out, int depth)
+{
+    if (depth > 6)
+        return false;
+    size_t off = 0;
+    while (off < len) {
+        uint8_t t = 0;
+        size_t vlen = 0;
+        size_t h = de_hdr(p + off, len - off, &t, &vlen);
+        if (!h)
+            break;
+        const uint8_t *v = p + off + h;
+        if (t == 3 && vlen == 16u &&
+            memcmp(v, SOUNDCORE_UUID_PREFIX, sizeof SOUNDCORE_UUID_PREFIX) == 0 &&
+            (v[13] & 0xF0u) == 0x70u) {
+            if (model_out)
+                *model_out = ((uint32_t)v[14] << 8) | (uint32_t)v[15];
+            return true;
+        }
+        if ((t == 6 || t == 7) &&
+            sdp_find_soundcore_uuid_depth(v, vlen, model_out, depth + 1)) {
+            return true;
+        }
+        off += h + vlen;
+    }
+    return false;
+}
+
+/* Parse a ServiceSearchAttributeResponse AttributeLists DES containing multiple
+ * service records (each a DES of [attr_id, attr_val, ...]) and locate any
+ * record whose ServiceClassIDList (0x0001) contains a Soundcore vendor UUID. */
+static uint8_t sdp_find_soundcore_in_records(const uint8_t *p, size_t len,
+                                             uint32_t *model_out)
+{
+    uint8_t ot = 0;
+    size_t olen = 0;
+    size_t oh = de_hdr(p, len, &ot, &olen);
+    if (!oh || (ot != 6 && ot != 7))
+        return 0;
+    const uint8_t *recs = p + oh;
+    size_t roff = 0;
+    while (roff < olen) {
+        uint8_t rt = 0;
+        size_t rlen = 0;
+        size_t rh = de_hdr(recs + roff, olen - roff, &rt, &rlen);
+        if (!rh)
+            break;
+        if (rt == 6 || rt == 7) {
+            const uint8_t *rv = recs + roff + rh;
+            size_t aoff = 0;
+            bool is_sc = false;
+            uint32_t model = 0;
+            uint8_t ch = 0;
+            while (aoff < rlen) {
+                uint8_t kt = 0, vt = 0;
+                size_t klen = 0, vlen = 0;
+                size_t kh = de_hdr(rv + aoff, rlen - aoff, &kt, &klen);
+                if (!kh)
+                    break;
+                aoff += kh;
+                if (aoff + klen > rlen)
+                    break;
+                uint16_t attr_id = (kt == 1 && klen == 2) ? get_be16(rv + aoff) : 0xFFFFu;
+                aoff += klen;
+                size_t vh = de_hdr(rv + aoff, rlen - aoff, &vt, &vlen);
+                if (!vh)
+                    break;
+                const uint8_t *vv = rv + aoff + vh;
+                if (attr_id == 0x0001u) {
+                    if (sdp_find_soundcore_uuid_depth(vv, vlen, &model, 0))
+                        is_sc = true;
+                } else if (attr_id == 0x0004u) {
+                    uint8_t found = sdp_find_rfcomm_ch(vv, vlen);
+                    if (found)
+                        ch = found;
+                }
+                aoff += vh + vlen;
+            }
+            if (is_sc && ch) {
+                if (model_out)
+                    *model_out = model;
+                return ch;
+            }
+        }
+        roff += rh + rlen;
+    }
+    return 0;
+}
+
 static void sdp_send_query(struct m6_bt_batt *b, const uint8_t *cont, uint8_t cont_len)
 {
     if (!b->sdp_ch || b->sdp_ch->state != L2CAP_CH_OPEN)
@@ -285,14 +394,35 @@ static void sdp_send_query(struct m6_bt_batt *b, const uint8_t *cont, uint8_t co
     } else if (b->sdp_stage == SDP_STAGE_HSP) {
         req[pos++] = 0x35u; req[pos++] = 3u;
         req[pos++] = 0x19u; put_be16(&req[pos], 0x1108u); pos += 2;
+    } else if (b->sdp_stage == SDP_STAGE_SC_ALL) {
+        /* Search all RFCOMM (0x0003) services to match any Soundcore 0CF12D31-... UUID */
+        req[pos++] = 0x35u; req[pos++] = 3u;
+        req[pos++] = 0x19u; put_be16(&req[pos], 0x0003u); pos += 2;
+    } else if (b->sdp_stage == SDP_STAGE_SC_A20) {
+        req[pos++] = 0x35u; req[pos++] = 17u;
+        req[pos++] = 0x1Cu;
+        memcpy(&req[pos], SOUNDCORE_A20_UUID128, 16);
+        pos += 16;
+    } else if (b->sdp_stage == SDP_STAGE_SC_A30) {
+        req[pos++] = 0x35u; req[pos++] = 17u;
+        req[pos++] = 0x1Cu;
+        memcpy(&req[pos], SOUNDCORE_A30_UUID128, 16);
+        pos += 16;
     } else {
         return;
     }
 
     put_be16(&req[pos], 0x0200u); pos += 2; /* MaxAttributeByteCount */
-    /* AttributeIDList: [uint16 0x0004 (ProtocolDescriptorList)] */
-    req[pos++] = 0x35u; req[pos++] = 3u;
-    req[pos++] = 0x09u; put_be16(&req[pos], 0x0004u); pos += 2;
+    if (b->sdp_stage == SDP_STAGE_SC_ALL) {
+        /* AttributeIDList: [0x0001 ServiceClassIDList, 0x0004 ProtocolDescriptorList] */
+        req[pos++] = 0x35u; req[pos++] = 6u;
+        req[pos++] = 0x09u; put_be16(&req[pos], 0x0001u); pos += 2;
+        req[pos++] = 0x09u; put_be16(&req[pos], 0x0004u); pos += 2;
+    } else {
+        /* AttributeIDList: [uint16 0x0004 (ProtocolDescriptorList)] */
+        req[pos++] = 0x35u; req[pos++] = 3u;
+        req[pos++] = 0x09u; put_be16(&req[pos], 0x0004u); pos += 2;
+    }
     req[pos++] = cont_len;
     if (cont_len && cont) {
         memcpy(&req[pos], cont, cont_len);
@@ -310,15 +440,26 @@ static void sdp_advance(struct m6_bt_batt *b)
     if (b->sdp_stage == SDP_STAGE_FASTPAIR) {
         b->sdp_stage = SDP_STAGE_HFP;
     } else if (b->sdp_stage == SDP_STAGE_HFP) {
-        b->sdp_stage = b->hfp_rfcomm_ch ? SDP_STAGE_DONE : SDP_STAGE_HSP;
+        if (b->fp_rfcomm_ch || b->hfp_rfcomm_ch)
+            rfcomm_maybe_start(b);
+        b->sdp_stage = b->hfp_rfcomm_ch ? SDP_STAGE_SC_ALL : SDP_STAGE_HSP;
+    } else if (b->sdp_stage == SDP_STAGE_HSP) {
+        if (b->fp_rfcomm_ch || b->hsp_rfcomm_ch)
+            rfcomm_maybe_start(b);
+        b->sdp_stage = SDP_STAGE_SC_ALL;
+    } else if (b->sdp_stage == SDP_STAGE_SC_ALL) {
+        b->sdp_stage = b->sc_rfcomm_ch ? SDP_STAGE_DONE : SDP_STAGE_SC_A20;
+    } else if (b->sdp_stage == SDP_STAGE_SC_A20) {
+        b->sdp_stage = b->sc_rfcomm_ch ? SDP_STAGE_DONE : SDP_STAGE_SC_A30;
     } else {
         b->sdp_stage = SDP_STAGE_DONE;
     }
 
     if (b->sdp_stage == SDP_STAGE_DONE) {
-        printf("SDP client done: FastPair ch=%u HFP ch=%u HSP ch=%u\n",
+        printf("SDP client done: FastPair ch=%u HFP ch=%u HSP ch=%u Soundcore ch=%u(model=0x%04x)\n",
                (unsigned)b->fp_rfcomm_ch, (unsigned)b->hfp_rfcomm_ch,
-               (unsigned)b->hsp_rfcomm_ch);
+               (unsigned)b->hsp_rfcomm_ch, (unsigned)b->sc_rfcomm_ch,
+               (unsigned)b->sc_model_hint);
         fflush(stdout);
         if (b->sdp_ch && b->sdp_ch->state == L2CAP_CH_OPEN)
             m6_l2cap_disconnect(b->l2, b->sdp_ch);
@@ -359,13 +500,29 @@ static void sdp_client_on_data(struct m6_bt_batt *b, const uint8_t *d, size_t le
         return;
     }
 
-    uint8_t ch = sdp_find_rfcomm_ch(b->sdp_accum, b->sdp_accum_len);
-    if (b->sdp_stage == SDP_STAGE_FASTPAIR)
-        b->fp_rfcomm_ch = ch;
-    else if (b->sdp_stage == SDP_STAGE_HFP)
-        b->hfp_rfcomm_ch = ch;
-    else if (b->sdp_stage == SDP_STAGE_HSP)
-        b->hsp_rfcomm_ch = ch;
+    if (b->sdp_stage == SDP_STAGE_SC_ALL) {
+        uint32_t model = 0;
+        uint8_t ch = sdp_find_soundcore_in_records(b->sdp_accum, b->sdp_accum_len, &model);
+        if (ch) {
+            b->sc_rfcomm_ch = ch;
+            b->sc_model_hint = model;
+        }
+    } else {
+        uint8_t ch = sdp_find_rfcomm_ch(b->sdp_accum, b->sdp_accum_len);
+        if (b->sdp_stage == SDP_STAGE_FASTPAIR)
+            b->fp_rfcomm_ch = ch;
+        else if (b->sdp_stage == SDP_STAGE_HFP)
+            b->hfp_rfcomm_ch = ch;
+        else if (b->sdp_stage == SDP_STAGE_HSP)
+            b->hsp_rfcomm_ch = ch;
+        else if (b->sdp_stage == SDP_STAGE_SC_A20 && ch) {
+            b->sc_rfcomm_ch = ch;
+            b->sc_model_hint = 0x6611u;
+        } else if (b->sdp_stage == SDP_STAGE_SC_A30 && ch) {
+            b->sc_rfcomm_ch = ch;
+            b->sc_model_hint = 0x1301u;
+        }
+    }
     sdp_advance(b);
 }
 
@@ -527,9 +684,11 @@ static void rfcomm_open_client_dlc(struct m6_bt_batt *b, uint8_t server_ch,
     struct m6_rfcomm_dlc *d = dlc_alloc(b, dlci, role);
     if (!d || d->pn_sent || d->sabm_sent || d->open)
         return;
+    const char *rname = (role == RFCOMM_ROLE_FASTPAIR)  ? "FastPair"
+                      : (role == RFCOMM_ROLE_SOUNDCORE) ? "Soundcore"
+                                                        : "HFP";
     printf("RFCOMM: opening %s DLC ch=%u dlci=%u\n",
-           role == RFCOMM_ROLE_FASTPAIR ? "FastPair" : "HFP",
-           (unsigned)server_ch, (unsigned)dlci);
+           rname, (unsigned)server_ch, (unsigned)dlci);
     fflush(stdout);
     dlc_send_pn(b, d);
 }
@@ -540,6 +699,8 @@ static void rfcomm_maybe_open_dlcs(struct m6_bt_batt *b)
         return;
     if (b->fp_rfcomm_ch)
         rfcomm_open_client_dlc(b, b->fp_rfcomm_ch, RFCOMM_ROLE_FASTPAIR);
+    if (b->sc_rfcomm_ch)
+        rfcomm_open_client_dlc(b, b->sc_rfcomm_ch, RFCOMM_ROLE_SOUNDCORE);
     uint8_t hfp_ch = b->hfp_rfcomm_ch ? b->hfp_rfcomm_ch : b->hsp_rfcomm_ch;
     bool have_hfp = false;
     for (int i = 0; i < M6_RFCOMM_MAX_DLCS; i++) {
@@ -553,7 +714,7 @@ static void rfcomm_maybe_open_dlcs(struct m6_bt_batt *b)
 static void rfcomm_maybe_start(struct m6_bt_batt *b)
 {
     uint8_t hfp_ch = b->hfp_rfcomm_ch ? b->hfp_rfcomm_ch : b->hsp_rfcomm_ch;
-    if (!b->fp_rfcomm_ch && !hfp_ch)
+    if (!b->fp_rfcomm_ch && !b->sc_rfcomm_ch && !hfp_ch)
         return;
     if (b->rfcomm_ch) {
         if (b->rfcomm_mux_up)
@@ -568,7 +729,8 @@ static void rfcomm_maybe_start(struct m6_bt_batt *b)
 }
 
 /* ============================================================================
- * Protocol 2: Google Fast Pair Message Stream (TWS Left / Right / Case + chg)
+ * Protocol 2: Google Fast Pair Message Stream (TWS Left / Right / Case + chg,
+ *             plus Model ID & rotating BLE Address for BLE GATT BAS devices)
  * ============================================================================ */
 
 static void fp_on_data(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
@@ -589,7 +751,27 @@ static void fp_on_data(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
             }
             if (d->fp_len < total)
                 break;
-            if (group == 0x03u && code == 0x03u && alen >= 3u) {
+            if (group == 0x03u && code == 0x01u && alen >= 3u) {
+                /* Device Information: Model ID (3-byte big-endian) */
+                b->fp_model_id = ((uint32_t)d->fp_buf[4] << 16) |
+                                 ((uint32_t)d->fp_buf[5] << 8)  |
+                                 (uint32_t)d->fp_buf[6];
+                b->fp_has_model = true;
+                printf("FastPair: model_id=%06X\n", (unsigned)b->fp_model_id);
+                fflush(stdout);
+            } else if (group == 0x03u && code == 0x02u && alen >= 6u) {
+                /* Device Information: Current BLE Address (6 bytes MSB) */
+                memcpy(b->fp_ble_addr, &d->fp_buf[4], 6);
+                b->fp_has_ble_addr = true;
+                printf("FastPair: ble_addr=%02X:%02X:%02X:%02X:%02X:%02X model=%06X\n",
+                       b->fp_ble_addr[0], b->fp_ble_addr[1], b->fp_ble_addr[2],
+                       b->fp_ble_addr[3], b->fp_ble_addr[4], b->fp_ble_addr[5],
+                       (unsigned)(b->fp_has_model ? b->fp_model_id : 0u));
+                fflush(stdout);
+                if (b->on_ble_target)
+                    b->on_ble_target(b, b->fp_ble_addr,
+                                     b->fp_has_model ? b->fp_model_id : 0u, b->ud);
+            } else if (group == 0x03u && code == 0x03u && alen >= 3u) {
                 /* Battery Updated: [Left, Right, Case] (bit 7=charging, 0..6=0..100, 0x7F=unknown) */
                 struct m6_bt_batt_info prev = b->info;
                 if (!b->info.has_aap) {
@@ -622,6 +804,218 @@ static void fp_on_data(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
             }
             memmove(d->fp_buf, d->fp_buf + total, d->fp_len - total);
             d->fp_len -= total;
+        }
+    }
+}
+
+/* ============================================================================
+ * Protocol 2b: Anker Soundcore RFCOMM Protocol (Sleep A20/A30 & Soundcore TWS)
+ *   Outbound: [08 EE 00 00 00 cmd0 cmd1 len_lo len_hi body... sum8]
+ *   Inbound:  [09 FF 00 00 01 cmd0 cmd1 len_lo len_hi body... sum8]
+ * ============================================================================ */
+
+static int sc_level_to_pct(uint8_t raw, bool scale_10)
+{
+    if (raw == 0xFFu)
+        return -1;
+    if (scale_10) {
+        if (raw <= 9u)
+            return ((int)raw + 1) * 10;
+        if (raw == 10u)
+            return 100;
+        return -1;
+    }
+    if (raw == 0u)
+        return 10;
+    if (raw <= 5u)
+        return (int)raw * 20;
+    if (raw <= 9u)
+        return ((int)raw + 1) * 10;
+    if (raw == 10u)
+        return 100;
+    return -1;
+}
+
+static bool sc_is_fw_str(const uint8_t *p)
+{
+    /* Matches "01.50", "03.22", "01.91", or "#####" (bud offline/in case) */
+    if (p[0] == '#' && p[1] == '#' && p[2] == '#' && p[3] == '#' && p[4] == '#')
+        return true;
+    return isdigit(p[0]) && isdigit(p[1]) && p[2] == '.' &&
+           isdigit(p[3]) && isdigit(p[4]);
+}
+
+static void sc_on_open(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d)
+{
+    /* RequestState (cmd=[0x01, 0x01], len=10, checksum=0x02) */
+    static const uint8_t req_state[10] = {
+        0x08u, 0xEEu, 0x00u, 0x00u, 0x00u, 0x01u, 0x01u, 0x0Au, 0x00u, 0x02u
+    };
+    printf("Soundcore: DLC open (model=0x%04x), requesting state\n",
+           (unsigned)b->sc_model_hint);
+    fflush(stdout);
+    dlc_send_data(b, d, req_state, sizeof req_state);
+}
+
+static void sc_handle_packet(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
+                             const uint8_t *body, size_t blen)
+{
+    if (b->info.has_aap)
+        return;
+
+    struct m6_bt_batt_info prev = b->info;
+
+    if (cmd0 == 0x01u && cmd1 == 0x01u) {
+        /* StateUpdate packet */
+        bool is_dual_lvl = (blen >= 14u && sc_is_fw_str(body + 4) && sc_is_fw_str(body + 9));
+        bool is_dual_chg = (!is_dual_lvl && blen >= 16u && sc_is_fw_str(body + 6) && sc_is_fw_str(body + 11));
+
+        if (is_dual_lvl) {
+            bool is_a20 = (b->sc_model_hint == 0x6611u) ||
+                          (blen >= 18u && memcmp(body + 14, "6611", 4) == 0);
+            bool is_a30 = (b->sc_model_hint == 0x1301u) ||
+                          (blen >= 18u && memcmp(body + 14, "1301", 4) == 0);
+            b->sc_scale_10 = is_a20 || is_a30 || (body[2] > 5u && body[2] <= 10u) ||
+                             (body[3] > 5u && body[3] <= 10u);
+
+            int l = sc_level_to_pct(body[2], b->sc_scale_10);
+            int r = sc_level_to_pct(body[3], b->sc_scale_10);
+            int box = -1;
+            if (is_a20 && blen > 126u)
+                box = sc_level_to_pct(body[126], true);
+            else if (is_a30 && blen > 139u)
+                box = sc_level_to_pct(body[139], true);
+
+            b->info.left = l;
+            b->info.right = r;
+            if (box >= 0)
+                b->info.box = box;
+            if (has_tws_battery(&b->info)) {
+                b->info.has_battery = true;
+                b->info.has_headset = false;
+                b->info.headset = -1;
+                set_proto(&b->info, "Soundcore");
+            }
+            printf("Soundcore: state (%s) L=%d%% R=%d%% Box=%d%%\n",
+                   is_a20 ? "Sleep A20" : (is_a30 ? "Sleep A30" : "TWS"),
+                   b->info.left, b->info.right, b->info.box);
+            fflush(stdout);
+        } else if (is_dual_chg) {
+            b->sc_scale_10 = (body[2] > 5u && body[2] <= 10u) ||
+                             (body[3] > 5u && body[3] <= 10u);
+            b->info.left = sc_level_to_pct(body[2], b->sc_scale_10);
+            b->info.right = sc_level_to_pct(body[3], b->sc_scale_10);
+            b->info.left_charging = (body[4] == 1u);
+            b->info.right_charging = (body[5] == 1u);
+            if (has_tws_battery(&b->info)) {
+                b->info.has_battery = true;
+                b->info.has_headset = false;
+                b->info.headset = -1;
+                set_proto(&b->info, "Soundcore");
+            }
+            printf("Soundcore: state (Dual) L=%d%%(%d) R=%d%%(%d)\n",
+                   b->info.left, (int)b->info.left_charging,
+                   b->info.right, (int)b->info.right_charging);
+            fflush(stdout);
+        } else if (blen >= 2u && body[0] <= 10u && body[1] <= 1u) {
+            int pct = sc_level_to_pct(body[0], body[0] > 5u);
+            if (pct >= 0 && !has_tws_battery(&b->info)) {
+                b->info.headset = pct;
+                b->info.headset_charging = (body[1] == 1u);
+                b->info.has_headset = true;
+                b->info.has_battery = true;
+                set_proto(&b->info, "Soundcore");
+            }
+        }
+    } else if (cmd0 == 0x01u && cmd1 == 0x03u) {
+        /* Async BatteryLevelUpdate */
+        if (blen >= 2u) {
+            int l = sc_level_to_pct(body[0], b->sc_scale_10);
+            int r = sc_level_to_pct(body[1], b->sc_scale_10);
+            if (l >= 0) b->info.left = l;
+            if (r >= 0) b->info.right = r;
+            if (has_tws_battery(&b->info)) {
+                b->info.has_battery = true;
+                b->info.has_headset = false;
+                b->info.headset = -1;
+                set_proto(&b->info, "Soundcore");
+            }
+            printf("Soundcore: level update L=%d%% R=%d%%\n", b->info.left, b->info.right);
+            fflush(stdout);
+        } else if (blen == 1u && !has_tws_battery(&b->info)) {
+            int pct = sc_level_to_pct(body[0], b->sc_scale_10);
+            if (pct >= 0) {
+                b->info.headset = pct;
+                b->info.has_headset = true;
+                b->info.has_battery = true;
+                set_proto(&b->info, "Soundcore");
+            }
+        }
+    } else if (cmd0 == 0x01u && cmd1 == 0x04u) {
+        /* Async BatteryChargingUpdate */
+        if (blen >= 2u) {
+            b->info.left_charging = (body[0] == 1u);
+            b->info.right_charging = (body[1] == 1u);
+        } else if (blen == 1u && !has_tws_battery(&b->info)) {
+            b->info.headset_charging = (body[0] == 1u);
+        }
+    }
+
+    batt_notify(b, &prev);
+}
+
+static void sc_on_data(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
+                       const uint8_t *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        if (d->sc_len < sizeof d->sc_buf) {
+            d->sc_buf[d->sc_len++] = data[i];
+        } else {
+            memmove(d->sc_buf, d->sc_buf + 1, sizeof(d->sc_buf) - 1u);
+            d->sc_buf[sizeof(d->sc_buf) - 1u] = data[i];
+        }
+
+        for (;;) {
+            /* Resync to inbound direction header [09 FF 00 00 01] */
+            size_t drop = 0;
+            while (drop < d->sc_len) {
+                if (d->sc_buf[drop] == 0x09u) {
+                    if (drop + 1u >= d->sc_len || d->sc_buf[drop + 1u] == 0xFFu)
+                        break;
+                }
+                drop++;
+            }
+            if (drop > 0) {
+                memmove(d->sc_buf, d->sc_buf + drop, d->sc_len - drop);
+                d->sc_len -= drop;
+            }
+            if (d->sc_len < 9u)
+                break;
+            if (d->sc_buf[0] != 0x09u || d->sc_buf[1] != 0xFFu ||
+                d->sc_buf[2] != 0x00u || d->sc_buf[3] != 0x00u || d->sc_buf[4] != 0x01u) {
+                memmove(d->sc_buf, d->sc_buf + 1, --d->sc_len);
+                continue;
+            }
+            uint16_t total = get_le16(&d->sc_buf[7]);
+            if (total < 10u || total > sizeof d->sc_buf) {
+                memmove(d->sc_buf, d->sc_buf + 1, --d->sc_len);
+                continue;
+            }
+            if (d->sc_len < total)
+                break;
+
+            uint8_t sum = 0;
+            for (uint16_t k = 0; k < total - 1u; k++)
+                sum = (uint8_t)(sum + d->sc_buf[k]);
+            if (sum != d->sc_buf[total - 1u]) {
+                memmove(d->sc_buf, d->sc_buf + 1, --d->sc_len);
+                continue;
+            }
+
+            sc_handle_packet(b, d->sc_buf[5], d->sc_buf[6],
+                             &d->sc_buf[9], (size_t)(total - 10u));
+            memmove(d->sc_buf, d->sc_buf + total, d->sc_len - total);
+            d->sc_len -= total;
         }
     }
 }
@@ -817,6 +1211,7 @@ static void rfcomm_on_mcc(struct m6_bt_batt *b, const uint8_t *p, size_t len)
             uint8_t sch = dlci >> 1;
             if (sch == 1u) role = RFCOMM_ROLE_HFP;
             else if (b->fp_rfcomm_ch && sch == b->fp_rfcomm_ch) role = RFCOMM_ROLE_FASTPAIR;
+            else if (b->sc_rfcomm_ch && sch == b->sc_rfcomm_ch) role = RFCOMM_ROLE_SOUNDCORE;
             struct m6_rfcomm_dlc *d = dlc_alloc(b, dlci, role);
             if (!d) return;
             if (pmtu >= 23u && pmtu < d->mtu) d->mtu = pmtu;
@@ -885,6 +1280,7 @@ static void rfcomm_on_data(struct m6_bt_batt *b, const uint8_t *buf, size_t len)
             enum m6_rfcomm_role role = RFCOMM_ROLE_NONE;
             if (sch == 1u) role = RFCOMM_ROLE_HFP;
             else if (b->fp_rfcomm_ch && sch == b->fp_rfcomm_ch) role = RFCOMM_ROLE_FASTPAIR;
+            else if (b->sc_rfcomm_ch && sch == b->sc_rfcomm_ch) role = RFCOMM_ROLE_SOUNDCORE;
             else if (b->hfp_rfcomm_ch && sch == b->hfp_rfcomm_ch) role = RFCOMM_ROLE_HFP;
             struct m6_rfcomm_dlc *d = dlc_alloc(b, dlci, role);
             if (!d) {
@@ -895,6 +1291,8 @@ static void rfcomm_on_data(struct m6_bt_batt *b, const uint8_t *buf, size_t len)
             rfcomm_send_frame(b, dlci, false, RFCOMM_UA | (pf ? RFCOMM_PF : 0u), NULL, 0, -1);
             if (!d->msc_sent)
                 dlc_send_msc(b, d);
+            if (d->role == RFCOMM_ROLE_SOUNDCORE)
+                sc_on_open(b, d);
         }
     } else if (base == RFCOMM_UA) {
         if (dlci == 0) {
@@ -903,9 +1301,12 @@ static void rfcomm_on_data(struct m6_bt_batt *b, const uint8_t *buf, size_t len)
         } else {
             struct m6_rfcomm_dlc *d = dlc_find(b, dlci);
             if (d) {
+                bool was_open = d->open;
                 d->open = true;
                 if (!d->msc_sent)
                     dlc_send_msc(b, d);
+                if (!was_open && d->role == RFCOMM_ROLE_SOUNDCORE)
+                    sc_on_open(b, d);
             }
         }
     } else if (base == RFCOMM_DISC) {
@@ -947,6 +1348,8 @@ static void rfcomm_on_data(struct m6_bt_batt *b, const uint8_t *buf, size_t len)
             return;
         if (d->role == RFCOMM_ROLE_FASTPAIR)
             fp_on_data(b, d, payload, plen);
+        else if (d->role == RFCOMM_ROLE_SOUNDCORE)
+            sc_on_data(b, d, payload, plen);
         else if (d->role == RFCOMM_ROLE_HFP)
             hfp_on_data(b, d, payload, plen);
     }
@@ -966,6 +1369,14 @@ void m6_batt_init(struct m6_bt_batt *b, struct m6_bt_l2cap *l2,
     info_clear(&b->info);
 }
 
+void m6_batt_set_ble_cb(struct m6_bt_batt *b,
+                        void (*on_ble_target)(struct m6_bt_batt *, const uint8_t[6],
+                                              uint32_t, void *))
+{
+    if (b)
+        b->on_ble_target = on_ble_target;
+}
+
 void m6_batt_reset(struct m6_bt_batt *b)
 {
     struct m6_bt_batt_info prev = b->info;
@@ -978,6 +1389,13 @@ void m6_batt_reset(struct m6_bt_batt *b)
     b->fp_rfcomm_ch = 0;
     b->hfp_rfcomm_ch = 0;
     b->hsp_rfcomm_ch = 0;
+    b->sc_rfcomm_ch = 0;
+    b->sc_model_hint = 0;
+    b->sc_scale_10 = false;
+    b->fp_has_model = false;
+    b->fp_model_id = 0;
+    b->fp_has_ble_addr = false;
+    memset(b->fp_ble_addr, 0, sizeof b->fp_ble_addr);
     b->rfcomm_ch = NULL;
     b->rfcomm_tried = false;
     b->rfcomm_initiator = false;
@@ -1077,5 +1495,19 @@ void m6_batt_on_avrcp_battery(struct m6_bt_batt *b, uint8_t battery_status)
     }
     if (b->info.has_battery && !b->info.proto[0])
         set_proto(&b->info, "AVRCP");
+    batt_notify(b, &prev);
+}
+
+void m6_batt_on_ble_battery(struct m6_bt_batt *b, int pct)
+{
+    if (!b || pct < 0 || pct > 100 || has_tws_battery(&b->info))
+        return;
+    struct m6_bt_batt_info prev = b->info;
+    b->info.headset = pct;
+    b->info.has_headset = true;
+    b->info.has_battery = true;
+    set_proto(&b->info, "BLE");
+    printf("BLE: battery=%d%%\n", pct);
+    fflush(stdout);
     batt_notify(b, &prev);
 }

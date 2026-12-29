@@ -11,6 +11,7 @@
 
 #include "m6_bt_a2dp.h"
 #include "m6_bt_batt.h"
+#include "m6_bt_ble.h"
 #include "m6_bt_hci.h"
 #include "m6_bt_l2cap.h"
 
@@ -70,6 +71,8 @@ struct m6_bt_app {
     struct m6_bt_l2cap l2;
     struct m6_bt_a2dp  a2dp;
     struct m6_bt_batt  batt;
+    struct m6_bt_ble   ble;
+    uint64_t           batt_started_ms;
 
     bool    idle_only;
     bool    has_peer;
@@ -394,6 +397,8 @@ static void cb_acl_connected(struct m6_bt_hci *hci, uint16_t handle,
     m6_l2cap_reset(&app->l2, handle);
     m6_a2dp_reset(&app->a2dp);
     m6_batt_reset(&app->batt);
+    m6_ble_reset(&app->ble);
+    app->batt_started_ms = 0;
     app->peer_name[0] = '\0';
     write_bt_info(app);
     if (app->want_a2dp) {
@@ -447,6 +452,8 @@ static void cb_acl_disconnected(struct m6_bt_hci *hci, uint16_t handle,
     app->peer_name[0] = '\0';
     m6_a2dp_reset(&app->a2dp);
     m6_batt_reset(&app->batt);
+    m6_ble_reset(&app->ble);
+    app->batt_started_ms = 0;
     m6_l2cap_reset(&app->l2, 0);
     if (app->info_path)
         unlink(app->info_path);
@@ -457,8 +464,53 @@ static void cb_acl_data(struct m6_bt_hci *hci, uint16_t handle, uint8_t pb,
                         const uint8_t *data, uint16_t len, void *ud)
 {
     struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    if (hci->le_up && handle == hci->le_handle)
+        m6_ble_on_acl(&app->ble, handle, pb, data, len, m6_bt_now_ms());
+    else
+        m6_l2cap_on_acl(&app->l2, handle, pb, data, len);
+}
+
+static void cb_le_adv_report(struct m6_bt_hci *hci, uint8_t addr_type,
+                             const uint8_t bd[6], const uint8_t *adv,
+                             uint8_t adv_len, void *ud)
+{
+    struct m6_bt_app *app = (struct m6_bt_app *)ud;
     (void)hci;
-    m6_l2cap_on_acl(&app->l2, handle, pb, data, len);
+    m6_ble_on_adv(&app->ble, addr_type, bd, adv, adv_len, m6_bt_now_ms());
+}
+
+static void cb_le_connected(struct m6_bt_hci *hci, uint16_t handle,
+                            uint8_t addr_type, const uint8_t bd[6],
+                            uint8_t status, void *ud)
+{
+    struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    (void)hci;
+    m6_ble_on_connected(&app->ble, handle, addr_type, bd, status, m6_bt_now_ms());
+}
+
+static void cb_le_disconnected(struct m6_bt_hci *hci, uint16_t handle,
+                               uint8_t reason, void *ud)
+{
+    struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    (void)hci;
+    m6_ble_on_disconnected(&app->ble, handle, reason, m6_bt_now_ms());
+}
+
+static void cb_ble_target(struct m6_bt_batt *b, const uint8_t ble_addr[6],
+                          uint32_t model_id, void *ud)
+{
+    struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    (void)b;
+    if (app->batt.info.has_battery && !app->batt.info.has_headset)
+        return; /* Already have finer TWS battery over Classic */
+    m6_ble_query_target(&app->ble, ble_addr, model_id, true, m6_bt_now_ms());
+}
+
+static void cb_ble_battery(struct m6_bt_ble *ble, int pct, void *ud)
+{
+    struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    (void)ble;
+    m6_batt_on_ble_battery(&app->batt, pct);
 }
 
 static void cb_acl_credits(struct m6_bt_hci *hci, void *ud)
@@ -536,6 +588,8 @@ static void cb_a2dp_streaming(struct m6_bt_a2dp *a2dp, bool on, void *ud)
         app->stat_last_ns = now_ns();
         m6_hci_query_peer_name(&app->hci, app->hci.acl_peer);
         m6_batt_start(&app->batt);
+        if (!app->batt_started_ms)
+            app->batt_started_ms = m6_bt_now_ms();
     } else {
         pcm_ring_clear(app);
     }
@@ -646,6 +700,9 @@ int main(int argc, char **argv)
         .on_acl_credits      = cb_acl_credits,
         .on_scan_update      = cb_scan_update,
         .on_peer_name        = cb_peer_name,
+        .on_le_adv_report    = cb_le_adv_report,
+        .on_le_connected     = cb_le_connected,
+        .on_le_disconnected  = cb_le_disconnected,
     };
     struct m6_bt_l2cap_cb l2_cb = {
         .on_open          = cb_l2cap_open,
@@ -658,6 +715,8 @@ int main(int argc, char **argv)
     m6_l2cap_init(&app.l2, &app.hci, &l2_cb, &app);
     m6_a2dp_init(&app.a2dp, &app.l2, cb_a2dp_streaming, cb_a2dp_failed, &app);
     m6_batt_init(&app.batt, &app.l2, cb_batt_changed, &app);
+    m6_batt_set_ble_cb(&app.batt, cb_ble_target);
+    m6_ble_init(&app.ble, &app.hci, cb_ble_battery, &app);
 
     pcm_fifo_open(&app, pcm_path);
     m6_hci_start(&app.hci);
@@ -669,6 +728,8 @@ int main(int argc, char **argv)
             fflush(stdout);
             app.want_a2dp = false;
             m6_batt_reset(&app.batt);
+            m6_ble_reset(&app.ble);
+            app.batt_started_ms = 0;
             unlink(app.info_path);
             m6_a2dp_hangup(&app.a2dp);
             if (app.hci.acl_up)
@@ -678,14 +739,28 @@ int main(int argc, char **argv)
             check_scan_request(&app);
 
         uint64_t t_ns = now_ns();
-        m6_hci_tick(&app.hci, t_ns / 1000000ULL);
-        check_noise_request(&app, t_ns / 1000000ULL);
+        uint64_t t_ms = t_ns / 1000000ULL;
+        m6_hci_tick(&app.hci, t_ms);
+        check_noise_request(&app, t_ms);
+        /* If no Classic battery protocol reported within 6 s, try one passive
+         * BLE BAS read against the Classic peer's own BD_ADDR. */
+        if (app.hci.acl_up && app.batt_started_ms &&
+            !app.batt.info.has_battery && !app.ble.have_target &&
+            !app.ble.tried_classic_fallback &&
+            t_ms - app.batt_started_ms >= 6000ULL) {
+            app.ble.tried_classic_fallback = true;
+            m6_ble_query_target(&app.ble, app.hci.acl_peer, 0u, false, t_ms);
+        }
+        bool allow_ble_repoll = app.hci.acl_up &&
+                                (!app.batt.info.has_battery || app.batt.info.has_headset);
+        m6_ble_tick(&app.ble, t_ms, allow_ble_repoll);
         if (app.streaming)
             media_tick(&app, t_ns);
 
         /* Compute exact poll() timeout:
          *   - HCI init: 200 ms (handles SCSC reset retry)
          *   - Streaming: exact ms until next RTP packet (~14..20 ms)
+         *   - Active BLE GATT transaction: 200 ms
          *   - Idle: infinite (-1) -> 0 Hz wakeups, 0.0% CPU! */
         int timeout_ms = -1;
         if (!app.hci.ready) {
@@ -698,6 +773,8 @@ int main(int argc, char **argv)
                 uint64_t diff_ms = (app.next_pkt_ns - now2 + 999999ULL) / 1000000ULL;
                 timeout_ms = (diff_ms > 50ULL) ? 50 : (int)diff_ms;
             }
+        } else if (m6_ble_is_busy(&app.ble)) {
+            timeout_ms = 200;
         }
 
         struct pollfd pfds[3];
@@ -758,6 +835,10 @@ int main(int argc, char **argv)
         }
     }
 
+    if (app.hci.le_up) {
+        m6_hci_disconnect(&app.hci, app.hci.le_handle, 0x13u);
+        m6_hci_on_writable(&app.hci);
+    }
     if (app.hci.acl_up) {
         m6_hci_disconnect(&app.hci, app.hci.acl_handle, 0x13u);
         m6_hci_on_writable(&app.hci);

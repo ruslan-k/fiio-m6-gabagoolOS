@@ -158,6 +158,7 @@ cp "$ROOT/utils/m6-native/m6-tailscale.sh" "$STAGE/rootfs/usr/sbin/m6-tailscale"
     "$ROOT/utils/m6-bt/m6_bt_l2cap.c" \
     "$ROOT/utils/m6-bt/m6_bt_a2dp.c" \
     "$ROOT/utils/m6-bt/m6_bt_batt.c" \
+    "$ROOT/utils/m6-bt/m6_bt_ble.c" \
     "$ROOT/utils/m6-bt/m6_bt_main.c" \
     -lm -o "$STAGE/rootfs/usr/data/m6-bt-a2dp"
 chmod 0755 \

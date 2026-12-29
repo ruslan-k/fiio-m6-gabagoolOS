@@ -13,6 +13,7 @@
  */
 #include "m6_bt_a2dp.h"
 #include "m6_bt_batt.h"
+#include "m6_bt_ble.h"
 #include "m6_bt_hci.h"
 #include "m6_bt_l2cap.h"
 #include "m6_sbc.h"
@@ -119,6 +120,7 @@ struct test_ctx {
     struct m6_bt_l2cap l2;
     struct m6_bt_a2dp  a2dp;
     struct m6_bt_batt  batt;
+    struct m6_bt_ble   ble;
     bool ready;
     bool acl_up;
     bool encrypted;
@@ -128,6 +130,7 @@ struct test_ctx {
     uint8_t last_avrcp_batt;
     char peer_name[64];
     int batt_changes;
+    uint64_t fake_now_ms;
 };
 
 static void t_ready(struct m6_bt_hci *h, void *ud) { (void)h; ((struct test_ctx *)ud)->ready = true; }
@@ -145,8 +148,38 @@ static void t_disc(struct m6_bt_hci *h, uint16_t hdl, uint8_t r, void *ud) {
     ((struct test_ctx *)ud)->acl_up = false;
 }
 static void t_acl(struct m6_bt_hci *h, uint16_t hdl, uint8_t pb, const uint8_t *d, uint16_t l, void *ud) {
+    struct test_ctx *c = (struct test_ctx *)ud;
+    if (h->le_up && hdl == h->le_handle)
+        m6_ble_on_acl(&c->ble, hdl, pb, d, l, c->fake_now_ms);
+    else
+        m6_l2cap_on_acl(&c->l2, hdl, pb, d, l);
+}
+static void t_le_adv(struct m6_bt_hci *h, uint8_t at, const uint8_t bd[6],
+                     const uint8_t *adv, uint8_t alen, void *ud) {
     (void)h;
-    m6_l2cap_on_acl(&((struct test_ctx *)ud)->l2, hdl, pb, d, l);
+    struct test_ctx *c = (struct test_ctx *)ud;
+    m6_ble_on_adv(&c->ble, at, bd, adv, alen, c->fake_now_ms);
+}
+static void t_le_conn(struct m6_bt_hci *h, uint16_t hdl, uint8_t at,
+                      const uint8_t bd[6], uint8_t st, void *ud) {
+    (void)h;
+    struct test_ctx *c = (struct test_ctx *)ud;
+    m6_ble_on_connected(&c->ble, hdl, at, bd, st, c->fake_now_ms);
+}
+static void t_le_disc(struct m6_bt_hci *h, uint16_t hdl, uint8_t r, void *ud) {
+    (void)h;
+    struct test_ctx *c = (struct test_ctx *)ud;
+    m6_ble_on_disconnected(&c->ble, hdl, r, c->fake_now_ms);
+}
+static void t_ble_target(struct m6_bt_batt *b, const uint8_t bd[6], uint32_t mid, void *ud) {
+    (void)b;
+    struct test_ctx *c = (struct test_ctx *)ud;
+    m6_ble_query_target(&c->ble, bd, mid, true, c->fake_now_ms);
+}
+static void t_ble_batt(struct m6_bt_ble *ble, int pct, void *ud) {
+    (void)ble;
+    struct test_ctx *c = (struct test_ctx *)ud;
+    m6_batt_on_ble_battery(&c->batt, pct);
 }
 static void t_scan(struct m6_bt_hci *h, bool done, void *ud) {
     (void)h;
@@ -288,6 +321,10 @@ static void test_full_stack_flow(void)
         } else if (op == 0x1005u) {
             /* Match real SCSC mx140: acl_mtu=1021, acl_pkts=2 */
             uint8_t r[8] = { 0, 0xFD,0x03, 0, 2,0, 0,0 };
+            feed_cmd_complete(&ctx.hci, op, r, sizeof r);
+        } else if (op == 0x2002u) {
+            /* LE Read Buffer Size: mtu=27, pkts=4 */
+            uint8_t r[4] = { 0, 27, 0, 4 };
             feed_cmd_complete(&ctx.hci, op, r, sizeof r);
         } else {
             uint8_t r[1] = { 0 };
@@ -815,6 +852,234 @@ static void test_bt_security(void)
     printf("  [OK] BT security hardening (ACL/SSP/L2CAP enc/AVDTP state/SDP overflow & depth/0600 DB)\n");
 }
 
+static void build_sc_pkt(uint8_t *out, size_t *out_len, uint8_t c0, uint8_t c1,
+                         const uint8_t *body, size_t blen)
+{
+    uint16_t total = (uint16_t)(10u + blen);
+    out[0] = 0x09u; out[1] = 0xFFu; out[2] = 0x00u; out[3] = 0x00u; out[4] = 0x01u;
+    out[5] = c0; out[6] = c1;
+    out[7] = (uint8_t)(total & 0xFFu);
+    out[8] = (uint8_t)((total >> 8) & 0xFFu);
+    if (blen) memcpy(&out[9], body, blen);
+    uint8_t sum = 0;
+    for (uint16_t i = 0; i < total - 1u; i++) sum = (uint8_t)(sum + out[i]);
+    out[total - 1u] = sum;
+    *out_len = total;
+}
+
+static void test_soundcore_and_marshall_ble(void)
+{
+    char keypath[] = "/tmp/m6-bt-scble-keys-XXXXXX";
+    int kfd = mkstemp(keypath); assert(kfd >= 0); close(kfd);
+    static struct test_ctx ctx;
+    uint8_t ncp[8] = { HCI_H4_EVT, 0x13u, 5, 1, 0x01,0x00, 0x04,0x00 };
+    uint8_t ptype, pkt[1040];
+    size_t plen, cur;
+
+    /* D. Soundcore Sleep A20 (A6611) over Classic RFCOMM (L/R/Case + async update) */
+    init_batt_ctx(&ctx, keypath);
+    ctx.hci.cmd_credits = 8;
+    m6_batt_start(&ctx.batt);
+    /* Reject AAP */
+    uint8_t aap_rej[12] = { 0x03, 1, 8,0, 0,0, (uint8_t)(ctx.batt.aap_ch->lcid & 0xFF), 0, 0x02,0x00, 0,0 };
+    feed_l2cap_from_peer(&ctx.hci, 1, 1, aap_rej, sizeof aap_rej);
+    open_outgoing_l2(&ctx.hci, ctx.batt.sdp_ch, 0x74);
+    /* Empty SDP responses for FastPair, HFP, HSP */
+    uint8_t sdp_empty[] = { 0x07, 0x00,0x01, 0x00,5, 0x00,2, 0x35,0, 0x00 };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.sdp_ch->lcid, sdp_empty, sizeof sdp_empty);
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.sdp_ch->lcid, sdp_empty, sizeof sdp_empty);
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.sdp_ch->lcid, sdp_empty, sizeof sdp_empty);
+    /* SDP_STAGE_SC_ALL (0x0003) returns record with A20 UUID ...7B6611 and RFCOMM ch 9 */
+    uint8_t sdp_sc_a20[] = {
+        0x07, 0x00,0x04, 0x00,46, 0x00,43,
+        0x35,41,
+          0x35,39,
+            0x09,0x00,0x01, 0x35,17,
+              0x1C, 0x0C,0xF1,0x2D,0x31,0xFA,0xC3,0x45,0x53,
+                    0xBD,0x80,0xD6,0x83,0x2E,0x7B,0x66,0x11,
+            0x09,0x00,0x04, 0x35,12,
+              0x35,3, 0x19,0x01,0x00,
+              0x35,5, 0x19,0x00,0x03, 0x08,9,
+        0x00
+    };
+    feed_l2cap_from_peer(&ctx.hci, 1, ctx.batt.sdp_ch->lcid, sdp_sc_a20, sizeof sdp_sc_a20);
+    assert(ctx.batt.sc_rfcomm_ch == 9 && ctx.batt.sc_model_hint == 0x6611u);
+    assert(ctx.batt.rfcomm_ch != NULL);
+    open_outgoing_l2(&ctx.hci, ctx.batt.rfcomm_ch, 0x75);
+    uint16_t rf_lcid = ctx.batt.rfcomm_ch->lcid;
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0x73u, NULL, 0); /* UA DLCI 0 */
+    uint8_t pn_sc[10] = { 0x81u, (8u << 1) | 1u, 18, 0xE0u, 7, 0, 0x00,0x02, 0, 7 }; /* ch 9 -> dlci 18 */
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0xEFu, pn_sc, sizeof pn_sc);
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 18, false, 0x73u, NULL, 0); /* UA DLCI 18 */
+    drain_tx(&ctx.hci);
+    /* Verify outbound MSC + RequestState [08 EE 00 00 00 01 01 0A 00 02] were sent */
+    bool saw_req_state = false;
+    while (pop_tx_pkt(&cur, &ptype, pkt, &plen)) {
+        if (ptype == HCI_H4_ACL && plen >= 22) {
+            for (size_t i = 0; i + 10 <= plen; i++) {
+                static const uint8_t want[10] = { 0x08,0xEE,0,0,0, 1,1, 10,0, 2 };
+                if (memcmp(&pkt[i], want, 10) == 0) saw_req_state = true;
+            }
+        }
+    }
+    assert(saw_req_state);
+    /* Feed real A6611 131-byte state body (L=7->80%, R=8->90%, Case@126=8->90%) */
+    uint8_t a20_body[131];
+    memset(a20_body, 0, sizeof a20_body);
+    a20_body[0] = 1; a20_body[1] = 1; a20_body[2] = 7; a20_body[3] = 8;
+    memcpy(&a20_body[4],  "03.2203.22", 10);
+    memcpy(&a20_body[14], "6611F49D8A27565C", 16);
+    a20_body[126] = 8; /* Case 90% */
+    uint8_t sc_pkt[200]; size_t sc_len = 0;
+    build_sc_pkt(sc_pkt, &sc_len, 0x01u, 0x01u, a20_body, sizeof a20_body);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 18, false, 0xEFu, sc_pkt, sc_len);
+    assert(ctx.batt.info.has_battery && !ctx.batt.info.has_headset);
+    assert(ctx.batt.info.left == 80 && ctx.batt.info.right == 90 && ctx.batt.info.box == 90);
+    assert(strcmp(ctx.batt.info.proto, "Soundcore") == 0);
+    /* Async level update (01 03): L=6->70%, R=7->80%, Case stays 90% */
+    uint8_t upd_body[2] = { 6, 7 };
+    build_sc_pkt(sc_pkt, &sc_len, 0x01u, 0x03u, upd_body, 2);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 18, false, 0xEFu, sc_pkt, sc_len);
+    assert(ctx.batt.info.left == 70 && ctx.batt.info.right == 80 && ctx.batt.info.box == 90);
+    printf("  [OK] Soundcore Sleep A20 (A6611) RFCOMM L/R/Case + async update\n");
+
+    /* E. Soundcore Sleep A30 (D1301): TWS overrides earlier HFP single battery */
+    init_batt_ctx(&ctx, keypath);
+    ctx.batt.sc_rfcomm_ch = 11;
+    ctx.batt.sc_model_hint = 0x1301u;
+    ctx.batt.hfp_rfcomm_ch = 3;
+    ctx.batt.rfcomm_ch = m6_l2cap_connect(&ctx.l2, L2CAP_PSM_RFCOMM, 672u);
+    ctx.batt.rfcomm_initiator = true;
+    open_outgoing_l2(&ctx.hci, ctx.batt.rfcomm_ch, 0x76);
+    rf_lcid = ctx.batt.rfcomm_ch->lcid;
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0x73u, NULL, 0);
+    uint8_t pn_a30[10] = { 0x81u, (8u << 1) | 1u, 22, 0xE0u, 7, 0, 0x00,0x02, 0, 7 };
+    uint8_t pn_h3[10]  = { 0x81u, (8u << 1) | 1u, 6,  0xE0u, 7, 0, 0x00,0x02, 0, 7 };
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0xEFu, pn_a30, sizeof pn_a30);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0xEFu, pn_h3, sizeof pn_h3);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 22, false, 0x73u, NULL, 0);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 6,  false, 0x73u, NULL, 0);
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    const char *at_hfp = "AT+BIEV=2,70\r";
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 6, false, 0xEFu, (const uint8_t *)at_hfp, strlen(at_hfp));
+    assert(ctx.batt.info.has_headset && ctx.batt.info.headset == 70);
+    uint8_t a30_body[150];
+    memset(a30_body, 0, sizeof a30_body);
+    a30_body[0] = 0; a30_body[1] = 1; a30_body[2] = 4; a30_body[3] = 5;
+    memcpy(&a30_body[4],  "01.9101.91", 10);
+    memcpy(&a30_body[14], "130190BFD9638D18", 16);
+    memcpy(&a30_body[36], "01.68", 5);
+    a30_body[139] = 9; /* Case 100% */
+    build_sc_pkt(sc_pkt, &sc_len, 0x01u, 0x01u, a30_body, sizeof a30_body);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 22, false, 0xEFu, sc_pkt, sc_len);
+    assert(ctx.batt.info.has_battery && !ctx.batt.info.has_headset);
+    assert(ctx.batt.info.left == 50 && ctx.batt.info.right == 60 && ctx.batt.info.box == 100);
+    assert(strcmp(ctx.batt.info.proto, "Soundcore") == 0);
+    const char *at_hfp2 = "AT+BIEV=2,40\r";
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 6, false, 0xEFu, (const uint8_t *)at_hfp2, strlen(at_hfp2));
+    assert(ctx.batt.info.left == 50 && !ctx.batt.info.has_headset);
+    printf("  [OK] Soundcore Sleep A30 (D1301) RFCOMM L/R/Case + HFP override\n");
+
+    /* F. Marshall Emberton II (15AE46): FastPair BLE addr -> LE scan -> ATT 0x2A19 double-read */
+    init_batt_ctx(&ctx, keypath);
+    ctx.hci.cb.on_le_adv_report = t_le_adv;
+    ctx.hci.cb.on_le_connected = t_le_conn;
+    ctx.hci.cb.on_le_disconnected = t_le_disc;
+    ctx.hci.le_supported = true;
+    ctx.hci.le_acl_mtu = 27;
+    ctx.hci.le_acl_max_pkts = 4;
+    ctx.hci.le_acl_avail_pkts = 4;
+    ctx.hci.cmd_credits = 8;
+    ctx.fake_now_ms = 10000ULL;
+    m6_ble_init(&ctx.ble, &ctx.hci, t_ble_batt, &ctx);
+    m6_batt_set_ble_cb(&ctx.batt, t_ble_target);
+
+    ctx.batt.fp_rfcomm_ch = 5;
+    ctx.batt.rfcomm_ch = m6_l2cap_connect(&ctx.l2, L2CAP_PSM_RFCOMM, 672u);
+    ctx.batt.rfcomm_initiator = true;
+    open_outgoing_l2(&ctx.hci, ctx.batt.rfcomm_ch, 0x77);
+    rf_lcid = ctx.batt.rfcomm_ch->lcid;
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0x73u, NULL, 0);
+    uint8_t pn_m[10] = { 0x81u, (8u << 1) | 1u, 10, 0xE0u, 7, 0, 0x00,0x02, 0, 7 };
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 0, false, 0xEFu, pn_m, sizeof pn_m);
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 10, false, 0x73u, NULL, 0);
+    m6_hci_feed_rx(&ctx.hci, ncp, sizeof ncp);
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+
+    /* Emberton II sends Model ID 15AE46 + rotating BLE addr 74:C4:92:CD:B2:7C */
+    uint8_t fp_emberton[] = {
+        0x03, 0x01, 0x00, 0x03, 0x15, 0xAE, 0x46,
+        0x03, 0x02, 0x00, 0x06, 0x74, 0xC4, 0x92, 0xCD, 0xB2, 0x7C
+    };
+    feed_rfcomm_frame(&ctx.hci, 1, rf_lcid, 10, false, 0xEFu, fp_emberton, sizeof fp_emberton);
+    assert(ctx.batt.fp_has_model && ctx.batt.fp_model_id == 0x15AE46u);
+    assert(ctx.ble.state == BLE_SCANNING && ctx.hci.le_scanning);
+
+    /* Feed LE Advertising Report matching 74:C4:92:CD:B2:7C (Random type=1) */
+    uint8_t le_adv[] = {
+        HCI_H4_EVT, 0x3Eu, 15,
+        0x02, 1, 0x00, 0x01, /* sub=AdvReport, n=1, evt=ADV_IND, addr_type=Random */
+        0x7C, 0xB2, 0xCD, 0x92, 0xC4, 0x74, /* LE byte order */
+        3, 0x02, 0x01, 0x06, (uint8_t)-55
+    };
+    m6_hci_feed_rx(&ctx.hci, le_adv, sizeof le_adv);
+    assert(ctx.ble.state == BLE_CONNECTING && ctx.hci.le_connecting);
+
+    /* Feed LE Connection Complete (handle=0x0040) */
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    uint8_t le_cc[22] = {
+        HCI_H4_EVT, 0x3Eu, 19,
+        0x01, 0x00, 0x40, 0x00, 0x00, 0x01,
+        0x7C, 0xB2, 0xCD, 0x92, 0xC4, 0x74,
+        0x18,0x00, 0x00,0x00, 0x2C,0x01, 0x00
+    };
+    m6_hci_feed_rx(&ctx.hci, le_cc, sizeof le_cc);
+    assert(ctx.hci.le_up && ctx.hci.le_handle == 0x0040u && ctx.ble.state == BLE_ATT_READ_TYPE);
+    drain_tx(&ctx.hci);
+    /* Verify ATT_READ_BY_TYPE_REQ (0x08 .. 0x19 0x2A) sent on LE handle 0x0040 with PB=0 */
+    assert(pop_tx_pkt(&cur, &ptype, pkt, &plen) && ptype == HCI_H4_ACL);
+    assert(pkt[0] == 0x40u && pkt[1] == 0x00u); /* handle=0x0040, PB=0x00 */
+    assert(pkt[6] == 0x04u && pkt[7] == 0x00u); /* CID 0x0004 ATT */
+    assert(pkt[8] == 0x08u && pkt[13] == 0x19u && pkt[14] == 0x2Au);
+
+    /* First read returns placeholder 100% (0x64) -> must wait 2.5s before updating! */
+    uint8_t att_rbt_rsp[5] = { 0x09u, 0x03u, 0x2Bu, 0x00u, 100u };
+    feed_l2cap_from_peer(&ctx.hci, 0x0040u, 0x0004u, att_rbt_rsp, sizeof att_rbt_rsp);
+    assert(ctx.ble.state == BLE_WAIT_SECOND_READ && !ctx.batt.info.has_battery);
+
+    /* Advance 2.5 s -> sends ATT_READ_REQ for handle 0x002B */
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    ctx.fake_now_ms += 2500ULL;
+    m6_ble_tick(&ctx.ble, ctx.fake_now_ms, true);
+    assert(ctx.ble.state == BLE_ATT_READ_SECOND);
+    drain_tx(&ctx.hci);
+    assert(pop_tx_pkt(&cur, &ptype, pkt, &plen) && ptype == HCI_H4_ACL);
+    assert(pkt[8] == 0x0Au && pkt[9] == 0x2Bu && pkt[10] == 0x00u);
+
+    /* Second read returns true 50% (0x32) -> reports BLE 50% & disconnects LE only */
+    drain_tx(&ctx.hci); cur = tx_cap_len;
+    uint8_t att_rd_rsp[2] = { 0x0Bu, 50u };
+    feed_l2cap_from_peer(&ctx.hci, 0x0040u, 0x0004u, att_rd_rsp, sizeof att_rd_rsp);
+    assert(ctx.batt.info.has_battery && ctx.batt.info.has_headset);
+    assert(ctx.batt.info.headset == 50 && strcmp(ctx.batt.info.proto, "BLE") == 0);
+    assert(ctx.ble.state == BLE_DISCONNECTING);
+    /* Verify HCI_Disconnect for LE handle 0x0040 was queued while Classic acl_up remains true */
+    drain_tx(&ctx.hci);
+    assert(pop_tx_pkt(&cur, &ptype, pkt, &plen) && ptype == HCI_H4_CMD);
+    assert(pkt[0] == 0x06u && pkt[1] == 0x04u && pkt[3] == 0x40u && pkt[4] == 0x00u);
+    uint8_t le_disc_ev[7] = { HCI_H4_EVT, 0x05u, 4, 0, 0x40, 0x00, 0x16 };
+    m6_hci_feed_rx(&ctx.hci, le_disc_ev, sizeof le_disc_ev);
+    assert(!ctx.hci.le_up && ctx.hci.acl_up && ctx.ble.state == BLE_IDLE);
+    printf("  [OK] Marshall Emberton II (15AE46) FastPair BLE addr + ATT 0x2A19 double-read\n");
+
+    unlink(keypath);
+}
+
 int main(void)
 {
     printf("Running clean-room m6-bt stack unit tests...\n");
@@ -822,6 +1087,7 @@ int main(void)
     test_link_key_db();
     test_full_stack_flow();
     test_battery_protocols();
+    test_soundcore_and_marshall_ble();
     test_bt_security();
     printf("ALL m6-bt UNIT TESTS PASSED!\n");
     return 0;
