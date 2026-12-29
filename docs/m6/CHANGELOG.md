@@ -87,10 +87,28 @@ Added / Changed:
 - **Bundled clean-room GPLv2+ Bluetooth stack (`utils/m6-bt`):**
   - Replaced legacy non-commercial `utils/m6-btstack/` glue (removed from repo)
     by compiling and bundling our clean-room GPLv2+ Bluetooth Classic A2DP
-    Source stack (`m6-bt-a2dp`, ~52 KiB) directly in
+    Source stack (`m6-bt-a2dp`, ~62 KiB) directly in
     `v1.6.6-m6-hosted.tar.gz`, while retaining automated `btstack` /
     `bluekitchen` filename and symbol rejection audits in
     `build-hosted-bundle.sh` and `m6-hosted-install.sh`.
+  - **Multi-protocol headphone & charging-case battery telemetry (`f7b1c30`):**
+    Added `m6_bt_batt.{h,c}` supporting Apple AAP (`L2CAP PSM 0x1001`,
+    L/R/Case + single headset + charging + bidirectional ANC control), outgoing
+    SDP client + clean-room RFCOMM mux (`PSM 0x0003`) + Google Fast Pair
+    Message Stream (L/R/Case + charging), HFP Audio Gateway (`0x111F`, AT SLC +
+    `AT+BIEV` / `AT+IPHONEACCEV` / `AT+XEVENT` / `AT+CBC` / `AT+CSRBATT`, with
+    TWS priority guard), AVRCP `InformBatteryStatusOfCT` (`PDU 0x18`), live
+    connected peer name resolution (`HCI_Remote_Name_Request`), and
+    `M6_A2DP_MAX_SEIDS=32` + 6-byte `L2CAP_SIG_CFG_RSP` for PipeWire/BlueZ
+    multi-SEP compatibility.
+  - Wired live `/usr/data/m6-bt.info` display into `m6_bt.{h,c}`,
+    `hiby_bluetooth.h`, and `sloppy_bluetooth.inc` (real headphone name, TWS
+    L/R/Case or single-headset battery + charging status, `160`-byte UTF-8
+    buffer for Russian, hiding AirPods `NOISE CONTROL` chips on non-AAP
+    headphones). Verified live over 2.4 GHz Bluetooth RF between FiiO M6 and
+    Linux BlueZ + PipeWire across 3 emulated headphone types (`AirPods Pro`
+    AAP, `Pixel Buds Pro` Fast Pair, `Sony WH-1000XM5` HFP) with decoded
+    44.1 kHz SBC audio capture (`3,877` RTP packets, `0` underruns/stalls).
 
 ## v1.6.5-m6 (2026-12-25 — upstream 1.6.5 sync & full-UI 60 Hz responsiveness overhaul)
 
