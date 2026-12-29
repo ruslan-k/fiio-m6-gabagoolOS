@@ -86,6 +86,22 @@ int main(void)
     assert(sl_scrob_counts(240000, 3600000) && !sl_scrob_counts(239000, 3600000));
     assert(!sl_scrob_counts(29000, 29000) && sl_scrob_counts(15000, 30000));
 
+    /* ---- music-folder filter */
+    assert(sl_scrob_path_in_folder("/Music/Albums/Band/01.flac", "/Music"));
+    assert(sl_scrob_path_in_folder("/Music/song.mp3", "/Music/"));
+    assert(sl_scrob_path_in_folder("/music/Album/Track.mp3", "/Music"));
+    assert(sl_scrob_path_in_folder("/Library/Music/Track.mp3", "/Library/Music"));
+    assert(!sl_scrob_path_in_folder("/Audiobooks/Dune/01.m4b", "/Music"));
+    assert(!sl_scrob_path_in_folder("/.gabagoolos-m6/gabagool/podcasts/ep1.mp3", "/Music"));
+    assert(!sl_scrob_path_in_folder("/.gabagoolos-m6/gabagool/cast-1.flac", "/Music"));
+    assert(!sl_scrob_path_in_folder("/.gabagoolos-m6/gabagool/subsonic/cache/1.flac", "/Music"));
+    assert(!sl_scrob_path_in_folder("/MusicVideos/clip.mp3", "/Music"));
+    assert(!sl_scrob_path_in_folder("/Music", "/Music"));
+    assert(!sl_scrob_path_in_folder("/Music/", "/Music"));
+    assert(!sl_scrob_path_in_folder("/Music/../Audiobooks/book.m4b", "/Music"));
+    assert(!sl_scrob_path_in_folder("/song.mp3", "/"));
+    assert(!sl_scrob_path_in_folder("", "/Music") && !sl_scrob_path_in_folder(NULL, "/Music"));
+
     /* ---- one field */
     char f[16];
     sl_scrob_clean(f, sizeof f, "  a\tb\nc  ");

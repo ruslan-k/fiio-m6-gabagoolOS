@@ -489,6 +489,7 @@ struct user_settings
     int sloppy_listenbrainz;     /* send plays to ListenBrainz over Wi-Fi: 0 off, 1 on */
     int sloppy_scrobble_log;     /* keep the Audioscrobbler log /.scrobbler.log for Last.fm: 0 off, 1 on */
     int sloppy_lastfm;           /* send plays to Last.fm over Wi-Fi: 0 off, 1 on */
+    int sloppy_scrobble_music_only; /* only scrobble tracks inside the synced music folder (default /Music): 0 off, 1 on */
     int sloppy_auto_time;        /* set the clock from the internet: 0 off, 1 on */
     unsigned char sloppy_timezone[48]; /* zoneinfo name, e.g. Europe/London; empty = system */
     unsigned char sloppy_offlogo[128]; /* the turn-off screen's picture: a file's name in /Offlogo; empty = the first there by name; "*" = the GabagoolOS goodbye */

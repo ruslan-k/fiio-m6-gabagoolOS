@@ -8194,6 +8194,7 @@ static void doom_open(void);
 static void sl_library_page(void);
 static void scr_page(void);
 static void lfm_page(void);
+static void scr_music_folder(char *out, size_t n);
 static void recall_page(void);
 static void classic_confirm_page(void);
 static void dual_boot_confirm_page(void);
@@ -10396,11 +10397,13 @@ static void m6_cmd_run(char *w)
     else if (!strcmp(w, "scrobble status"))
     {
         struct sl_scrobble_status st;
+        char dir[128];
         sl_net_scrobble_status(&st);
-        sl_log("cmd: scrobble status wifi=%d lfm_on=%d lfm=%d keyless=%d queued=%d sent=%d auth=%d has_url=%d busy=%d err='%s'",
+        scr_music_folder(dir, sizeof dir);
+        sl_log("cmd: scrobble status wifi=%d lfm_on=%d lfm=%d keyless=%d queued=%d sent=%d auth=%d has_url=%d busy=%d music_only=%d dir='%s' err='%s'",
                (int)wf_st.connected, (int)global_settings.sloppy_lastfm, st.lfm, (int)st.lfm_keyless,
                st.lfm_queued, st.lfm_sent, st.lfm_auth, (int)(st.lfm_url[0] != '\0'),
-               (int)sl_net_scrobble_busy(), st.lfm_error);
+               (int)sl_net_scrobble_busy(), (int)global_settings.sloppy_scrobble_music_only, dir, st.lfm_error);
     }
     else if (!strcmp(w, "lastfm auth"))
     {

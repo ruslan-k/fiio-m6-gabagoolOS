@@ -31,6 +31,36 @@ static inline bool sl_scrob_counts(uint32_t listened_ms, uint32_t len_ms)
     return len_ms >= 30000 && (listened_ms >= len_ms / 2 || listened_ms >= 240000);
 }
 
+/* True when path is a file strictly inside folder (case-insensitive ASCII on a
+ * '/' boundary, so "/Music" never matches "/MusicVideos/..."). Rejects empty
+ * paths, root-only folders ("/"), and ".." traversal segments. */
+static inline bool sl_scrob_path_in_folder(const char *path, const char *folder)
+{
+    if (!path || !folder) return false;
+    while (*path == '/' && path[1] == '/') path++;
+    while (*folder == '/' && folder[1] == '/') folder++;
+    size_t flen = strlen(folder);
+    while (flen > 0 && folder[flen - 1] == '/') flen--;
+    if (flen == 0) return false;
+    const char *p = path, *f = folder;
+    if (*p == '/' && *f != '/') p++;
+    else if (*p != '/' && *f == '/') { f++; flen--; }
+    if (flen == 0) return false;
+    for (size_t i = 0; i < flen; i++)
+    {
+        unsigned char a = (unsigned char)p[i], b = (unsigned char)f[i];
+        if (!a) return false;
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    if (p[flen] != '/' || p[flen + 1] == '\0') return false;
+    for (const char *s = p + flen; *s; s++)
+        if (s[0] == '/' && s[1] == '.' && s[2] == '.' && (s[3] == '/' || s[3] == '\0'))
+            return false;
+    return true;
+}
+
 /* src as one field of a line: tabs, line breaks and other control
  * characters become spaces, bytes that are not UTF-8 become '?', the ends
  * are trimmed and a character is never cut in half. */

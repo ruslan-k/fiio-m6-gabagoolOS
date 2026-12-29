@@ -98,6 +98,11 @@ Added / Changed:
     (`sloppy.c`) so queued offline plays (`lastfm.tsv`, persisted with `fsync`)
     finish uploading automatically on Wi-Fi reconnect without being cut off,
     while adding zero idle battery overhead while offline or in error backoff.
+  - Added **Music folder only** scrobble filter (`sloppy_scrobble_music_only`,
+    ON by default, `sl_scrob_path_in_folder()` in `sloppy_scrobble_state.h`)
+    that restricts scrobbling and Now Playing strictly to the synced music
+    folder (`sl_sub_sync_cfg_get().dest`, defaulting to `/Music`), skipping
+    `/Audiobooks`, podcasts, DLNA casts, and files outside the music library.
   - Added setup & troubleshooting guide in `docs/m6/LASTFM.md` and expanded
     `apps/sloppy/tests/scrobble_test.c` with keyfile parser, hot-reload,
     offline persistence, reconnect multi-batch flush, and busy-guard tests.

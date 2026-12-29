@@ -25,6 +25,24 @@ static void scr_apply(void)
     scr_applied = scr_bits();
 }
 
+static void scr_music_folder(char *out, size_t n)
+{
+    struct sl_sub_sync_cfg scfg;
+    sl_sub_sync_cfg_get(&scfg);
+    if (scfg.dest[0] && strcmp(scfg.dest, "/"))
+        strlcpy(out, scfg.dest, n);
+    else
+        strlcpy(out, "/Music", n);
+}
+
+static bool scr_path_allowed(const char *path)
+{
+    if (!global_settings.sloppy_scrobble_music_only) return true;
+    char dir[128];
+    scr_music_folder(dir, sizeof dir);
+    return sl_scrob_path_in_folder(path, dir);
+}
+
 /* From hist_poll when a song starts: keep its tags, which are gone by the
  * time the play is logged (the next song has begun), and tell
  * ListenBrainz what is playing. */
@@ -32,6 +50,11 @@ static void scr_started(const struct mp3entry *id3, uint32_t hash, uint32_t elap
 {
     scr_song.hash = 0;
     if (!scr_any() || !id3) return;
+    if (!scr_path_allowed(id3->path))
+    {
+        sl_log("scrobble: skipped (outside music folder)");
+        return;
+    }
     struct sl_listen *l = &scr_song.l;
     memset(l, 0, sizeof *l);
     sl_scrob_clean(l->artist, sizeof l->artist, id3->artist && id3->artist[0] ? id3->artist : id3->albumartist);
@@ -369,6 +392,7 @@ static void scr_lfm_out_cb(lv_event_t *e)
 static void recall_open_cb(lv_event_t *e);     /* sloppy_recall.inc */
 static void scr_lb_set(int on) { global_settings.sloppy_listenbrainz = on; scr_apply(); scr_refresh(); }
 static void scr_log_set(int on) { global_settings.sloppy_scrobble_log = on; scr_apply(); }
+static void scr_music_only_set(int on) { global_settings.sloppy_scrobble_music_only = on; }
 static void scr_token_cb(lv_event_t *e) { (void)e; scr_token_page(); }
 static void scr_test_cb(lv_event_t *e)
 {
@@ -423,6 +447,13 @@ static void scr_page(void)
 #endif
     );
     scr_lfm_key_note = lv_obj_get_child(body, -1);
+    c = set_group(body, "Music library");
+    {
+        char dir[128], note[192];
+        scr_music_folder(dir, sizeof dir);
+        snprintf(note, sizeof note, sl_tr("Only scrobble tracks inside %s. Audiobooks, podcasts and other folders are skipped."), dir);
+        set_switch(c, "Music folder only", note, global_settings.sloppy_scrobble_music_only, scr_music_only_set);
+    }
     c = set_group(body, "Listening history");
     set_link_sub(c, LV_SYMBOL_REFRESH, 0x3aa856, "Bring back lost plays",
                  SL_RECALL_LASTFM_ON ? "From your card, Last.fm or ListenBrainz" : "From your card or ListenBrainz", NULL, recall_open_cb, NULL);

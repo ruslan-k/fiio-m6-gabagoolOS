@@ -1214,6 +1214,8 @@ const struct settings_list settings[] = {
                   "off,on", UNIT_INT, NULL, NULL, NULL, 2, 0, 1),
     TABLE_SETTING(F_BANFROMQS, sloppy_lastfm, -1, 0, "sloppy lastfm",
                   "off,on", UNIT_INT, NULL, NULL, NULL, 2, 0, 1),
+    TABLE_SETTING(F_BANFROMQS, sloppy_scrobble_music_only, -1, 1, "sloppy scrobble music only",
+                  "off,on", UNIT_INT, NULL, NULL, NULL, 2, 0, 1),
     TABLE_SETTING(F_BANFROMQS, sloppy_auto_time, -1, 1, "sloppy automatic time",
                   "off,on", UNIT_INT, NULL, NULL, NULL, 2, 0, 1),
     TEXT_SETTING(F_BANFROMQS, sloppy_timezone, "sloppy time zone", "", NULL, NULL),
