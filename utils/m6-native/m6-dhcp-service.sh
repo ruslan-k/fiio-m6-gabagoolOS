@@ -32,6 +32,7 @@ while :; do
         read -r carrier < /sys/class/net/wlan0/carrier 2>/dev/null || carrier="down"
         if [ "$carrier" = 0 ] || [ "$carrier" = down ]; then
             [ -e /run/m6-dhcp.had ] && rm -f /run/m6-dhcp.had
+            [ -f /run/tailscale/tailscaled.pid ] && [ -x /usr/sbin/m6-tailscale ] && (/usr/sbin/m6-tailscale wifi-down </dev/null >/dev/null 2>&1 &)
             sleep 10
             continue
         fi
@@ -46,6 +47,7 @@ while :; do
             echo "$(date) address $ip" >> "$LOG"
             echo "$ip" > /run/m6-dhcp.had
             sync_resolv
+            [ -f /data/local/tailscale/enabled ] && [ -x /usr/sbin/m6-tailscale ] && (/usr/sbin/m6-tailscale wifi-up </dev/null >/dev/null 2>&1 &)
         elif [ ! -s /data/local/br/etc/resolv.conf ]; then
             sync_resolv
         fi

@@ -347,6 +347,31 @@ static void start_udhcpc(void)
     g_udhcpc_pid = pid;
 }
 
+static void ts_notify(const char *arg)
+{
+    if (access("/usr/sbin/m6-tailscale", X_OK) != 0)
+        return;
+    pid_t p1 = fork();
+    if (p1 == 0) {
+        pid_t p2 = fork();
+        if (p2 == 0) {
+            int nfd = open("/dev/null", O_RDWR);
+            if (nfd >= 0) {
+                dup2(nfd, 0);
+                dup2(nfd, 1);
+                dup2(nfd, 2);
+                if (nfd > 2) close(nfd);
+            }
+            execl("/usr/sbin/m6-tailscale", "m6-tailscale", arg, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    } else if (p1 > 0) {
+        int st = 0;
+        waitpid(p1, &st, 0);
+    }
+}
+
 /* Reconcile wlan0 carrier + IPv4 + udhcpc + resolv.conf.
  * Returns desired poll() timeout in ms (-1 = sleep infinitely until event). */
 static int reconcile(bool resolv_event)
@@ -362,6 +387,8 @@ static int reconcile(bool resolv_event)
             g_last_ip[0] = '\0';
             unlink(HAD_PATH);
         }
+        if (access("/run/tailscale/tailscaled.pid", F_OK) == 0)
+            ts_notify("wifi-down");
         if (g_udhcpc_pid > 0)
             stop_udhcpc(true);
         return -1;
@@ -378,6 +405,8 @@ static int reconcile(bool resolv_event)
             dhcp_log("address %s", ip);
             write_had(ip);
             sync_resolv();
+            if (access("/data/local/tailscale/enabled", F_OK) == 0)
+                ts_notify("wifi-up");
         } else if (resolv_event || !g_resolv_synced_ns || !file_has_nameserver(DST_RESOLV)) {
             sync_resolv();
         }

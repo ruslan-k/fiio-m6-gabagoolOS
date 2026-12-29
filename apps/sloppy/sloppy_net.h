@@ -274,4 +274,31 @@ bool sl_net_erase_start(void);
 bool sl_net_erase_busy(void);
 int  sl_net_erase_count(void);             /* files deleted so far */
 
+/* Tailscale userspace-networking client (proxied through 127.0.0.1:1055) */
+#define SL_TS_MAX_PEERS 32
+struct sl_ts_peer {
+    char host[64];       /* short hostname, e.g. "korraos" */
+    char dns[128];       /* MagicDNS FQDN, e.g. "korraos.tailnet.ts.net" */
+    char ip[24];         /* 100.x.y.z */
+    bool online;
+};
+struct sl_ts_status {
+    bool installed, enabled, running, online;
+    char state[32];      /* "Stopped", "NeedsLogin", "Running", ... */
+    char proxy[48];      /* "127.0.0.1:1055" */
+    char hostname[64];
+    char dns[128];
+    char ip[24];
+    char auth_url[256];
+    int n_peers;
+    struct sl_ts_peer peers[SL_TS_MAX_PEERS];
+};
+bool sl_net_ts_status(struct sl_ts_status *out, bool refresh);
+bool sl_net_ts_enable(bool on);
+bool sl_net_ts_login(void);
+bool sl_net_ts_authkey(const char *key);
+bool sl_net_ts_logout(void);
+bool sl_net_ts_peer_for_local(const char *local_host, char *ts_dns_out, size_t cap);
+void sl_net_mdns_reset(void);
+
 #endif

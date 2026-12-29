@@ -215,8 +215,13 @@ while :; do
         rm -rf "$claim"
         valid=1
         case "$op" in
-            status|scan|scan_results|list_networks|disconnect|reconnect|save_config|add_network|dhcp|radio_off|radio_on)
+            status|scan|scan_results|list_networks|disconnect|reconnect|save_config|add_network|dhcp|radio_off|radio_on|ts_status|ts_enable|ts_disable|ts_login|ts_logout)
                 set -- "$op" ;;
+            ts_authkey)
+                case "$a4" in
+                    ''|*' '*|*'	'*) valid=0 ;;
+                    *) [ "${#a4}" -le 256 ] && set -- "$op" || valid=0 ;;
+                esac ;;
             select_network|remove_network)
                 case "$a2" in ''|*[!0-9]*) valid=0 ;; *) set -- "$op" "$a2" ;; esac ;;
             enable_network)
@@ -236,6 +241,25 @@ while :; do
             continue
         fi
         case "$op" in
+            ts_status|ts_enable|ts_disable|ts_login|ts_logout)
+                TS_MGR="${M6_TS_MGR:-/usr/sbin/m6-tailscale}"
+                if [ -x "$TS_MGR" ]; then
+                    run_t 15 "$TS_MGR" "${op#ts_}" | reply_write "$id"
+                else
+                    printf 'FAIL\n' | reply_write "$id"
+                fi ;;
+            ts_authkey)
+                TS_MGR="${M6_TS_MGR:-/usr/sbin/m6-tailscale}"
+                if [ -x "$TS_MGR" ]; then
+                    kp="$B/.tskey.$$"
+                    umask 077
+                    printf '%s\n' "$a4" > "$kp"
+                    run_t 20 "$TS_MGR" authkey "$kp" | reply_write "$id"
+                    : > "$kp" 2>/dev/null || true
+                    rm -f "$kp" 2>/dev/null || true
+                else
+                    printf 'FAIL\n' | reply_write "$id"
+                fi ;;
             dhcp)
                 dhcp_kick | reply_write "$id" ;;
             radio_off)
@@ -244,6 +268,7 @@ while :; do
                     killall -KILL udhcpc 2>/dev/null || true
                     ip addr flush dev wlan0 2>/dev/null || true
                     ip link set wlan0 down 2>/dev/null || /sbin/ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null || true
+                    [ -f /run/tailscale/tailscaled.pid ] && [ -x "${M6_TS_MGR:-/usr/sbin/m6-tailscale}" ] && ("${M6_TS_MGR:-/usr/sbin/m6-tailscale}" wifi-down </dev/null >/dev/null 2>&1 &)
                 fi
                 printf 'OK\n' | reply_write "$id" ;;
             radio_on)
@@ -255,6 +280,7 @@ while :; do
                     wpa_cmd enable_network all >/dev/null 2>&1 || true
                     wpa_cmd reconnect >/dev/null 2>&1 || true
                     dhcp_kick >/dev/null 2>&1 || true
+                    [ -f /data/local/tailscale/enabled ] && [ -x "${M6_TS_MGR:-/usr/sbin/m6-tailscale}" ] && ("${M6_TS_MGR:-/usr/sbin/m6-tailscale}" wifi-up </dev/null >/dev/null 2>&1 &)
                     printf 'OK\n' | reply_write "$id"
                 else
                     printf 'FAIL\n' | reply_write "$id"

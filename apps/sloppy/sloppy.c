@@ -7794,6 +7794,9 @@ static void ebooks_page(void);
 static void subsonic_page(void);          /* sloppy_subsonic.inc: a music server */
 static void sub_servers_page(void);
 static void abs_page(void);               /* sloppy_abs.inc: Audiobookshelf */
+static void ts_page(void);                /* sloppy_tailscale.inc: Tailscale remote access */
+static const char *ts_row_text(void);
+static void ts_open_cb(lv_event_t *e);
 static void abs_books_entry(lv_obj_t *body);
 static void abs_srv_group(lv_obj_t *body);
 static void sl_saved_playlists_page(int offset);
@@ -7949,6 +7952,7 @@ static void card_row_open(intptr_t v)
     else if (v == 0x2002e) about_page();
     else if (v == 0x20029) car_page();
     else if (v == 0x2002a) sub_servers_page();
+    else if (v == 0x20030) ts_page();
     else if (v == 0x2002b) update_page();
     else if ((v & 0xf0000) >= 0x30000 && (v & 0xf0000) <= 0x70000) group_page(v);
     else if ((v & 0xf0000) == 0x10000) artist_page(v & 0xffff);
@@ -10062,6 +10066,7 @@ static void m6_cmd_run(char *w)
 #include "sloppy_offradio.inc"
 #include "sloppy_subsonic.inc"
 #include "sloppy_abs.inc"
+#include "sloppy_tailscale.inc"
 #include "sloppy_reader.inc"
 
 /* Back faces of the game tiles on the tiles home: a best score, a coin
@@ -12143,6 +12148,7 @@ static void periodic(lv_timer_t *t)
         sub_poll();
         per_mark("podcasts");
         abs_poll();
+        ts_poll();
         up_poll();
         per_mark("updates");
         album_chain_poll();

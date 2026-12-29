@@ -90,8 +90,9 @@ static void net_sleep_ms(int ms)
  * multicast 5353 so both unicast- and multicast-replying responders work on any LAN or AP. */
 #define MDNS_CACHE_N 8
 #define MDNS_TTL_MS  60000u
+#define MDNS_MISS_TTL_MS 30000u
 static pthread_mutex_t mdns_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { char host[256], ip[20]; uint32_t at_ms; } mdns_cache[MDNS_CACHE_N];
+static struct { char host[256], ip[20]; uint32_t at_ms; bool miss; } mdns_cache[MDNS_CACHE_N];
 
 static bool mdns_is_local(const char *host)
 {
@@ -118,6 +119,52 @@ static void mdns_cache_drop(const char *host)
     pthread_mutex_lock(&mdns_lock);
     for (int i = 0; i < MDNS_CACHE_N; i++)
         if (mdns_cache[i].host[0] && !strcmp(mdns_cache[i].host, norm)) mdns_cache[i].host[0] = '\0';
+    pthread_mutex_unlock(&mdns_lock);
+}
+static void mdns_cache_set_miss(const char *host)
+{
+    char norm[256];
+    mdns_norm_host(host, norm, sizeof norm);
+    uint32_t ts = net_ms();
+    pthread_mutex_lock(&mdns_lock);
+    int slot = 0;
+    uint32_t oldest = 0;
+    for (int i = 0; i < MDNS_CACHE_N; i++)
+    {
+        if (!mdns_cache[i].host[0] || !strcmp(mdns_cache[i].host, norm)) { slot = i; break; }
+        uint32_t age = ts - mdns_cache[i].at_ms;
+        if (age >= oldest) { oldest = age; slot = i; }
+    }
+    snprintf(mdns_cache[slot].host, sizeof mdns_cache[slot].host, "%s", norm);
+    mdns_cache[slot].ip[0] = '\0';
+    mdns_cache[slot].at_ms = ts;
+    mdns_cache[slot].miss = true;
+    pthread_mutex_unlock(&mdns_lock);
+}
+static bool mdns_cache_is_miss(const char *host)
+{
+    if (!mdns_is_local(host)) return false;
+    char norm[256];
+    mdns_norm_host(host, norm, sizeof norm);
+    uint32_t now = net_ms();
+    bool miss = false;
+    pthread_mutex_lock(&mdns_lock);
+    for (int i = 0; i < MDNS_CACHE_N; i++)
+    {
+        if (mdns_cache[i].host[0] && !strcmp(mdns_cache[i].host, norm) && mdns_cache[i].miss &&
+            (uint32_t)(now - mdns_cache[i].at_ms) < MDNS_MISS_TTL_MS)
+        {
+            miss = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&mdns_lock);
+    return miss;
+}
+void sl_net_mdns_reset(void)
+{
+    pthread_mutex_lock(&mdns_lock);
+    memset(mdns_cache, 0, sizeof mdns_cache);
     pthread_mutex_unlock(&mdns_lock);
 }
 static int mdns_encode_qname(const char *host, uint8_t *out, size_t cap)
@@ -278,13 +325,25 @@ static bool sl_mdns_resolve(const char *host, char *ip_out, size_t ip_cap, const
     pthread_mutex_lock(&mdns_lock);
     for (int i = 0; i < MDNS_CACHE_N; i++)
     {
-        if (mdns_cache[i].host[0] && !strcmp(mdns_cache[i].host, norm) &&
-            (uint32_t)(now - mdns_cache[i].at_ms) < MDNS_TTL_MS)
+        if (mdns_cache[i].host[0] && !strcmp(mdns_cache[i].host, norm))
         {
-            snprintf(ip_out, ip_cap, "%s", mdns_cache[i].ip);
-            pthread_mutex_unlock(&mdns_lock);
-            if (from_cache) *from_cache = true;
-            return true;
+            if (mdns_cache[i].miss)
+            {
+                if ((uint32_t)(now - mdns_cache[i].at_ms) < MDNS_MISS_TTL_MS)
+                {
+                    pthread_mutex_unlock(&mdns_lock);
+                    return false;
+                }
+                mdns_cache[i].host[0] = '\0';
+                continue;
+            }
+            if ((uint32_t)(now - mdns_cache[i].at_ms) < MDNS_TTL_MS)
+            {
+                snprintf(ip_out, ip_cap, "%s", mdns_cache[i].ip);
+                pthread_mutex_unlock(&mdns_lock);
+                if (from_cache) *from_cache = true;
+                return true;
+            }
         }
     }
     pthread_mutex_unlock(&mdns_lock);
@@ -394,6 +453,7 @@ static bool sl_mdns_resolve(const char *host, char *ip_out, size_t ip_cap, const
         snprintf(mdns_cache[slot].host, sizeof mdns_cache[slot].host, "%s", norm);
         snprintf(mdns_cache[slot].ip, sizeof mdns_cache[slot].ip, "%s", ip_out);
         mdns_cache[slot].at_ms = ts;
+        mdns_cache[slot].miss = false;
         pthread_mutex_unlock(&mdns_lock);
         sl_log("mdns: %s -> %s", norm, ip_out);
     }
@@ -801,7 +861,7 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
 {
     static unsigned seq;
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    char tmpdir[64], dir[64], path[96], reply[4096];
+    char tmpdir[64], dir[64], path[96], reply[8192];
     unsigned id;
     FILE *f;
     int i, rc = -1;
@@ -830,8 +890,9 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
         if (wrote_ok && rename(tmpdir, dir) == 0)
         {
             /* Native inotify broker typically replies in <2 ms; poll fast first,
-             * then back off to 50 ms up to the 4 s ceiling for slow scans/joins. */
+             * then back off to 50 ms up to 4 s (20 s for ts_* tailscale commands). */
             static const useconds_t waits[] = { 2000, 5000, 10000, 20000, 40000, 50000 };
+            unsigned max_us = !strncmp(a1, "ts_", 3) ? 20000000u : 4000000u;
             unsigned elapsed_us = 0;
             for (i = 0; rc != 0; i++)
             {
@@ -851,7 +912,7 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
                         rc = 0;
                     }
                 }
-                if (!rc || elapsed_us >= 4000000u) break;
+                if (!rc || elapsed_us >= max_us) break;
                 useconds_t w = waits[i < (int)(sizeof waits / sizeof waits[0]) ? i : (int)(sizeof waits / sizeof waits[0]) - 1];
                 usleep(w);
                 elapsed_us += (unsigned)w;
@@ -5364,6 +5425,270 @@ static bool nr_body_feed(struct sl_net_req *r, struct nr_body *b, const char *d,
     }
     return true;
 }
+/* ---- Tailscale userspace-networking status & HTTP CONNECT proxy routing ---- */
+static pthread_mutex_t ts_net_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct sl_ts_status ts_net_cache;
+static uint32_t ts_net_cache_ms;
+static bool ts_net_cache_valid;
+static uint32_t ts_fallback_log_ms;
+
+static const char *ts_status_path(void)
+{
+#if defined(SLOPPY_NET_TEST) || defined(SIMULATOR)
+    const char *env = getenv("SL_TS_STATUS_FILE");
+    return (env && env[0]) ? env : NULL;
+#elif defined(FIIO_M6_LINUX)
+    return "/run/wifi/res/ts-status";
+#else
+    return "/data/local/gabagool/wifi-ipc/res/ts-status";
+#endif
+}
+
+static bool ts_parse_status(const char *text, struct sl_ts_status *out)
+{
+    memset(out, 0, sizeof *out);
+    snprintf(out->state, sizeof out->state, "Stopped");
+    snprintf(out->proxy, sizeof out->proxy, "127.0.0.1:1055");
+    if (!text || !text[0]) return false;
+    bool any = false;
+    const char *p = text;
+    while (*p)
+    {
+        size_t len = strcspn(p, "\r\n");
+        char line[512];
+        size_t copy = len < sizeof line - 1 ? len : sizeof line - 1;
+        memcpy(line, p, copy);
+        line[copy] = '\0';
+        p += len;
+        while (*p == '\r' || *p == '\n') p++;
+
+        if (!strncmp(line, "installed=", 10)) { out->installed = atoi(line + 10) != 0; any = true; }
+        else if (!strncmp(line, "enabled=", 8)) { out->enabled = atoi(line + 8) != 0; any = true; }
+        else if (!strncmp(line, "running=", 8)) { out->running = atoi(line + 8) != 0; any = true; }
+        else if (!strncmp(line, "online=", 7)) { out->online = atoi(line + 7) != 0; any = true; }
+        else if (!strncmp(line, "state=", 6)) { snprintf(out->state, sizeof out->state, "%s", line + 6); any = true; }
+        else if (!strncmp(line, "proxy=", 6)) { if (line[6]) snprintf(out->proxy, sizeof out->proxy, "%s", line + 6); }
+        else if (!strncmp(line, "hostname=", 9)) snprintf(out->hostname, sizeof out->hostname, "%s", line + 9);
+        else if (!strncmp(line, "dns=", 4)) snprintf(out->dns, sizeof out->dns, "%s", line + 4);
+        else if (!strncmp(line, "ip=", 3)) snprintf(out->ip, sizeof out->ip, "%s", line + 3);
+        else if (!strncmp(line, "auth_url=", 9)) snprintf(out->auth_url, sizeof out->auth_url, "%s", line + 9);
+        else if (!strncmp(line, "peer=", 5) && out->n_peers < SL_TS_MAX_PEERS)
+        {
+            char *s = line + 5;
+            char *f_host = s;
+            char *f_dns = strchr(f_host, '\t');
+            if (!f_dns) continue;
+            *f_dns++ = '\0';
+            char *f_ip = strchr(f_dns, '\t');
+            if (!f_ip) continue;
+            *f_ip++ = '\0';
+            char *f_on = strchr(f_ip, '\t');
+            if (f_on) *f_on++ = '\0';
+            struct sl_ts_peer *pr = &out->peers[out->n_peers++];
+            memset(pr, 0, sizeof *pr);
+            snprintf(pr->host, sizeof pr->host, "%s", f_host);
+            snprintf(pr->dns, sizeof pr->dns, "%s", f_dns);
+            snprintf(pr->ip, sizeof pr->ip, "%s", f_ip);
+            pr->online = f_on && atoi(f_on) != 0;
+        }
+    }
+    return any;
+}
+
+static void ts_cache_store(const struct sl_ts_status *st)
+{
+    pthread_mutex_lock(&ts_net_lock);
+    ts_net_cache = *st;
+    ts_net_cache_ms = net_ms();
+    ts_net_cache_valid = true;
+    pthread_mutex_unlock(&ts_net_lock);
+}
+
+static bool ts_read_status_file(struct sl_ts_status *out)
+{
+    const char *path = ts_status_path();
+    if (!path) return false;
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char buf[8192];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return ts_parse_status(buf, out);
+}
+
+bool sl_net_ts_status(struct sl_ts_status *out, bool refresh)
+{
+    uint32_t now = net_ms();
+    if (!refresh)
+    {
+        pthread_mutex_lock(&ts_net_lock);
+        if (ts_net_cache_valid && (uint32_t)(now - ts_net_cache_ms) < 2000u)
+        {
+            if (out) *out = ts_net_cache;
+            pthread_mutex_unlock(&ts_net_lock);
+            return true;
+        }
+        pthread_mutex_unlock(&ts_net_lock);
+    }
+    struct sl_ts_status st;
+    memset(&st, 0, sizeof st);
+    snprintf(st.state, sizeof st.state, "Stopped");
+    snprintf(st.proxy, sizeof st.proxy, "127.0.0.1:1055");
+    bool ok = false;
+#if defined(FIIO_M6_LINUX) && !defined(NET_DEMO)
+    if (refresh)
+    {
+        char reply[8192];
+        if (wpa(reply, sizeof reply, "ts_status", NULL, NULL, NULL) == 0)
+            ok = ts_parse_status(reply, &st);
+    }
+#endif
+    if (!ok) ok = ts_read_status_file(&st);
+    if (ok) ts_cache_store(&st);
+    if (out) *out = st;
+    return ok;
+}
+
+static bool ts_broker_op(const char *op, const char *a4)
+{
+#if defined(FIIO_M6_LINUX) && !defined(NET_DEMO)
+    char reply[8192];
+    if (wpa(reply, sizeof reply, op, NULL, NULL, a4) != 0) return false;
+    if (!strncmp(reply, "FAIL", 4)) return false;
+    struct sl_ts_status st;
+    if (ts_parse_status(reply, &st)) ts_cache_store(&st);
+    return true;
+#else
+    (void)op; (void)a4;
+    return false;
+#endif
+}
+
+bool sl_net_ts_enable(bool on) { return ts_broker_op(on ? "ts_enable" : "ts_disable", NULL); }
+bool sl_net_ts_login(void) { return ts_broker_op("ts_login", NULL); }
+bool sl_net_ts_authkey(const char *key)
+{
+    if (!key || !key[0] || strlen(key) > 256) return false;
+    return ts_broker_op("ts_authkey", key);
+}
+bool sl_net_ts_logout(void) { return ts_broker_op("ts_logout", NULL); }
+
+static bool ts_host_needs_proxy(const char *host)
+{
+    if (!host || !host[0]) return false;
+    size_t n = strlen(host);
+    while (n > 0 && host[n - 1] == '.') n--;
+    if (n > 7 && !strncasecmp(host + n - 7, ".ts.net", 7)) return true;
+    unsigned a, b, c2, d;
+    if (sscanf(host, "%u.%u.%u.%u", &a, &b, &c2, &d) == 4 && a == 100 && b >= 64 && b < 128)
+        return true;
+    return false;
+}
+
+bool sl_net_ts_peer_for_local(const char *local_host, char *ts_dns_out, size_t cap)
+{
+    if (!mdns_is_local(local_host) || !ts_dns_out || cap < 2) return false;
+    const char *dot = strchr(local_host, '.');
+    if (!dot || dot == local_host) return false;
+    size_t l = (size_t)(dot - local_host);
+    if (l >= 64) return false;
+    char label[64];
+    memcpy(label, local_host, l);
+    label[l] = '\0';
+
+    struct sl_ts_status st;
+    if (!sl_net_ts_status(&st, false) || !st.running || strcmp(st.state, "Running") != 0 || !st.proxy[0])
+        return false;
+
+    const struct sl_ts_peer *best = NULL;
+    for (int i = 0; i < st.n_peers; i++)
+    {
+        const struct sl_ts_peer *pr = &st.peers[i];
+        if (!pr->dns[0]) continue;
+        bool match = (pr->host[0] && !strcasecmp(pr->host, label)) ||
+                     (!strncasecmp(pr->dns, label, l) && pr->dns[l] == '.');
+        if (!match) continue;
+        if (pr->online) { best = pr; break; }
+        if (!best) best = pr;
+    }
+    if (!best) return false;
+    snprintf(ts_dns_out, cap, "%s", best->dns);
+    return true;
+}
+
+static int nr_connect_http_proxy(const char *proxy_hp, const char *target_host, const char *target_port, struct sl_net_req *r)
+{
+    char phost[128], pport[16] = "1055";
+    snprintf(phost, sizeof phost, "%s", proxy_hp);
+    char *col = strrchr(phost, ':');
+    if (col && !strchr(phost, ']')) { *col = '\0'; snprintf(pport, sizeof pport, "%s", col + 1); }
+    if (!phost[0] || !pport[0]) return -1;
+
+    struct addrinfo hints, *ai = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(phost, pport, &hints, &ai) != 0 || !ai) return -1;
+    int s = socket(ai->ai_family, SOCK_STREAM, 0);
+    if (s < 0) { freeaddrinfo(ai); return -1; }
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+    fcntl(s, F_SETFL, O_NONBLOCK);
+    int rc = connect(s, ai->ai_addr, ai->ai_addrlen);
+    freeaddrinfo(ai);
+    struct pollfd pw = { s, POLLOUT, 0 };
+    int err = 0, ready = 0;
+    socklen_t el = sizeof err;
+    for (int t = 0; rc < 0 && (errno == EINPROGRESS || errno == EINTR) && t < 10 && !ready && !(r->stop && *r->stop); t++)
+        ready = poll(&pw, 1, 500) == 1;
+    if (rc < 0 && (!ready || getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) || err)) { close(s); return -1; }
+
+    char req[512];
+    int rn = snprintf(req, sizeof req, "CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n\r\n",
+                      target_host, target_port, target_host, target_port);
+    if (rn <= 0 || rn >= (int)sizeof req) { close(s); return -1; }
+    size_t sent = 0;
+    uint32_t deadline = net_ms() + 10000u;
+    while (sent < (size_t)rn && !(r->stop && *r->stop))
+    {
+        if ((int32_t)(net_ms() - deadline) >= 0) { close(s); return -1; }
+        struct pollfd pf = { s, POLLOUT, 0 };
+        if (poll(&pf, 1, 250) <= 0) continue;
+        ssize_t w = send(s, req + sent, (size_t)rn - sent, 0);
+        if (w <= 0) { if (errno == EAGAIN || errno == EINTR) continue; close(s); return -1; }
+        sent += (size_t)w;
+    }
+    char resp[2048];
+    size_t got = 0;
+    char *end = NULL;
+    while (!end && got + 1 < sizeof resp && !(r->stop && *r->stop))
+    {
+        if ((int32_t)(net_ms() - deadline) >= 0) break;
+        struct pollfd pf = { s, POLLIN, 0 };
+        if (poll(&pf, 1, 250) <= 0) continue;
+        ssize_t k = recv(s, resp + got, sizeof resp - 1 - got, 0);
+        if (k <= 0) { if (k < 0 && (errno == EAGAIN || errno == EINTR)) continue; break; }
+        got += (size_t)k;
+        resp[got] = '\0';
+        end = strstr(resp, "\r\n\r\n");
+    }
+    if (!end || strncmp(resp, "HTTP/1.", 7) != 0 || atoi(resp + 9) != 200)
+    {
+        close(s);
+        return -1;
+    }
+    fcntl(s, F_SETFL, 0);
+    struct timeval tv = { 1, 0 };
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    struct timeval tw = { 20, 0 };
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tw, sizeof tw);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    return s;
+}
+
 static int nr_connect(const char *host, const char *port, struct sl_net_req *r)
 {
     int s = -1;
@@ -5457,8 +5782,56 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         if (secure && !tls_load()) { r->https_failed = true; NR_WHY("no OpenSSL here"); return -1; }
 #endif
         uint32_t t0 = net_ms();
-        c.s = nr_connect(host, port, r);
-        if (r->trace) sl_log("%s: %s %s after %u ms", r->trace, host, c.s < 0 ? "not reached (name or connection)" : "connected", (unsigned)(net_ms() - t0));
+        char eff_host[200], eff_hosthdr[210], ts_dns[128] = "";
+        snprintf(eff_host, sizeof eff_host, "%s", host);
+        snprintf(eff_hosthdr, sizeof eff_hosthdr, "%s", hosthdr);
+        bool used_ts_fallback = false;
+        if (ts_host_needs_proxy(host))
+        {
+            struct sl_ts_status tst;
+            if (sl_net_ts_status(&tst, false) && tst.running && !strcmp(tst.state, "Running") && tst.proxy[0])
+                c.s = nr_connect_http_proxy(tst.proxy, host, port, r);
+            if (c.s < 0) c.s = nr_connect(host, port, r);
+        }
+        else if (mdns_is_local(host) && sl_net_ts_peer_for_local(host, ts_dns, sizeof ts_dns))
+        {
+            struct sl_ts_status tst;
+            bool have_tst = sl_net_ts_status(&tst, false) && tst.running && !strcmp(tst.state, "Running") && tst.proxy[0];
+            if (have_tst && mdns_cache_is_miss(host))
+            {
+                c.s = nr_connect_http_proxy(tst.proxy, ts_dns, port, r);
+                if (c.s >= 0) used_ts_fallback = true;
+            }
+            if (c.s < 0)
+            {
+                c.s = nr_connect(host, port, r);
+                if (c.s < 0 && have_tst)
+                {
+                    mdns_cache_set_miss(host);
+                    c.s = nr_connect_http_proxy(tst.proxy, ts_dns, port, r);
+                    if (c.s >= 0) used_ts_fallback = true;
+                }
+            }
+            if (used_ts_fallback)
+            {
+                snprintf(eff_host, sizeof eff_host, "%s", ts_dns);
+                if (strcmp(port, secure ? "443" : "80") != 0)
+                    snprintf(eff_hosthdr, sizeof eff_hosthdr, "%s:%s", ts_dns, port);
+                else
+                    snprintf(eff_hosthdr, sizeof eff_hosthdr, "%s", ts_dns);
+                uint32_t now_log = net_ms();
+                if (!ts_fallback_log_ms || (uint32_t)(now_log - ts_fallback_log_ms) >= 60000u)
+                {
+                    ts_fallback_log_ms = now_log | 1;
+                    sl_log("tailscale: %s -> %s", host, ts_dns);
+                }
+            }
+        }
+        else
+        {
+            c.s = nr_connect(host, port, r);
+        }
+        if (r->trace) sl_log("%s: %s %s after %u ms", r->trace, eff_host, c.s < 0 ? "not reached (name or connection)" : "connected", (unsigned)(net_ms() - t0));
         if (c.s < 0) { NR_WHY("%.60s not reached (name or connection)", host); return -1; }
 #ifndef NET_DEMO
         if (secure)
@@ -5466,14 +5839,14 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
             void *ssl = tls.ssl_new(tls.ctx);
             if (ssl && tls.set_fd(ssl, c.s) == 1)
             {
-                tls.ctrl(ssl, 55, 0, host);   /* SSL_set_tlsext_host_name */
-                if (tls.set1_host) tls.set1_host(ssl, host);   /* the certificate must be for this name */
+                tls.ctrl(ssl, 55, 0, eff_host);   /* SSL_set_tlsext_host_name */
+                if (tls.set1_host) tls.set1_host(ssl, eff_host);   /* the certificate must be for this name */
                 struct timeval tv = { 20, 0 };
                 setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
                 if (tls.connect(ssl) == 1)
                 {
-                    if (r->any_cert || tls_peer_ok(ssl, host)) c.ssl = ssl;
-                    else { r->cert_bad = true; if (r->trace) sl_log("%s: %s could not prove who it is", r->trace, host); }
+                    if (r->any_cert || tls_peer_ok(ssl, eff_host)) c.ssl = ssl;
+                    else { r->cert_bad = true; if (r->trace) sl_log("%s: %s could not prove who it is", r->trace, eff_host); }
                 }
                 struct timeval t1 = { 1, 0 };
                 setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, &t1, sizeof t1);
@@ -5481,8 +5854,8 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
             if (r->trace) sl_log("%s: TLS %s after %u ms", r->trace, c.ssl ? "up" : "did not start", (unsigned)(net_ms() - t0));
             if (!c.ssl)
             {
-                if (r->cert_bad) NR_WHY("%.60s could not prove who it is", host);
-                else NR_WHY("TLS did not start with %.60s", host);
+                if (r->cert_bad) NR_WHY("%.60s could not prove who it is", eff_host);
+                else NR_WHY("TLS did not start with %.60s", eff_host);
                 if (ssl) tls.ssl_free(ssl);
                 nr_close(&c);
                 r->https_failed = !r->cert_bad;
@@ -5493,7 +5866,7 @@ static int nr_http_req(struct sl_net_req *r, char *hd, size_t hd_cap)
         size_t blen = r->body ? strlen(r->body) : 0;
         char head[2048];
         int n = snprintf(head, sizeof head, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: application/json, */*\r\n"
-                         "Accept-Encoding: identity\r\nConnection: close\r\n%s", r->method ? r->method : "GET", path, hosthdr,
+                         "Accept-Encoding: identity\r\nConnection: close\r\n%s", r->method ? r->method : "GET", path, eff_hosthdr,
                          r->ua ? r->ua : "GabagoolOS", r->headers ? r->headers : "");
         if (r->body && n > 0 && n < (int)sizeof head)
             n += snprintf(head + n, sizeof head - (size_t)n, "Content-Type: %s\r\nContent-Length: %zu\r\n",

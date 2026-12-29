@@ -1475,6 +1475,10 @@ static void sub_srv_fill(lv_obj_t *body)
     set_danger(g, LV_SYMBOL_TRASH, "Remove songs not kept offline", sub_srv_clear_cb, NULL);
     opt_note(body, "Songs played directly in Subsonic go to the Subsonic cache folder. Use Library sync above to mirror your full library into Music.");
     abs_srv_group(body);                  /* Audiobookshelf's, beside them (sloppy_abs.inc) */
+    {
+        lv_obj_t *rg = set_group(body, "Remote access");
+        set_link_sub(rg, SL_SYM_GLOBE, 0x3b82f6, "Tailscale", ts_row_text(), NULL, ts_open_cb, NULL);
+    }
 }
 static void sub_refill_srv(void *unused)
 {

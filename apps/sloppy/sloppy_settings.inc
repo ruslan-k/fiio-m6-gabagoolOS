@@ -896,6 +896,7 @@ struct set_section { const char *label; uint8_t first, n; };
 static const struct set_entry set_entries[] = {
     { LV_SYMBOL_BLUETOOTH, 0x2d7ff0, "Bluetooth", set_v_bluetooth, ACT_BLUETOOTH },
     { LV_SYMBOL_WIFI, 0x0aa9c7, "Wi-Fi", wf_row_text, 0x20012 },
+    { SL_SYM_GLOBE, 0x3b82f6, "Tailscale", ts_row_text, 0x20030 },
     { LV_SYMBOL_UPLOAD, 0xeb743b, "Scrobbling", set_v_scrobble, 0x2001b },
     { LV_SYMBOL_DRIVE, 0x2f9e8f, "Music servers", set_v_servers, 0x2002a },
     { LV_SYMBOL_PLAY, 0xe8408a, "Playback", NULL, 0x20002 },
@@ -913,7 +914,7 @@ static const struct set_entry set_entries[] = {
     { LV_SYMBOL_HOME, 0x1a3665, "About", NULL, 0x2002e },
 };
 static const struct set_section set_sections[] = {
-    { "CONNECTIONS", 0, 4 }, { "SOUND", 4, 3 }, { "DISPLAY AND CONTROLS", 7, 4 }, { "DEVICE", 11, 6 },
+    { "CONNECTIONS", 0, 5 }, { "SOUND", 5, 3 }, { "DISPLAY AND CONTROLS", 8, 4 }, { "DEVICE", 12, 6 },
 };
 /* Customization and Library are hubs too, mostly ways on to other pages:
  * drawn from tables as Settings is, so the Tiles layout carries through */

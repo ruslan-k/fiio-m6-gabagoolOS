@@ -142,6 +142,7 @@ static void wf_job_cb(lv_timer_t *timer)
     sl_pod_online(wf_st.connected);
     sl_sub_online(wf_st.connected);
     sl_abs_online(wf_st.connected);
+    if (wf_st.connected != was_connected) sl_net_mdns_reset();
     if (wf_st.connected && !was_connected) lyr_online();   /* lyrics that were waiting for it */
 #ifdef FIIO_M6_LINUX
     /* One line per finished job: the page is the only witness of a scan, and

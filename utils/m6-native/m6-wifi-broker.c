@@ -262,6 +262,101 @@ static void wlan_link_set(bool up)
     }
 }
 
+static const char *ts_mgr_path(void)
+{
+    const char *env = getenv("M6_TS_MGR");
+    if (env && env[0]) return env;
+    return "/usr/sbin/m6-tailscale";
+}
+
+static bool valid_ts_key(const char *s)
+{
+    if (!s || !s[0]) return false;
+    size_t len = strlen(s);
+    if (len > 256) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c >= 0x7f) return false;
+    }
+    return true;
+}
+
+static int run_ts_cmd(const char *subcmd, const char *arg, char *out, size_t cap, int timeout_ms)
+{
+    const char *mgr = ts_mgr_path();
+    if (out && cap > 0) out[0] = '\0';
+    if (access(mgr, X_OK) != 0) return -1;
+
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        int nfd = open("/dev/null", O_RDONLY);
+        if (nfd >= 0) { dup2(nfd, 0); if (nfd > 2) close(nfd); }
+        dup2(pfd[1], 1);
+        dup2(pfd[1], 2);
+        close(pfd[0]);
+        close(pfd[1]);
+        if (arg) execl(mgr, mgr, subcmd, arg, (char *)NULL);
+        else execl(mgr, mgr, subcmd, (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[1]);
+    size_t used = 0;
+    bool timed_out = false;
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    while (!g_stop) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed_ms = (now.tv_sec - start.tv_sec) * 1000L + (now.tv_nsec - start.tv_nsec) / 1000000L;
+        int left = timeout_ms - (int)elapsed_ms;
+        if (left <= 0) { kill(pid, SIGKILL); timed_out = true; break; }
+        struct pollfd p = { .fd = pfd[0], .events = POLLIN };
+        int pr = poll(&p, 1, left > 250 ? 250 : left);
+        if (pr < 0) { if (errno == EINTR) continue; break; }
+        if (pr == 0) continue;
+        char buf[512];
+        ssize_t n = read(pfd[0], buf, sizeof buf);
+        if (n <= 0) break;
+        if (out && used + 1 < cap) {
+            size_t take = (size_t)n < cap - 1 - used ? (size_t)n : cap - 1 - used;
+            memcpy(out + used, buf, take);
+            used += take;
+            out[used] = '\0';
+        }
+    }
+    close(pfd[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (timed_out) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static void spawn_ts_bg(const char *subcmd)
+{
+    const char *mgr = ts_mgr_path();
+    if (access(mgr, X_OK) != 0) return;
+    pid_t p1 = fork();
+    if (p1 == 0) {
+        pid_t p2 = fork();
+        if (p2 == 0) {
+            int nfd = open("/dev/null", O_RDWR);
+            if (nfd >= 0) { dup2(nfd, 0); dup2(nfd, 1); dup2(nfd, 2); if (nfd > 2) close(nfd); }
+            execl(mgr, mgr, subcmd, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    } else if (p1 > 0) {
+        int st = 0;
+        waitpid(p1, &st, 0);
+    }
+}
+
 static void dhcp_kick(void)
 {
     if (access("/data/misc/wifi/sockets/wlan0", F_OK) == 0 &&
@@ -335,6 +430,11 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
     cmd[0] = '\0';
     bool valid = ok2 && ok3 && ok4;
     bool is_dhcp = false, is_radio_off = false, is_radio_on = false;
+    bool is_ts = false, is_ts_authkey = false;
+    const char *ts_subcmd = NULL;
+    int ts_timeout_ms = 15000;
+    char ts_key[264];
+    ts_key[0] = '\0';
 
     if (valid) {
         if (!strcmp(op, "dhcp")) {
@@ -343,6 +443,26 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
             is_radio_off = true;
         } else if (!strcmp(op, "radio_on")) {
             is_radio_on = true;
+        } else if (!strcmp(op, "ts_status")) {
+            is_ts = true; ts_subcmd = "status"; ts_timeout_ms = 10000;
+        } else if (!strcmp(op, "ts_enable")) {
+            is_ts = true; ts_subcmd = "enable"; ts_timeout_ms = 15000;
+        } else if (!strcmp(op, "ts_disable")) {
+            is_ts = true; ts_subcmd = "disable"; ts_timeout_ms = 15000;
+        } else if (!strcmp(op, "ts_login")) {
+            is_ts = true; ts_subcmd = "login"; ts_timeout_ms = 15000;
+        } else if (!strcmp(op, "ts_logout")) {
+            is_ts = true; ts_subcmd = "logout"; ts_timeout_ms = 15000;
+        } else if (!strcmp(op, "ts_authkey")) {
+            if (valid_ts_key(a4)) {
+                is_ts = true;
+                is_ts_authkey = true;
+                ts_subcmd = "authkey";
+                ts_timeout_ms = 20000;
+                snprintf(ts_key, sizeof ts_key, "%s", a4);
+            } else {
+                valid = false;
+            }
         } else if (!strcmp(op, "status") || !strcmp(op, "scan") || !strcmp(op, "scan_results") ||
                    !strcmp(op, "list_networks") || !strcmp(op, "disconnect") || !strcmp(op, "reconnect") ||
                    !strcmp(op, "save_config") || !strcmp(op, "add_network")) {
@@ -373,8 +493,37 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
     wipe_buf(a4, sizeof a4);
 
     if (!valid) {
+        wipe_buf(ts_key, sizeof ts_key);
         write_reply(base, id, "FAIL\n");
         wipe_buf(cmd, sizeof cmd);
+        return true;
+    }
+
+    if (is_ts) {
+        char out[16384];
+        int rc = -1;
+        if (is_ts_authkey) {
+            char keypath[PATH_MAX];
+            if (snprintf(keypath, sizeof keypath, "%s/.tskey.%ld", base, (long)getpid()) < (int)sizeof keypath) {
+                int kfd = open(keypath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+                if (kfd >= 0) {
+                    size_t kl = strlen(ts_key);
+                    bool wok = (write(kfd, ts_key, kl) == (ssize_t)kl && write(kfd, "\n", 1) == 1);
+                    close(kfd);
+                    wipe_buf(ts_key, sizeof ts_key);
+                    if (wok) rc = run_ts_cmd(ts_subcmd, keypath, out, sizeof out, ts_timeout_ms);
+                    wipe_file(keypath);
+                    unlink(keypath);
+                } else {
+                    wipe_buf(ts_key, sizeof ts_key);
+                }
+            } else {
+                wipe_buf(ts_key, sizeof ts_key);
+            }
+        } else {
+            rc = run_ts_cmd(ts_subcmd, NULL, out, sizeof out, ts_timeout_ms);
+        }
+        write_reply(base, id, (rc >= 0 && out[0]) ? out : (rc == 0 ? "OK\n" : "FAIL\n"));
         return true;
     }
 
@@ -388,6 +537,8 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
         char out[256];
         (void)wpa_talk("DISCONNECT", out, sizeof out);
         wlan_link_set(false);
+        if (access("/run/tailscale/tailscaled.pid", F_OK) == 0)
+            spawn_ts_bg("wifi-down");
         write_reply(base, id, "OK\n");
         return true;
     }
@@ -398,7 +549,11 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
         (void)wpa_talk("ENABLE_NETWORK all", out, sizeof out);
         int rc = wpa_talk("RECONNECT", out, sizeof out);
         if (rc != 0) rc = wpa_talk("PING", out, sizeof out);
-        if (rc == 0) dhcp_kick();
+        if (rc == 0) {
+            dhcp_kick();
+            if (access("/data/local/tailscale/enabled", F_OK) == 0)
+                spawn_ts_bg("wifi-up");
+        }
         write_reply(base, id, rc == 0 ? "OK\n" : "FAIL\n");
         return true;
     }

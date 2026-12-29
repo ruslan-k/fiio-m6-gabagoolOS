@@ -259,6 +259,7 @@ struct sq_setting { const char *name, *where, *words; intptr_t code; };
 static const struct sq_setting sq_settings[] = {
     { "Bluetooth", "Connections", "headphones pair speaker audio output codec", ACT_BLUETOOTH },
     { "Wi-Fi", "Connections", "internet network airplay dlna transfer clock", 0x20012 },
+    { "Tailscale", "Connections", "tailscale vpn remote wd korraos mesh tailnet tunnel qr", 0x20030 },
     { "Scrobbling", "Connections", "listenbrainz last.fm lastfm scrobble scrobbler log token listens", 0x2001b },
     { "Send to Last.fm", "Scrobbling", "last.fm lastfm scrobble sign in account qr", 0x2001b },
     { "Software update", "Device", "update upgrade firmware version new install gbupdate previous rollback undo ota", 0x2002b },
