@@ -36,6 +36,8 @@
 #define M6_SCAN_RES_DEFAULT  "/usr/data/m6-bt-scan.results"
 #define M6_INFO_FILE_DEFAULT "/usr/data/m6-bt.info"
 #define M6_NOISE_REQ_DEFAULT "/usr/data/m6-bt-noise.req"
+#define M6_CAPS_FILE_DEFAULT "/usr/data/m6-bt.caps"
+#define M6_CTL_REQ_DEFAULT   "/usr/data/m6-bt-ctl.req"
 
 /* 96 KiB PCM ring buffer (~557 ms at 44.1 kHz stereo S16_LE). */
 #define PCM_RING_BYTES (96u * 1024u)
@@ -83,6 +85,8 @@ struct m6_bt_app {
 
     const char *info_path;
     const char *noise_req_path;
+    const char *caps_path;
+    const char *ctl_req_path;
     uint64_t    last_noise_poll_ms;
 
     /* PCM FIFO + ring buffer */
@@ -246,27 +250,52 @@ static void write_bt_info(const struct m6_bt_app *app)
     fflush(f);
     fclose(f);
     rename(tmp, app->info_path);
+    if (app->caps_path)
+        m6_bt_caps_write_file(&app->batt.caps, app->caps_path);
 }
 
 static void check_noise_request(struct m6_bt_app *app, uint64_t now_ms)
 {
-    if (!app->noise_req_path || !app->hci.acl_up)
+    if (!app->hci.acl_up)
         return;
-    if (now_ms - app->last_noise_poll_ms < 250ULL)
+    if (now_ms - app->last_noise_poll_ms < 150ULL)
         return;
     app->last_noise_poll_ms = now_ms;
-    FILE *f = fopen(app->noise_req_path, "r");
-    if (!f)
-        return;
-    int mode = 0;
-    if (fscanf(f, "%d", &mode) != 1)
-        mode = 0;
-    fclose(f);
-    unlink(app->noise_req_path);
-    if (mode >= 1 && mode <= 4) {
-        printf("AAP: noise control request mode=%d rc=%d\n",
-               mode, m6_batt_set_noise(&app->batt, mode));
-        fflush(stdout);
+    if (app->noise_req_path) {
+        FILE *f = fopen(app->noise_req_path, "r");
+        if (f) {
+            int mode = 0;
+            if (fscanf(f, "%d", &mode) != 1)
+                mode = 0;
+            fclose(f);
+            unlink(app->noise_req_path);
+            if (mode >= 1 && mode <= 4) {
+                printf("AAP: noise control request mode=%d rc=%d\n",
+                       mode, m6_batt_set_noise(&app->batt, mode));
+                fflush(stdout);
+            }
+        }
+    }
+    if (app->ctl_req_path) {
+        FILE *f = fopen(app->ctl_req_path, "r");
+        if (f) {
+            char line[256];
+            if (fgets(line, sizeof line, f)) {
+                size_t len = strlen(line);
+                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+                    line[--len] = '\0';
+                fclose(f);
+                unlink(app->ctl_req_path);
+                if (len > 0) {
+                    int rc = m6_batt_handle_ctl(&app->batt, line, now_ms);
+                    printf("M6_BT_CTL '%s' -> rc=%d\n", line, rc);
+                    fflush(stdout);
+                }
+            } else {
+                fclose(f);
+                unlink(app->ctl_req_path);
+            }
+        }
     }
 }
 
@@ -422,6 +451,7 @@ static void cb_peer_name(struct m6_bt_hci *hci, const uint8_t bd[6],
         snprintf(app->peer_name, sizeof app->peer_name, "%s", name);
         printf("M6_PEER_NAME %s\n", app->peer_name);
         fflush(stdout);
+        m6_batt_set_peer_name(&app->batt, app->peer_name);
         write_bt_info(app);
     }
 }
@@ -457,6 +487,8 @@ static void cb_acl_disconnected(struct m6_bt_hci *hci, uint16_t handle,
     m6_l2cap_reset(&app->l2, 0);
     if (app->info_path)
         unlink(app->info_path);
+    if (app->caps_path)
+        unlink(app->caps_path);
     pcm_ring_clear(app);
 }
 
@@ -666,7 +698,10 @@ int main(int argc, char **argv)
     app.pcm_fd = -1;
     app.info_path = M6_INFO_FILE_DEFAULT;
     app.noise_req_path = M6_NOISE_REQ_DEFAULT;
+    app.caps_path = M6_CAPS_FILE_DEFAULT;
+    app.ctl_req_path = M6_CTL_REQ_DEFAULT;
     unlink(app.info_path);
+    unlink(app.caps_path);
 
     resolve_peer(&app, argc, argv, &hci_path, &keys_path, &pcm_path);
 
@@ -731,6 +766,7 @@ int main(int argc, char **argv)
             m6_ble_reset(&app.ble);
             app.batt_started_ms = 0;
             unlink(app.info_path);
+            unlink(app.caps_path);
             m6_a2dp_hangup(&app.a2dp);
             if (app.hci.acl_up)
                 m6_hci_disconnect(&app.hci, app.hci.acl_handle, 0x13u);
@@ -741,6 +777,7 @@ int main(int argc, char **argv)
         uint64_t t_ns = now_ns();
         uint64_t t_ms = t_ns / 1000000ULL;
         m6_hci_tick(&app.hci, t_ms);
+        m6_batt_tick(&app.batt, t_ms);
         check_noise_request(&app, t_ms);
         /* If no Classic battery protocol reported within 6 s, try one passive
          * BLE BAS read against the Classic peer's own BD_ADDR. */
@@ -773,7 +810,9 @@ int main(int argc, char **argv)
                 uint64_t diff_ms = (app.next_pkt_ns - now2 + 999999ULL) / 1000000ULL;
                 timeout_ms = (diff_ms > 50ULL) ? 50 : (int)diff_ms;
             }
-        } else if (m6_ble_is_busy(&app.ble)) {
+        } else if (m6_bes_is_active(&app.batt.bes)) {
+            timeout_ms = 20;
+        } else if (m6_ble_is_busy(&app.ble) || app.hci.acl_up) {
             timeout_ms = 200;
         }
 

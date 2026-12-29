@@ -879,10 +879,12 @@ static void *sl_bt_worker(void *unused)
     return NULL;
 }
 
+static void sl_bt_dev_refresh_if_open(void);
 static void sl_bt_refresh_cb(lv_timer_t *timer)
 {
     lv_timer_pause(timer);
     if (sl_bt_page_obj) sl_bt_rebuild();
+    sl_bt_dev_refresh_if_open();
 }
 static void sl_bt_refresh_soon(void)
 {
@@ -1608,27 +1610,15 @@ static void sl_bt_device_rename_cb(lv_event_t *e)
 }
 static void sl_bt_forget_cb(lv_event_t *e);
 static void sl_bt_disconnect_cb(lv_event_t *e);
-/* a paired device: its name, rename it, let it go, forget it */
+static void sl_bt_aap_rows(lv_obj_t *g);
+#include "sloppy_bt_ctl.inc"
+/* a paired device: adaptive headphone settings + rename, disconnect, forget */
 static void sl_bt_device_page_cb(lv_event_t *e)
 {
     if (sl_bt_busy || sl_bt_scanning) return;
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (i < 0 || i >= sl_bt_count) return;
-    sl_bt_device_index = i;
-    const struct hiby_bt_device *d = &sl_bt_found[i];
-    bool linked = sl_bt_state.connected && !strcasecmp(sl_bt_state.mac, d->mac);
-    lv_obj_t *p, *body = page_new(d->name, &p);
-    lv_obj_t *g = set_group(body, "DEVICE");
-    char line[96];
-    snprintf(line, sizeof line, "%s · %s", d->mac, sl_tr(linked ? "Connected" : "Paired"));
-    set_info(g, LV_SYMBOL_BLUETOOTH, 0x2d7ff0, d->name, line, true);
-    set_action(g, LV_SYMBOL_EDIT, 0xf0602f, "Rename", NULL, sl_bt_device_rename_cb, NULL);
-    if (linked) set_action(g, LV_SYMBOL_CLOSE, 0x66738a, "Disconnect", NULL, sl_bt_disconnect_cb, NULL);
-    g = set_group(body, NULL);
-    lv_obj_set_style_margin_top(g, SL_GUTTER + SL_SP_XS, 0);
-    set_danger(g, LV_SYMBOL_TRASH, "Forget device", sl_bt_forget_cb, (void *)(intptr_t)i);
-    opt_note(body, "Forgetting removes the pairing. To use it again, put it in pairing mode and scan.");
-    page_push(p);
+    sl_bt_dev_open(sl_bt_found[i].mac, sl_bt_found[i].name, i);
 }
 
 static void sl_bt_power_cb(lv_event_t *e)
@@ -1876,10 +1866,23 @@ static void sl_bt_rebuild(void)
         char subtitle[120];
         snprintf(subtitle, sizeof subtitle, "%s · %s", sl_bt_state.mac,
                  sl_bt_state.codec[0] ? sl_bt_state.codec : "Bluetooth audio");
-        set_info(g, LV_SYMBOL_BLUETOOTH, 0x2d7ff0, sl_bt_state.name, subtitle, true);   /* white reads on it: the accent may be pale */
+        lv_obj_t *crow = set_action_sub(g, LV_SYMBOL_BLUETOOTH, 0x2d7ff0, sl_bt_state.name, subtitle,
+                                        sl_bt_connected_settings_cb, NULL);
+        set_row_button(crow, 3, LV_SYMBOL_SETTINGS, sl_bt_connected_settings_cb, NULL);
         sl_bt_aap_rows(g);
         set_action(g, LV_SYMBOL_CLOSE, 0x66738a, "Disconnect", NULL, sl_bt_disconnect_cb, NULL);
-        if (sl_bt_aap_shown.up && !sl_bt_aap_shown.battery_only)
+        struct m6_bt_caps caps;
+        if (sl_bt_caps_read(&caps) && caps.valid && caps.anc_modes[0])
+        {
+            sl_bt_anc_n = sl_bt_split_pipe(caps.anc_modes, sl_bt_anc_buf, sizeof sl_bt_anc_buf,
+                                           sl_bt_anc_ptrs, SL_BT_MAX_CHIPS);
+            if (sl_bt_anc_n > 0)
+            {
+                g = set_group(sl_bt_lower, "NOISE CONTROL");
+                opt_chips(g, sl_bt_anc_ptrs, sl_bt_anc_n, caps.anc_cur, sl_bt_ctl_anc_cb);
+            }
+        }
+        else if (sl_bt_aap_shown.up && !sl_bt_aap_shown.battery_only)
         {
             g = set_group(sl_bt_lower, "NOISE CONTROL");
             opt_chips(g, sl_bt_noise_names, 4, sl_bt_aap_shown.noise >= 1 ? sl_bt_aap_shown.noise - 1 : -1, sl_bt_noise_set);

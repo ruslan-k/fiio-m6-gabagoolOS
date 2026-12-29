@@ -8,13 +8,13 @@ trap 'rm -rf "$TMP"' EXIT
 
 # 1. Protocol & unit test suite (HCI H4, SSP, link-key DB, EIR scan, L2CAP, SDP, AVRCP, AVDTP/A2DP, AAP/FastPair/Soundcore/HFP/BLE)
 gcc -O2 -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
-    "$DIR/test_m6_bt.c" "$DIR/m6_sbc.c" "$DIR/m6_bt_hci.c" "$DIR/m6_bt_l2cap.c" "$DIR/m6_bt_a2dp.c" "$DIR/m6_bt_batt.c" "$DIR/m6_bt_ble.c" \
+    "$DIR/test_m6_bt.c" "$DIR/m6_sbc.c" "$DIR/m6_bt_hci.c" "$DIR/m6_bt_l2cap.c" "$DIR/m6_bt_a2dp.c" "$DIR/m6_bt_ctl.c" "$DIR/m6_bt_bes.c" "$DIR/m6_bt_brands.c" "$DIR/m6_bt_batt.c" "$DIR/m6_bt_ble.c" \
     -lm -o "$TMP/test_m6_bt"
 "$TMP/test_m6_bt" >/dev/null
 
 # 2. Verify full daemon compiles cleanly on host
 gcc -O2 -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
-    "$DIR/m6_sbc.c" "$DIR/m6_bt_hci.c" "$DIR/m6_bt_l2cap.c" "$DIR/m6_bt_a2dp.c" "$DIR/m6_bt_batt.c" "$DIR/m6_bt_ble.c" "$DIR/m6_bt_main.c" \
+    "$DIR/m6_sbc.c" "$DIR/m6_bt_hci.c" "$DIR/m6_bt_l2cap.c" "$DIR/m6_bt_a2dp.c" "$DIR/m6_bt_ctl.c" "$DIR/m6_bt_bes.c" "$DIR/m6_bt_brands.c" "$DIR/m6_bt_batt.c" "$DIR/m6_bt_ble.c" "$DIR/m6_bt_main.c" \
     -lm -o "$TMP/m6-bt-a2dp"
 
 # 3. If ffmpeg is available, verify SBC bitstream decodes cleanly with >40 dB SNR
@@ -58,6 +58,41 @@ best = max(10*math.log10(sum(rl[i]**2 for i in range(400, len(rl)-200)) / max(1e
 assert best > 50.0, f"Low SBC SNR: {best:.1f} dB"
 PY
     echo "m6-bt-stack-test: ok (HCI/L2CAP/SDP/AVRCP/AVDTP/A2DP + ffmpeg SBC SNR >50 dB)"
+    # 4. Verify Noise Wall -> 16 kHz mono SBC -> 0x36363131 BES container decodes cleanly
+    cat > "$TMP/bes_check.c" << 'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "m6_bt_bes.h"
+int main(int argc, char **argv) {
+    (void)argc;
+    struct m6_bes_nw_params np;
+    memset(&np, 0, sizeof np);
+    np.ch[2] = 40; np.ch[4] = 50; np.ch[6] = 75;
+    np.tone = 75; np.master = 85; np.dur_s = 6;
+    uint8_t *buf = NULL; size_t len = 0;
+    if (m6_bes_build_noisewall_container(&np, "TestNW", 12345ULL, &buf, &len) != 0) return 2;
+    if (!m6_bes_verify_container(buf, len)) return 3;
+    FILE *f = fopen(argv[1], "wb");
+    if (!f) return 4;
+    fwrite(buf + M6_BES_HEADER_SIZE, 1, len - M6_BES_HEADER_SIZE, f);
+    fclose(f);
+    free(buf);
+    return 0;
+}
+EOF
+    gcc -O2 -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE -I"$DIR" "$TMP/bes_check.c" "$DIR/m6_bt_bes.c" "$DIR/m6_bt_ctl.c" "$DIR/m6_sbc.c" -lm -o "$TMP/bes_check"
+    "$TMP/bes_check" "$TMP/nw.sbc"
+    ffmpeg -v error -y -f sbc -i "$TMP/nw.sbc" -f s16le -acodec pcm_s16le "$TMP/nw.pcm"
+    python3 - "$TMP/nw.pcm" << 'PY'
+import sys, struct, math
+raw = open(sys.argv[1], "rb").read()
+samples = struct.unpack("<" + "h" * (len(raw) // 2), raw)
+assert len(samples) >= 16000 * 5, f"Too few decoded samples: {len(samples)}"
+rms = math.sqrt(sum(s * s for s in samples) / len(samples))
+assert 500.0 < rms < 25000.0, f"Unexpected Noise Wall SBC RMS: {rms:.1f}"
+PY
+    echo "m6-bt-bes-noisewall: ok (16 kHz mono SBC container verified via ffmpeg)"
 else
     echo "m6-bt-stack-test: ok (HCI/L2CAP/SDP/AVRCP/AVDTP/A2DP)"
 fi

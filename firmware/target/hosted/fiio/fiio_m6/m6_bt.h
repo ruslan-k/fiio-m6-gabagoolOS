@@ -17,12 +17,13 @@
  * KIND, either express or implied.
  *
  ****************************************************************************/
-/* Supervises the Bluetooth audio stack on the FiiO M6.
+/* Supervises the clean-room GPLv2+ Bluetooth audio stack on the FiiO M6.
  *
- * The A2DP source is a separate process (BlueKitchen BTstack, posix-h4 port)
- * because its licence cannot be linked into GPLv2 firmware. This file is the
- * thing that starts, watches and stops it, so the player can offer Bluetooth
- * audio as a feature instead of a shell script.
+ * The A2DP source and multi-brand headphone control engine run as a separate
+ * process (utils/m6-bt -> m6-bt-a2dp) so a crash or hang in the radio stack
+ * cannot take the player with it. This file is the thing that starts, watches
+ * and stops it, so the player can offer Bluetooth audio as a feature instead
+ * of a shell script.
  *
  * Design rules, each learned the hard way on this device:
  *
@@ -40,6 +41,87 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define M6_BT_CAPS_MAX_SWITCHES 10
+#define M6_BT_CAPS_MAX_ACTIONS   6
+#define M6_BT_CAPS_MAX_ALARMS    7
+
+struct m6_bt_switch_cap
+{
+    char id[24];
+    char label[40];
+    bool val;
+};
+
+struct m6_bt_action_cap
+{
+    char id[24];
+    char label[40];
+};
+
+struct m6_bt_alarm_cap
+{
+    bool     present;
+    uint8_t  id;
+    bool     enabled;
+    uint16_t minutes;
+    uint8_t  days_mask;
+    uint8_t  tune;
+    uint8_t  volume;
+    uint8_t  snooze_min;
+};
+
+struct m6_bt_caps
+{
+    bool valid;
+    char driver[24];
+    char brand[24];
+    char model[64];
+    char fw[24];
+
+    char anc_modes[128];
+    int  anc_cur;
+    char anc_level_label[32];
+    int  anc_level;
+    int  anc_level_min;
+    int  anc_level_max;
+
+    char eq_presets[192];
+    int  eq_cur;
+
+    int                     switch_count;
+    struct m6_bt_switch_cap switches[M6_BT_CAPS_MAX_SWITCHES];
+    int                     action_count;
+    struct m6_bt_action_cap actions[M6_BT_CAPS_MAX_ACTIONS];
+
+    bool     sleep_supported;
+    bool     sleep_is_a30;
+    uint8_t  sleep_mode;
+    uint8_t  sleep_default;
+    int      sleep_vol;
+    bool     sleep_playing;
+    uint8_t  sleep_slot;
+    uint8_t  sleep_slot_count;
+    bool     sleep_timer_on;
+    uint16_t sleep_timer_min;
+    uint16_t sleep_timer_max;
+    uint32_t sleep_timer_left_s;
+    bool     sleep_auto_switch;
+    uint8_t  sleep_post_action;
+
+    uint8_t                alarm_max;
+    bool                   alarm_has_vol;
+    bool                   alarm_has_snooze;
+    char                   alarm_tunes[96];
+    struct m6_bt_alarm_cap alarms[M6_BT_CAPS_MAX_ALARMS];
+
+    bool upload_supported;
+    char upload_state[16];
+    int  upload_pct;
+    char upload_err[64];
+};
 
 enum m6_bt_state
 {
@@ -82,6 +164,8 @@ static inline bool m6_bt_peer_name(char *out, size_t cap) { if (out && cap) out[
 static inline bool m6_bt_battery_get(struct m6_bt_battery *out) { if (out) { out->valid = false; out->aap = false; out->has_headset = false; out->left = out->right = out->box = out->headset = -1; } return false; }
 static inline unsigned m6_bt_info_seq(void) { return 0; }
 static inline bool m6_bt_set_noise(int mode) { (void)mode; return false; }
+static inline bool m6_bt_caps_get(struct m6_bt_caps *out) { if (out) { memset(out, 0, sizeof *out); out->anc_cur = -1; out->eq_cur = -1; out->sleep_vol = -1; } return false; }
+static inline bool m6_bt_ctl_send(const char *cmd) { (void)cmd; return false; }
 static inline bool m6_bt_scan_start(void) { return false; }
 static inline int m6_bt_scan_read(struct m6_bt_scan_entry *out, int max) { (void)out; (void)max; return -1; }
 static inline enum m6_bt_state m6_bt_get(void) { return M6_BT_OFF; }
@@ -116,6 +200,8 @@ bool m6_bt_peer_name(char *out, size_t cap);
 bool m6_bt_battery_get(struct m6_bt_battery *out);
 unsigned m6_bt_info_seq(void);
 bool m6_bt_set_noise(int mode);
+bool m6_bt_caps_get(struct m6_bt_caps *out);
+bool m6_bt_ctl_send(const char *cmd);
 
 /* Start a Classic Bluetooth inquiry scan via the running stack (starting the
  * stack in idle mode first if OFF). Writes results to /usr/data/m6-bt-scan.results. */

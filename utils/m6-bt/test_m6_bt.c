@@ -1080,6 +1080,300 @@ static void test_soundcore_and_marshall_ble(void)
     unlink(keypath);
 }
 
+/* ---- Virtual BES RFCOMM Earbud for End-to-End Noise Wall Upload Testing ---- */
+struct bes_emu {
+    struct m6_bes_uploader *u;
+    uint8_t  rx[200000];
+    size_t   rx_len;
+    size_t   expected_len;
+    uint32_t expected_crc32;
+    uint8_t  slot_sel;
+    bool     injected_retry;
+    bool     activated;
+    uint64_t now_ms;
+};
+
+static int bes_emu_tx_cb(const uint8_t *data, size_t len, void *ud)
+{
+    struct bes_emu *e = (struct bes_emu *)ud;
+    if (len == 5u && data[0] == 0x99u) {
+        uint8_t rsp[5] = { 0x9Au, 0x00, 0x00, 0x00, 0x00 };
+        m6_bes_on_rx(e->u, rsp, sizeof rsp, e->now_ms);
+        return 0;
+    }
+    assert(len >= 5u);
+    uint8_t op = data[0];
+    uint32_t plen = (uint32_t)data[1] | ((uint32_t)data[2] << 8) |
+                    ((uint32_t)data[3] << 16) | ((uint32_t)data[4] << 24);
+    assert(5u + plen == len);
+    const uint8_t *p = data + 5;
+    uint8_t rsp[32];
+    memset(rsp, 0, sizeof rsp);
+
+    if (op == 0x97u) {
+        assert(plen == 1u && p[0] >= 10u);
+        e->slot_sel = (uint8_t)(p[0] - 10u);
+        rsp[0] = 0x98u; rsp[1] = 1u; rsp[5] = 1u;
+        m6_bes_on_rx(e->u, rsp, 6u, e->now_ms);
+    } else if (op == 0x90u) {
+        rsp[0] = 0x91u; rsp[1] = 1u; rsp[5] = 1u;
+        m6_bes_on_rx(e->u, rsp, 6u, e->now_ms);
+    } else if (op == 0x8Cu) {
+        assert(plen == 44u && memcmp(p, "BEST", 4) == 0);
+        rsp[0] = 0x8Du; rsp[1] = 4u; /* offset=0 -> fresh transfer */
+        m6_bes_on_rx(e->u, rsp, 9u, e->now_ms);
+    } else if (op == 0x80u) {
+        assert(plen == 12u && memcmp(p, "BEST", 4) == 0);
+        e->expected_len = (uint32_t)p[4] | ((uint32_t)p[5] << 8) |
+                          ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+        e->expected_crc32 = (uint32_t)p[8] | ((uint32_t)p[9] << 8) |
+                            ((uint32_t)p[10] << 16) | ((uint32_t)p[11] << 24);
+        rsp[0] = 0x81u; rsp[1] = 10u;
+        memcpy(&rsp[5], "BEST", 4);
+        rsp[13] = 0x00u; rsp[14] = 0x02u; /* pkt_size = 512 */
+        m6_bes_on_rx(e->u, rsp, 15u, e->now_ms);
+    } else if (op == 0x86u) {
+        assert(plen == 92u && p[0] == 88u);
+        uint32_t got_crc = (uint32_t)p[88] | ((uint32_t)p[89] << 8) |
+                           ((uint32_t)p[90] << 16) | ((uint32_t)p[91] << 24);
+        assert(got_crc == m6_bt_crc32_ieee(p, 88u));
+        rsp[0] = 0x87u; rsp[1] = 1u; rsp[5] = 1u;
+        m6_bes_on_rx(e->u, rsp, 6u, e->now_ms);
+    } else if (op == 0x85u) {
+        assert(e->rx_len + plen <= sizeof e->rx);
+        memcpy(e->rx + e->rx_len, p, plen);
+        e->rx_len += plen;
+    } else if (op == 0x82u) {
+        assert(plen == 8u && memcmp(p, "BEST", 4) == 0);
+        uint32_t seg_crc = (uint32_t)p[4] | ((uint32_t)p[5] << 8) |
+                           ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+        if (!e->injected_retry) {
+            /* Inject one transient segment CRC rejection to verify retry recovery */
+            e->injected_retry = true;
+            e->rx_len = 0;
+            rsp[0] = 0x83u; rsp[1] = 1u; rsp[5] = 0u;
+            m6_bes_on_rx(e->u, rsp, 6u, e->now_ms);
+        } else {
+            size_t seg_start = (e->rx_len > M6_BES_SEG_SIZE)
+                               ? ((e->rx_len - 1u) / M6_BES_SEG_SIZE) * M6_BES_SEG_SIZE : 0u;
+            uint32_t calc = m6_bt_crc32_ieee(e->rx + seg_start, e->rx_len - seg_start);
+            assert(seg_crc == calc);
+            rsp[0] = 0x83u; rsp[1] = 1u; rsp[5] = 1u;
+            m6_bes_on_rx(e->u, rsp, 6u, e->now_ms);
+        }
+    } else if (op == 0x88u) {
+        assert(e->rx_len == e->expected_len);
+        assert(m6_bt_crc32_ieee(e->rx, e->rx_len) == e->expected_crc32);
+        rsp[0] = 0x84u; rsp[1] = 1u; rsp[5] = 1u;
+        m6_bes_on_rx(e->u, rsp, 6u, e->now_ms);
+    } else if (op == 0x92u) {
+        assert(plen == 4u && memcmp(p, "BEST", 4) == 0);
+        e->activated = true;
+        rsp[0] = 0x93u; rsp[1] = 1u; rsp[5] = 1u;
+        m6_bes_on_rx(e->u, rsp, 6u, e->now_ms);
+    }
+    return 0;
+}
+
+static void test_bes_noisewall_upload(void)
+{
+    /* 1. Build a 10-second Noise Wall container (Black + Brown + Pink) */
+    struct m6_bes_nw_params np;
+    memset(&np, 0, sizeof np);
+    np.ch[2] = 35; /* Pink */
+    np.ch[4] = 55; /* Brown */
+    np.ch[6] = 80; /* Black */
+    np.tone = 70;
+    np.master = 85;
+    np.dur_s = 10;
+    np.slot = 0;
+
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    assert(m6_bes_build_noisewall_container(&np, "SleepMix", 0x1122334455667788ULL, &buf, &len) == 0);
+    assert(buf != NULL && len > M6_BES_HEADER_SIZE + 100000u);
+    assert(m6_bes_verify_container(buf, len));
+    /* First SBC payload frame must start with 0x9C syncword */
+    assert(buf[M6_BES_HEADER_SIZE] == 0x9Cu);
+
+    /* 2. Run full BES RFCOMM upload state machine with 1 injected segment retry */
+    struct m6_bes_uploader u;
+    struct bes_emu emu;
+    memset(&emu, 0, sizeof emu);
+    emu.u = &u;
+    emu.now_ms = 1000ULL;
+    m6_bes_init(&u, bes_emu_tx_cb, NULL, &emu);
+    assert(m6_bes_start_buffer(&u, buf, len, 0, true, emu.now_ms) == 0);
+    for (int step = 0; step < 2000 && m6_bes_is_active(&u); step++) {
+        emu.now_ms += 25ULL;
+        m6_bes_tick(&u, emu.now_ms);
+    }
+    assert(u.state == BES_ST_DONE && emu.activated && emu.injected_retry);
+    assert(m6_bes_verify_container(emu.rx, emu.rx_len));
+    printf("  [OK] Noise Wall DSP -> 16 kHz mono SBC -> 0x36363131 container + BES upload (%zu B)\n",
+           emu.rx_len);
+}
+
+static void open_vendor_rfc_dlc(struct test_ctx *ctx, uint8_t ch, enum m6_bt_driver_id drv)
+{
+    uint8_t ncp[8] = { HCI_H4_EVT, 0x13u, 5, 1, 0x01,0x00, 0x04,0x00 };
+    ctx->batt.vendor_rfcomm_ch = ch;
+    ctx->batt.vendor_drv = drv;
+    if (drv == M6_DRV_SOUNDCORE) ctx->batt.sc_rfcomm_ch = ch;
+    ctx->batt.rfcomm_ch = m6_l2cap_connect(&ctx->l2, L2CAP_PSM_RFCOMM, 672u);
+    ctx->batt.rfcomm_initiator = true;
+    open_outgoing_l2(&ctx->hci, ctx->batt.rfcomm_ch, (uint16_t)(0x80u + ch));
+    uint16_t lcid = ctx->batt.rfcomm_ch->lcid;
+    m6_hci_feed_rx(&ctx->hci, ncp, sizeof ncp);
+    feed_rfcomm_frame(&ctx->hci, 1, lcid, 0, false, 0x73u, NULL, 0);
+    uint8_t dlci = (uint8_t)(ch << 1);
+    uint8_t pn[10] = { 0x81u, (8u << 1) | 1u, dlci, 0xE0u, 7, 0, 0x00,0x02, 0, 7 };
+    feed_rfcomm_frame(&ctx->hci, 1, lcid, 0, false, 0xEFu, pn, sizeof pn);
+    feed_rfcomm_frame(&ctx->hci, 1, lcid, dlci, false, 0x73u, NULL, 0);
+    m6_hci_feed_rx(&ctx->hci, ncp, sizeof ncp);
+}
+
+static void test_multibrand_and_sleep_controls(void)
+{
+    char keypath[] = "/tmp/m6-bt-mb-keys-XXXXXX";
+    int kfd = mkstemp(keypath);
+    assert(kfd >= 0); close(kfd);
+    struct test_ctx ctx;
+
+    /* 1. Soundcore Sleep A30: alarms, auto-stop timer, local vol, mode, caps file */
+    init_batt_ctx(&ctx, keypath);
+    ctx.batt.sc_model_hint = 0x1301u;
+    m6_batt_set_peer_name(&ctx.batt, "soundcore Sleep A30");
+    open_vendor_rfc_dlc(&ctx, 11, M6_DRV_SOUNDCORE);
+    uint16_t lcid = ctx.batt.rfcomm_ch->lcid;
+    uint8_t a30_state[145];
+    memset(a30_state, 0, sizeof a30_state);
+    a30_state[2] = 6; a30_state[3] = 7; /* 70% / 80% */
+    memcpy(a30_state + 4, "01.5001.5013010000000000", 24);
+    a30_state[65] = 0; a30_state[66] = 1; a30_state[71] = 42; /* sleep_vol=42% */
+    a30_state[139] = 9; /* Case 100% */
+    uint8_t sc_pkt[180];
+    size_t slen = 10u + sizeof a30_state;
+    sc_pkt[0]=0x09; sc_pkt[1]=0xFF; sc_pkt[2]=0; sc_pkt[3]=0; sc_pkt[4]=1;
+    sc_pkt[5]=0x01; sc_pkt[6]=0x01; sc_pkt[7]=(uint8_t)slen; sc_pkt[8]=(uint8_t)(slen>>8);
+    memcpy(sc_pkt + 9, a30_state, sizeof a30_state);
+    uint8_t sum = 0; for (size_t i = 0; i < slen - 1u; i++) sum = (uint8_t)(sum + sc_pkt[i]);
+    sc_pkt[slen - 1u] = sum;
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 22, false, 0xEFu, sc_pkt, slen);
+    assert(ctx.batt.caps.valid && ctx.batt.caps.sleep_supported && ctx.batt.caps.sleep_is_a30);
+    assert(ctx.batt.caps.sleep_vol == 42 && ctx.batt.caps.sleep_default == 1);
+    assert(ctx.batt.caps.alarm_max == 5 && ctx.batt.caps.alarm_has_vol && ctx.batt.caps.alarm_has_snooze);
+
+    /* Feed 14 01 alarm reply (1 alarm: slot 1, on, 09:20=560m, weekends=0x82, tune 0, vol 50, snooze 10) */
+    uint8_t al_pkt[18] = { 0x09,0xFF,0,0,1, 0x14,0x01, 18,0, 1, 1, 0x30,0x02, 0x82, 0, 50, 10, 0 };
+    sum = 0; for (size_t i = 0; i < 17; i++) sum = (uint8_t)(sum + al_pkt[i]);
+    al_pkt[17] = sum;
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 22, false, 0xEFu, al_pkt, sizeof al_pkt);
+    assert(ctx.batt.caps.alarms[1].present && ctx.batt.caps.alarms[1].enabled);
+    assert(ctx.batt.caps.alarms[1].minutes == 560u && ctx.batt.caps.alarms[1].snooze_min == 10u);
+
+    /* Test Sleep A30 ctl commands: volume, timer, post action, alarm write & delete, caps file */
+    assert(m6_batt_handle_ctl(&ctx.batt, "sleep_vol 65", 1000) == 0 && ctx.batt.caps.sleep_vol == 65);
+    assert(m6_batt_handle_ctl(&ctx.batt, "sleep_timer 1 90 1", 1000) == 0);
+    assert(ctx.batt.caps.sleep_timer_on && ctx.batt.caps.sleep_timer_min == 90u && ctx.batt.caps.sleep_post_action == 1u);
+    assert(m6_batt_handle_ctl(&ctx.batt, "sleep_auto_switch 1", 1000) == 0 && ctx.batt.caps.sleep_auto_switch);
+    assert(m6_batt_handle_ctl(&ctx.batt, "alarm_set 0 1 450 124 2 70 5", 1000) == 0);
+    assert(ctx.batt.caps.alarms[0].present && ctx.batt.caps.alarms[0].minutes == 450u && ctx.batt.caps.alarms[0].volume == 70u);
+    assert(m6_batt_handle_ctl(&ctx.batt, "alarm_del 1", 1000) == 0 && !ctx.batt.caps.alarms[1].present);
+    char capspath[] = "/tmp/m6-bt-caps-test-XXXXXX";
+    int cfd = mkstemp(capspath); assert(cfd >= 0); close(cfd);
+    assert(m6_bt_caps_write_file(&ctx.batt.caps, capspath) == 0);
+    unlink(capspath);
+    printf("  [OK] Soundcore Sleep A30 controls (mode/vol/timer/auto-switch/alarms/caps)\n");
+
+    /* 2. Sony MDR v2: escaping, ACK, battery + NCASM ANC/Ambient + EQ */
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_set_peer_name(&ctx.batt, "WF-1000XM5");
+    open_vendor_rfc_dlc(&ctx, 7, M6_DRV_SONY_V2);
+    lcid = ctx.batt.rfcomm_ch->lcid;
+    /* Sony v2 dual battery reply: 0x23, type=0x01, L=85(chg=0), R=80(chg=1) */
+    uint8_t s_raw[] = { 0x0Cu, 0x00u, 0,0,0,6, 0x23,0x01, 85,0, 80,1 };
+    uint8_t s_frame[32]; size_t sp = 0; s_frame[sp++] = 0x3Eu;
+    uint8_t ssum = 0;
+    for (size_t i = 0; i < sizeof s_raw; i++) { s_frame[sp++] = s_raw[i]; ssum = (uint8_t)(ssum + s_raw[i]); }
+    s_frame[sp++] = ssum; s_frame[sp++] = 0x3Cu;
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 14, false, 0xEFu, s_frame, sp);
+    assert(ctx.batt.info.left == 85 && ctx.batt.info.right == 80 && ctx.batt.info.right_charging);
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc 1", 1000) == 0 && ctx.batt.caps.anc_cur == 1);
+    assert(m6_batt_handle_ctl(&ctx.batt, "eq 7", 1000) == 0 && ctx.batt.caps.eq_cur == 7);
+    printf("  [OK] Sony MDR v2 (escaped framing, ACK, L/R battery, NCASM, EQ)\n");
+
+    /* 3. Samsung Galaxy Buds: FD..DD CRC-16/XMODEM, L/R/Case, ANC, EQ, Touch Lock */
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_set_peer_name(&ctx.batt, "Galaxy Buds2 Pro");
+    open_vendor_rfc_dlc(&ctx, 8, M6_DRV_SAMSUNG);
+    lcid = ctx.batt.rfcomm_ch->lcid;
+    uint8_t sam_body[] = { 97u, 11, 0, 91, 89, 1, 0, 1, 74 }; /* msg 97, L=91, R=89, Case=74 */
+    uint16_t scrc = m6_bt_crc16_xmodem(sam_body, sizeof sam_body);
+    uint8_t sam_pkt[24];
+    sam_pkt[0] = 0xFDu; sam_pkt[1] = (uint8_t)(sizeof sam_body + 2u); sam_pkt[2] = 0x00u;
+    memcpy(&sam_pkt[3], sam_body, sizeof sam_body);
+    sam_pkt[3 + sizeof sam_body] = (uint8_t)(scrc & 0xFFu);
+    sam_pkt[4 + sizeof sam_body] = (uint8_t)(scrc >> 8);
+    sam_pkt[5 + sizeof sam_body] = 0xDDu;
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 16, false, 0xEFu, sam_pkt, 6u + sizeof sam_body);
+    assert(ctx.batt.info.left == 91 && ctx.batt.info.right == 89 && ctx.batt.info.box == 74);
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc 2", 1000) == 0 && ctx.batt.caps.anc_cur == 2);
+    assert(m6_batt_handle_ctl(&ctx.batt, "sw touch_lock 1", 1000) == 0);
+    printf("  [OK] Samsung Galaxy Buds (FD..DD CRC-16, L/R/Case, ANC, Touch Lock)\n");
+
+    /* 4. Huawei MBB + Nothing + Bose + SoundPEATS + OnePlus + Edifier + Xiaomi + EarFun */
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_set_peer_name(&ctx.batt, "HUAWEI FreeBuds Pro 3");
+    open_vendor_rfc_dlc(&ctx, 1, M6_DRV_HUAWEI);
+    lcid = ctx.batt.rfcomm_ch->lcid;
+    uint8_t hw_pkt[19] = { 0x5A, 0x00, 14, 0x00, 0x01, 0x08, 0x02, 0x03, 95, 92, 68, 0x03, 0x03, 0, 1, 0, 0, 0, 0 };
+    uint16_t hcrc = m6_bt_crc16_xmodem(hw_pkt, 17);
+    hw_pkt[17] = (uint8_t)(hcrc >> 8); hw_pkt[18] = (uint8_t)(hcrc & 0xFFu);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 2, false, 0xEFu, hw_pkt, sizeof hw_pkt);
+    assert(ctx.batt.info.left == 95 && ctx.batt.info.right == 92 && ctx.batt.info.box == 68 && ctx.batt.info.right_charging);
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc 1", 1000) == 0);
+
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_set_peer_name(&ctx.batt, "Nothing Ear (2)");
+    open_vendor_rfc_dlc(&ctx, 4, M6_DRV_NOTHING);
+    lcid = ctx.batt.rfcomm_ch->lcid;
+    uint8_t nth[17] = { 0x55, 0x60,0x01, 0x07,0x40, 0x07,0x00, 0x01, 3, 2, 77, 3, 0x80|76, 4, 55, 0, 0 };
+    uint16_t ncrc = m6_bt_crc16_modbus(nth, 15);
+    nth[15] = (uint8_t)(ncrc & 0xFFu); nth[16] = (uint8_t)(ncrc >> 8);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 8, false, 0xEFu, nth, sizeof nth);
+    assert(ctx.batt.info.left == 77 && ctx.batt.info.right == 76 && ctx.batt.info.box == 55 && ctx.batt.info.right_charging);
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc 4", 1000) == 0);
+
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_set_peer_name(&ctx.batt, "Bose QC Ultra");
+    open_vendor_rfc_dlc(&ctx, 2, M6_DRV_BOSE);
+    lcid = ctx.batt.rfcomm_ch->lcid;
+    uint8_t bose_b[] = { 2,2,3,4, 83, 0xFF,0xFF, 0,  1,5,3,3, 10, 7, 1 };
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 4, false, 0xEFu, bose_b, sizeof bose_b);
+    assert(ctx.batt.info.headset == 83 && ctx.batt.caps.anc_level == 7 && ctx.batt.caps.anc_level_max == 10);
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc_level 9", 1000) == 0 && ctx.batt.caps.anc_level == 9);
+
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_set_peer_name(&ctx.batt, "SOUNDPEATS Air4 Pro");
+    open_vendor_rfc_dlc(&ctx, 3, M6_DRV_SOUNDPEATS);
+    lcid = ctx.batt.rfcomm_ch->lcid;
+    uint8_t sp_b[] = { 0xFF,4,0,2, 0x00,0x0A, 0x83,0x06, 0, 88, 0xFF,4,0,2, 0x00,0x0A, 0x83,0x07, 0, 86 };
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 6, false, 0xEFu, sp_b, sizeof sp_b);
+    assert(ctx.batt.info.left == 88 && ctx.batt.info.right == 86);
+    assert(m6_batt_handle_ctl(&ctx.batt, "sw game 1", 1000) == 0);
+    printf("  [OK] Multi-brand Classic BT (Huawei/Nothing/Bose/SoundPEATS + SPP name matching)\n");
+
+    /* Verify SPP brand matching rejects unknown names */
+    assert(m6_brand_match_spp_name("Random Unknown Speaker") == M6_DRV_NONE);
+    assert(m6_brand_match_spp_name("HUAWEI FreeBuds Pro 3") == M6_DRV_HUAWEI);
+    assert(m6_brand_match_spp_name("EarFun Air Pro 4") == M6_DRV_EARFUN);
+    assert(m6_brand_match_spp_name("Redmi Buds 5 Pro") == M6_DRV_XIAOMI);
+    assert(m6_brand_match_spp_name("Technics EAH-AZ100") == M6_DRV_TECHNICS);
+
+    unlink(keypath);
+}
+
 int main(void)
 {
     printf("Running clean-room m6-bt stack unit tests...\n");
@@ -1088,6 +1382,8 @@ int main(void)
     test_full_stack_flow();
     test_battery_protocols();
     test_soundcore_and_marshall_ble();
+    test_bes_noisewall_upload();
+    test_multibrand_and_sleep_controls();
     test_bt_security();
     printf("ALL m6-bt UNIT TESTS PASSED!\n");
     return 0;

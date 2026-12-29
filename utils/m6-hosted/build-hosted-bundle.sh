@@ -151,12 +151,15 @@ done
     -o "$STAGE/rootfs/usr/sbin/m6-deploy-watch" \
     "$ROOT/utils/m6-native/m6-deploy-watch.c"
 cp "$ROOT/utils/m6-native/m6-tailscale.sh" "$STAGE/rootfs/usr/sbin/m6-tailscale"
-"$CC_BIN" -O2 -Os -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
+"$CC_BIN" -O2 -Os -s -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$ROOT/utils/m6-bt/m6_sbc.c" \
     "$ROOT/utils/m6-bt/m6_bt_hci.c" \
     "$ROOT/utils/m6-bt/m6_bt_l2cap.c" \
     "$ROOT/utils/m6-bt/m6_bt_a2dp.c" \
+    "$ROOT/utils/m6-bt/m6_bt_ctl.c" \
+    "$ROOT/utils/m6-bt/m6_bt_bes.c" \
+    "$ROOT/utils/m6-bt/m6_bt_brands.c" \
     "$ROOT/utils/m6-bt/m6_bt_batt.c" \
     "$ROOT/utils/m6-bt/m6_bt_ble.c" \
     "$ROOT/utils/m6-bt/m6_bt_main.c" \

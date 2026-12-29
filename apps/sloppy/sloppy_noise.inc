@@ -104,6 +104,19 @@ static void nw_mix_summary(char *out, size_t cap)
         snprintf(out, cap, "%s (%d)", sl_tr("Custom mix"), active);
 }
 
+static void nw_get_current_cfg(uint8_t ch[7], uint8_t *tone, uint8_t *master,
+                               char *summary, size_t cap)
+{
+    nw_load();
+    if (ch)
+        for (int i = 0; i < NW_CH_N && i < 7; i++)
+            ch[i] = nw_cfg.ch[i];
+    if (tone) *tone = nw_cfg.tone;
+    if (master) *master = nw_cfg.master;
+    if (summary && cap)
+        nw_mix_summary(summary, cap);
+}
+
 static void nw_format_choice(int idx, char *out, size_t cap)
 {
     if (idx <= 0 || idx >= NW_TIMER_CHOICES)
