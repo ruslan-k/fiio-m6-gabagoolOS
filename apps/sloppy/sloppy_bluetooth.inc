@@ -138,6 +138,7 @@ static lv_timer_t *sl_bt_m6_timer;
 static int sl_bt_m6_last_st = -1;
 static unsigned sl_bt_m6_last_seq;
 static void sl_bt_refresh_soon(void);
+static void sl_bt_upload_toast_check(void);
 /* Poll the supervisor only while Bluetooth is active; pause immediately once
  * OFF and reaped so OFF state generates zero wakeups.  Runs on LVGL thread. */
 static void sl_bt_m6_poll_cb(lv_timer_t *timer)
@@ -149,6 +150,7 @@ static void sl_bt_m6_poll_cb(lv_timer_t *timer)
     {
         sl_bt_m6_last_st = st;
         sl_bt_m6_last_seq = seq;
+        sl_bt_upload_toast_check();
         sl_bt_refresh_soon();
     }
     if (!active)
@@ -188,7 +190,8 @@ static void sl_bt_status(struct hiby_bt_status *s)
     memset(s, 0, sizeof *s);
     enum m6_bt_state st = m6_bt_get();
     s->enabled = st != M6_BT_OFF && st != M6_BT_FAILED;
-    s->connected = s->routed = st == M6_BT_STREAMING;
+    s->connected = (st == M6_BT_STREAMING || st == M6_BT_CONTROL);
+    s->routed = (st == M6_BT_STREAMING);
     if (s->enabled)
     {
         char mac[18];
@@ -201,8 +204,10 @@ static void sl_bt_status(struct hiby_bt_status *s)
             else
                 strlcpy(s->name, mac, sizeof s->name);
         }
-        if (s->connected)
+        if (st == M6_BT_STREAMING)
             strlcpy(s->codec, "SBC", sizeof s->codec);
+        else if (st == M6_BT_CONTROL)
+            strlcpy(s->codec, "Sleep mode", sizeof s->codec);
     }
 }
 static bool sl_bt_forget(const char *mac) { return m6_bt_forget(mac); }
@@ -237,7 +242,9 @@ static void sl_bt_aap_status(struct hiby_bt_aap *a)
     memset(a, 0, sizeof *a);
     a->left = a->right = a->box = a->headset = -1;
     struct m6_bt_battery mb;
-    if (m6_bt_get() == M6_BT_STREAMING && m6_bt_battery_get(&mb) && (mb.valid || mb.aap))
+    enum m6_bt_state st = m6_bt_get();
+    if ((st == M6_BT_STREAMING || st == M6_BT_CONTROL) &&
+        m6_bt_battery_get(&mb) && (mb.valid || mb.aap))
     {
         a->up = true;
         a->battery_only = !mb.aap;
@@ -1752,10 +1759,14 @@ static void sl_bt_aap_rows(lv_obj_t *g)
     int n = 0;
     const struct { int level; bool charging; const char *what; } parts[] = {
         { a.left, a.left_charging, "Left" }, { a.right, a.right_charging, "Right" }, { a.box, a.box_charging, "Case" } };
-    for (int i = 0; i < 3; i++)
+    bool one_bud_missing = ((a.left >= 0) != (a.right >= 0)) && !a.has_headset;
+    for (int i = 0; i < 3; i++) {
         if (parts[i].level >= 0 && n < (int)sizeof line)
             n += snprintf(line + n, sizeof line - n, "%s%s %d%%%s%s", n ? " · " : "", sl_tr(parts[i].what), parts[i].level,
                           parts[i].charging ? " " : "", parts[i].charging ? sl_tr("charging") : "");
+        else if (one_bud_missing && i < 2 && n < (int)sizeof line)
+            n += snprintf(line + n, sizeof line - n, "%s%s off", n ? " · " : "", sl_tr(parts[i].what));
+    }
     if (!n && a.has_headset && a.headset >= 0)
         n += snprintf(line + n, sizeof line - n, "%d%%%s%s", a.headset,
                       a.headset_charging ? " " : "", a.headset_charging ? sl_tr("charging") : "");

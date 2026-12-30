@@ -106,8 +106,53 @@ static struct hiby_bt_aap sl_bt_dev_aap_shown;
 static bool sl_bt_dev_linked_shown;
 static bool sl_bt_dev_dragging;
 static bool sl_bt_dev_dirty;
+static char sl_bt_upload_last_st[16];
 
 static void sl_bt_dev_rebuild(void);
+
+static void sl_bt_upload_toast_check(void)
+{
+    struct m6_bt_caps c;
+    if (!sl_bt_caps_read(&c) || !c.valid || !c.upload_supported) {
+        sl_bt_upload_last_st[0] = '\0';
+        return;
+    }
+    if (strcmp(c.upload_state, sl_bt_upload_last_st) == 0)
+        return;
+    bool was_running = (strcmp(sl_bt_upload_last_st, "encoding") == 0 ||
+                        strcmp(sl_bt_upload_last_st, "uploading") == 0);
+    if (strcmp(c.upload_state, "done") == 0 && was_running) {
+        toast("Noise Wall uploaded to earbuds!");
+    } else if (strcmp(c.upload_state, "error") == 0 && sl_bt_upload_last_st[0]) {
+        char emsg[96];
+        snprintf(emsg, sizeof emsg, "Upload failed: %s",
+                 c.upload_err[0] ? c.upload_err : "check earbuds");
+        toast_warn(emsg);
+    }
+    strlcpy(sl_bt_upload_last_st, c.upload_state, sizeof sl_bt_upload_last_st);
+}
+
+static void sl_bt_format_upload_lbl(const struct m6_bt_caps *c, char *out, size_t cap)
+{
+    if (strcmp(c->upload_state, "encoding") == 0) {
+        snprintf(out, cap, "%s…", c->upload_err[0] ? c->upload_err : "Encoding Noise Wall SBC");
+    } else if (strcmp(c->upload_state, "uploading") == 0) {
+        if (c->upload_pct > 0)
+            snprintf(out, cap, "%s… %d%%",
+                     c->upload_err[0] ? c->upload_err : "Uploading Noise Wall",
+                     c->upload_pct);
+        else
+            snprintf(out, cap, "%s…",
+                     c->upload_err[0] ? c->upload_err : "Starting BES upload");
+    } else if (strcmp(c->upload_state, "done") == 0) {
+        snprintf(out, cap, "Noise Wall uploaded to earbuds (100%%)");
+    } else if (strcmp(c->upload_state, "error") == 0) {
+        snprintf(out, cap, "Upload failed: %s",
+                 c->upload_err[0] ? c->upload_err : "unknown error");
+    } else {
+        out[0] = '\0';
+    }
+}
 
 static void sl_bt_dev_scroll_end_cb(lv_event_t *e)
 {
@@ -227,7 +272,9 @@ static void sl_bt_sleep_mode_cb(int idx)
     if (!sl_bt_ctl_exec(cmd))
         toast_warn("Could not switch listening mode.");
     else if (idx)
-        toast("Sleep mode active (Bluetooth disconnects)");
+        toast("Sleep mode active · Tap Bluetooth to return");
+    else
+        toast("Switching back to Bluetooth audio…");
 }
 
 static void sl_bt_sleep_default_cb(lv_event_t *e)
@@ -281,7 +328,10 @@ static void sl_bt_sleep_preview_cb(lv_event_t *e)
     char cmd[32];
     snprintf(cmd, sizeof cmd, "sleep_play %u %d",
              (unsigned)sl_bt_dev_caps_shown.sleep_slot, next ? 1 : 0);
-    sl_bt_ctl_exec(cmd);
+    if (sl_bt_ctl_exec(cmd))
+        toast(next ? "Playing local sleep sound…" : "Stopped local sleep sound");
+    else
+        toast_warn("Could not toggle local sleep sound.");
 }
 
 static void sl_bt_sleep_auto_sw_cb(lv_event_t *e)
@@ -724,10 +774,13 @@ static void sl_bt_upload_go_cb(lv_event_t *e)
              (unsigned)ch[4], (unsigned)ch[5], (unsigned)ch[6],
              (unsigned)tone, (unsigned)master);
     page_pop();
-    if (sl_bt_ctl_exec(cmd))
+    if (sl_bt_ctl_exec(cmd)) {
         toast("Encoding & uploading Noise Wall mix…");
-    else
+        if (sl_bt_dev_body)
+            lv_obj_scroll_to_y(sl_bt_dev_body, 0, LV_ANIM_OFF);
+    } else {
         toast_warn("Could not start upload.");
+    }
 }
 
 static void sl_bt_upload_keep_cb(lv_event_t *e) { (void)e; page_pop(); }
@@ -814,6 +867,40 @@ static void sl_bt_dev_rebuild(void)
     if (linked)
         sl_bt_aap_rows(g);
 
+    /* 1b. Live BES Upload Status Banner right at the top (no scrolling needed!) */
+    if (has_caps && c.sleep_supported && c.upload_supported &&
+        (strcmp(c.upload_state, "encoding") == 0 ||
+         strcmp(c.upload_state, "uploading") == 0 ||
+         strcmp(c.upload_state, "done") == 0 ||
+         strcmp(c.upload_state, "error") == 0)) {
+        bool active_ul = (strcmp(c.upload_state, "encoding") == 0 ||
+                          strcmp(c.upload_state, "uploading") == 0);
+        g = set_group(sl_bt_dev_body, "UPLOAD STATUS");
+        lv_obj_t *boxw = box(g);
+        lv_obj_set_size(boxw, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_all(boxw, SL_INSET, 0);
+        lv_obj_set_flex_flow(boxw, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(boxw, 10, 0);
+        char ul[112];
+        sl_bt_format_upload_lbl(&c, ul, sizeof ul);
+        uint32_t col = (strcmp(c.upload_state, "error") == 0) ? 0xe05252
+                     : (strcmp(c.upload_state, "done") == 0)  ? 0x23804a : C_TEXT;
+        sl_bt_upload_lbl = text(boxw, ul, &ss_semibold_18, col);
+        lv_label_set_long_mode(sl_bt_upload_lbl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(sl_bt_upload_lbl, lv_pct(100));
+        if (active_ul) {
+            sl_bt_upload_bar = lv_bar_create(boxw);
+            lv_obj_set_size(sl_bt_upload_bar, lv_pct(100), 10);
+            lv_bar_set_range(sl_bt_upload_bar, 0, 100);
+            lv_bar_set_value(sl_bt_upload_bar, c.upload_pct, LV_ANIM_OFF);
+            lv_obj_set_style_bg_color(sl_bt_upload_bar, lv_color_hex(C_CARD_P), 0);
+            lv_obj_set_style_bg_color(sl_bt_upload_bar, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+            lv_obj_set_style_radius(sl_bt_upload_bar, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_radius(sl_bt_upload_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+            set_danger(g, LV_SYMBOL_CLOSE, "Cancel upload", sl_bt_upload_cancel_cb, NULL);
+        }
+    }
+
     /* 2. Noise Control (universal across AirPods, Soundcore, Sony, Samsung, Bose, Nothing, Huawei, Honor, etc.) */
     if (has_caps && c.anc_modes[0]) {
         sl_bt_dev_anc_n = sl_bt_split_pipe(c.anc_modes, sl_bt_dev_anc_buf, sizeof sl_bt_dev_anc_buf,
@@ -842,6 +929,9 @@ static void sl_bt_dev_rebuild(void)
     if (has_caps && c.sleep_supported) {
         g = set_group(sl_bt_dev_body, "SLEEP MODE");
         opt_chips(g, sl_bt_sleep_mode_names, 2, c.sleep_mode ? 1 : 0, sl_bt_sleep_mode_cb);
+        if (c.sleep_mode)
+            set_info(g, LV_SYMBOL_PAUSE, 0xf0602f, "Sleep mode active",
+                     "Tap Bluetooth above to resume audio", false);
 
         lv_obj_t *dsw = set_switch_ex(g, LV_SYMBOL_POWER, 0x2d7ff0, "Start in Sleep mode",
                                       "Default mode when taking earbuds out",
@@ -861,9 +951,15 @@ static void sl_bt_dev_rebuild(void)
             opt_steps_add(sr);
         }
 
-        set_action(g, c.sleep_playing ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY, 0x23804a,
-                   c.sleep_playing ? "Stop local sound preview" : "Preview local sleep sound",
-                   NULL, sl_bt_sleep_preview_cb, NULL);
+        char psub[64];
+        if (c.sleep_slot_count > 0)
+            snprintf(psub, sizeof psub, "Slot %u (%u stored on earbuds)",
+                     (unsigned)(c.sleep_slot + 1u), (unsigned)c.sleep_slot_count);
+        else
+            snprintf(psub, sizeof psub, "Play stored sleep sound on earbuds");
+        set_action_sub(g, c.sleep_playing ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY, 0x23804a,
+                       c.sleep_playing ? "Stop local sound preview" : "Preview local sleep sound",
+                       psub, sl_bt_sleep_preview_cb, NULL);
 
         char tsub[96];
         if (c.sleep_timer_on) {
@@ -913,24 +1009,12 @@ static void sl_bt_dev_rebuild(void)
         /* Noise Wall -> Local Sleep Audio Uploader */
         if (c.upload_supported) {
             g = set_group(sl_bt_dev_body, "LOCAL SLEEP SOUND");
-            bool uploading = (strcmp(c.upload_state, "uploading") == 0);
+            bool uploading = (strcmp(c.upload_state, "encoding") == 0 ||
+                              strcmp(c.upload_state, "uploading") == 0);
             if (uploading) {
-                lv_obj_t *boxw = box(g);
-                lv_obj_set_size(boxw, lv_pct(100), LV_SIZE_CONTENT);
-                lv_obj_set_style_pad_all(boxw, SL_INSET, 0);
-                lv_obj_set_flex_flow(boxw, LV_FLEX_FLOW_COLUMN);
-                lv_obj_set_style_pad_row(boxw, 10, 0);
-                char ul[64];
-                snprintf(ul, sizeof ul, "Uploading Noise Wall mix… %d%%", c.upload_pct);
-                sl_bt_upload_lbl = text(boxw, ul, &ss_semibold_18, C_TEXT);
-                sl_bt_upload_bar = lv_bar_create(boxw);
-                lv_obj_set_size(sl_bt_upload_bar, lv_pct(100), 10);
-                lv_bar_set_range(sl_bt_upload_bar, 0, 100);
-                lv_bar_set_value(sl_bt_upload_bar, c.upload_pct, LV_ANIM_OFF);
-                lv_obj_set_style_bg_color(sl_bt_upload_bar, lv_color_hex(C_CARD_P), 0);
-                lv_obj_set_style_bg_color(sl_bt_upload_bar, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
-                lv_obj_set_style_radius(sl_bt_upload_bar, LV_RADIUS_CIRCLE, 0);
-                lv_obj_set_style_radius(sl_bt_upload_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+                char uinfo[96];
+                sl_bt_format_upload_lbl(&c, uinfo, sizeof uinfo);
+                set_info(g, LV_SYMBOL_UPLOAD, 0x8b6fd6, "Upload in progress", uinfo, false);
                 set_danger(g, LV_SYMBOL_CLOSE, "Cancel upload", sl_bt_upload_cancel_cb, NULL);
             } else {
                 uint8_t ch[7] = { 0 }, tone = 85, master = 75;
@@ -939,7 +1023,7 @@ static void sl_bt_dev_rebuild(void)
                 if (strcmp(c.upload_state, "done") == 0)
                     snprintf(usub, sizeof usub, "Last upload succeeded · Current mix: %s", mix);
                 else if (strcmp(c.upload_state, "error") == 0 && c.upload_err[0])
-                    snprintf(usub, sizeof usub, "Error: %s", c.upload_err);
+                    snprintf(usub, sizeof usub, "Last error: %s", c.upload_err);
                 else
                     snprintf(usub, sizeof usub, "Send current mix (%s) to earbuds", mix);
                 set_action_sub(g, LV_SYMBOL_UPLOAD, 0x8b6fd6, "Upload Noise Wall mix",
@@ -1050,14 +1134,18 @@ static void sl_bt_dev_refresh_if_open(void)
         memset(&c, 0, sizeof c);
         c.anc_cur = -1; c.eq_cur = -1; c.sleep_vol = -1;
     }
-    if (has && sl_bt_upload_bar && sl_bt_upload_lbl &&
-        strcmp(c.upload_state, "uploading") == 0 &&
-        strcmp(sl_bt_dev_caps_shown.upload_state, "uploading") == 0) {
+    bool now_ul = has && (strcmp(c.upload_state, "encoding") == 0 ||
+                          strcmp(c.upload_state, "uploading") == 0);
+    bool was_ul = (strcmp(sl_bt_dev_caps_shown.upload_state, "encoding") == 0 ||
+                   strcmp(sl_bt_dev_caps_shown.upload_state, "uploading") == 0);
+    if (now_ul && was_ul && sl_bt_upload_bar && sl_bt_upload_lbl) {
         /* Smooth zero-flicker progress update while BES transfer runs */
+        strlcpy(sl_bt_dev_caps_shown.upload_state, c.upload_state, sizeof sl_bt_dev_caps_shown.upload_state);
         sl_bt_dev_caps_shown.upload_pct = c.upload_pct;
+        strlcpy(sl_bt_dev_caps_shown.upload_err, c.upload_err, sizeof sl_bt_dev_caps_shown.upload_err);
         lv_bar_set_value(sl_bt_upload_bar, c.upload_pct, LV_ANIM_OFF);
-        char ul[64];
-        snprintf(ul, sizeof ul, "Uploading Noise Wall mix… %d%%", c.upload_pct);
+        char ul[112];
+        sl_bt_format_upload_lbl(&c, ul, sizeof ul);
         label_if_changed(sl_bt_upload_lbl, ul);
         return;
     }

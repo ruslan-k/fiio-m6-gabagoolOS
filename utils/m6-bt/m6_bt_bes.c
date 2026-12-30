@@ -15,7 +15,8 @@
 #include <string.h>
 
 #define BES_MAGIC_U32 0x36363131u
-#define BES_STEP_TIMEOUT_MS 10000ULL
+#define BES_STEP_TIMEOUT_MS 15000ULL
+#define BES_PROTO_RETRY_MS   2500ULL
 #define BES_CHUNK_PACE_MS      20ULL
 #define BES_MAX_SEG_RETRIES     3
 
@@ -64,7 +65,9 @@ static void bes_notify(struct m6_bes_uploader *u)
         if (pct > 99) pct = 99;
     }
     u->last_pct = pct;
-    u->prog_cb(u->state, pct, u->err, u->ud);
+    const char *msg = (u->state == BES_ST_ERROR) ? u->err
+                    : (m6_bes_is_active(u) ? m6_bes_step_str(u->state) : "");
+    u->prog_cb(u->state, pct, msg, u->ud);
 }
 
 static void bes_fail(struct m6_bes_uploader *u, const char *reason)
@@ -96,6 +99,10 @@ static int bes_send_msg(struct m6_bes_uploader *u, uint8_t op,
     put_le32(&buf[1], (uint32_t)plen);
     if (plen && payload)
         memcpy(&buf[5], payload, plen);
+    if (op != 0x85u) {
+        printf("BES: TX op=0x%02x plen=%zu\n", (unsigned)op, plen);
+        fflush(stdout);
+    }
     return bes_send_raw(u, buf, 5u + plen);
 }
 
@@ -109,6 +116,8 @@ static void bes_send_proto_query(struct m6_bes_uploader *u, uint64_t now_ms)
 {
     /* Initial unframed protocol query: 99 00 00 00 01 */
     static const uint8_t q[5] = { 0x99u, 0x00u, 0x00u, 0x00u, 0x01u };
+    printf("BES: TX proto query (99 00 00 00 01)\n");
+    fflush(stdout);
     bes_enter_state(u, BES_ST_WAIT_9A, now_ms);
     if (bes_send_raw(u, q, sizeof q) != 0)
         bes_fail(u, "BES RFCOMM write failed");
@@ -332,6 +341,12 @@ void m6_bes_init(struct m6_bes_uploader *u, m6_bes_send_fn send_cb,
     u->peer_pkt_size = 512u;
 }
 
+void m6_bes_set_can_send_cb(struct m6_bes_uploader *u, m6_bes_can_send_fn can_send_cb)
+{
+    if (u)
+        u->can_send_cb = can_send_cb;
+}
+
 void m6_bes_reset(struct m6_bes_uploader *u)
 {
     if (!u)
@@ -346,6 +361,7 @@ void m6_bes_reset(struct m6_bes_uploader *u)
     u->send_pos = 0;
     u->seg_retries = 0;
     u->last_pct = 0;
+    u->proto_retried = false;
     u->rx_len = 0;
     u->err[0] = '\0';
 }
@@ -427,6 +443,7 @@ static void bes_handle_msg(struct m6_bes_uploader *u, uint8_t op,
     if (u->state == BES_ST_WAIT_9A && op == 0x9Au) {
         uint8_t slot_byte = (uint8_t)(10u + u->slot);
         bes_enter_state(u, BES_ST_WAIT_98, now_ms);
+        bes_notify(u);
         if (bes_send_msg(u, 0x97u, &slot_byte, 1u) != 0)
             bes_fail(u, "BES slot select failed");
         return;
@@ -438,6 +455,7 @@ static void bes_handle_msg(struct m6_bes_uploader *u, uint8_t op,
         }
         uint8_t z = 0u;
         bes_enter_state(u, BES_ST_WAIT_91, now_ms);
+        bes_notify(u);
         if (bes_send_msg(u, 0x90u, &z, 1u) != 0)
             bes_fail(u, "BES begin failed");
         return;
@@ -455,6 +473,7 @@ static void bes_handle_msg(struct m6_bes_uploader *u, uint8_t op,
         uint32_t crc = m6_bt_crc32_ieee(msg + 4, 36u);
         put_le32(msg + 40, crc);
         bes_enter_state(u, BES_ST_WAIT_8D, now_ms);
+        bes_notify(u);
         if (bes_send_msg(u, 0x8Cu, msg, sizeof msg) != 0)
             bes_fail(u, "BES resume query failed");
         return;
@@ -465,6 +484,7 @@ static void bes_handle_msg(struct m6_bes_uploader *u, uint8_t op,
             u->seg_start = resume_off;
             u->send_pos = resume_off;
             bes_send_config(u, now_ms);
+            bes_notify(u);
         } else {
             /* 0x80 file announce: BEST + file_len_le32 + file_crc32_le32 */
             uint8_t ann[12];
@@ -472,6 +492,7 @@ static void bes_handle_msg(struct m6_bes_uploader *u, uint8_t op,
             put_le32(ann + 4, (uint32_t)u->file_len);
             put_le32(ann + 8, u->file_crc32);
             bes_enter_state(u, BES_ST_WAIT_81, now_ms);
+            bes_notify(u);
             if (bes_send_msg(u, 0x80u, ann, sizeof ann) != 0)
                 bes_fail(u, "BES announce failed");
         }
@@ -484,7 +505,10 @@ static void bes_handle_msg(struct m6_bes_uploader *u, uint8_t op,
             if (psz >= 64u && psz <= 1024u)
                 u->peer_pkt_size = psz;
         }
+        printf("BES: peer_pkt_size=%u\n", (unsigned)u->peer_pkt_size);
+        fflush(stdout);
         bes_send_config(u, now_ms);
+        bes_notify(u);
         return;
     }
     if (u->state == BES_ST_WAIT_87 && op == 0x87u) {
@@ -528,6 +552,7 @@ static void bes_handle_msg(struct m6_bes_uploader *u, uint8_t op,
             return;
         }
         bes_enter_state(u, BES_ST_WAIT_93, now_ms);
+        bes_notify(u);
         if (bes_send_msg(u, 0x92u, BEST, 4u) != 0)
             bes_fail(u, "BES activate failed");
         return;
@@ -552,6 +577,12 @@ void m6_bes_on_rx(struct m6_bes_uploader *u, const uint8_t *data, size_t len, ui
 {
     if (!u || !data || !len || !m6_bes_is_active(u))
         return;
+
+    printf("BES: RX len=%zu st=%d hex=", len, (int)u->state);
+    for (size_t k = 0; k < len && k < 16u; k++)
+        printf("%02x ", (unsigned)data[k]);
+    printf("\n");
+    fflush(stdout);
 
     /* 0x9A arrives before the 5-byte framed mode is active (accept both raw 0x9A... and framed) */
     if (u->state == BES_ST_WAIT_9A && data[0] == 0x9Au) {
@@ -592,10 +623,32 @@ void m6_bes_tick(struct m6_bes_uploader *u, uint64_t now_ms)
     if (!u || !m6_bes_is_active(u))
         return;
 
+    if (u->state == BES_ST_WAIT_9A && !u->proto_retried &&
+        u->state_since_ms && now_ms - u->state_since_ms >= BES_PROTO_RETRY_MS) {
+        static const uint8_t q[5] = { 0x99u, 0x00u, 0x00u, 0x00u, 0x01u };
+        u->proto_retried = true;
+        printf("BES: retrying proto query (99 00 00 00 01)\n");
+        fflush(stdout);
+        (void)bes_send_raw(u, q, sizeof q);
+        return;
+    }
+
     if (u->state != BES_ST_SENDING_DATA) {
         if (u->state_since_ms && now_ms - u->state_since_ms >= BES_STEP_TIMEOUT_MS) {
-            bes_fail(u, u->state == BES_ST_WAIT_DLC ? "BES upload service not found" : "Earbuds timed out");
+            char msg[64];
+            if (u->state == BES_ST_WAIT_DLC)
+                snprintf(msg, sizeof msg, "BES upload channel not available");
+            else if (u->state == BES_ST_WAIT_9A)
+                snprintf(msg, sizeof msg, "No BES handshake reply (both buds out?)");
+            else
+                snprintf(msg, sizeof msg, "Timed out: %s", m6_bes_step_str(u->state));
+            bes_fail(u, msg);
         }
+        return;
+    }
+
+    if (u->state_since_ms && now_ms - u->state_since_ms >= BES_STEP_TIMEOUT_MS) {
+        bes_fail(u, "Upload stalled waiting for RFCOMM credits");
         return;
     }
 
@@ -614,12 +667,15 @@ void m6_bes_tick(struct m6_bes_uploader *u, uint64_t now_ms)
     if (u->send_pos < seg_end) {
         size_t chunk = seg_end - u->send_pos;
         if (chunk > chunk_cap) chunk = chunk_cap;
+        if (u->can_send_cb && !u->can_send_cb(5u + chunk, u->ud))
+            return;
         if (bes_send_msg(u, 0x85u, u->file_buf + u->send_pos, chunk) != 0) {
             bes_fail(u, "BES chunk send failed");
             return;
         }
         u->send_pos += chunk;
         u->last_tx_ms = now_ms;
+        u->state_since_ms = now_ms;
         int pct = (u->file_len > 0) ? (int)((u->send_pos * 100u) / u->file_len) : 0;
         if (pct > 99) pct = 99;
         if (pct != u->last_pct)
@@ -627,6 +683,8 @@ void m6_bes_tick(struct m6_bes_uploader *u, uint64_t now_ms)
     }
 
     if (u->send_pos >= seg_end) {
+        if (u->can_send_cb && !u->can_send_cb(13u, u->ud))
+            return;
         static const uint8_t BEST[4] = { 'B', 'E', 'S', 'T' };
         uint32_t seg_crc = m6_bt_crc32_ieee(u->file_buf + u->seg_start,
                                             u->send_pos - u->seg_start);
@@ -634,6 +692,7 @@ void m6_bes_tick(struct m6_bes_uploader *u, uint64_t now_ms)
         memcpy(chk, BEST, 4u);
         put_le32(chk + 4, seg_crc);
         bes_enter_state(u, BES_ST_WAIT_83, now_ms);
+        bes_notify(u);
         if (bes_send_msg(u, 0x82u, chk, sizeof chk) != 0)
             bes_fail(u, "BES segment check failed");
     }
@@ -665,4 +724,25 @@ const char *m6_bes_state_str(enum m6_bes_state st)
     case BES_ST_ERROR:        return "error";
     }
     return "idle";
+}
+
+const char *m6_bes_step_str(enum m6_bes_state st)
+{
+    switch (st) {
+    case BES_ST_IDLE:         return "Idle";
+    case BES_ST_WAIT_DLC:     return "Opening BES channel";
+    case BES_ST_WAIT_9A:      return "BES handshake";
+    case BES_ST_WAIT_98:      return "Selecting audio slot";
+    case BES_ST_WAIT_91:      return "Starting transfer";
+    case BES_ST_WAIT_8D:      return "Checking resume offset";
+    case BES_ST_WAIT_81:      return "Announcing audio file";
+    case BES_ST_WAIT_87:      return "Configuring transfer";
+    case BES_ST_SENDING_DATA: return "Uploading Noise Wall";
+    case BES_ST_WAIT_83:      return "Verifying segment";
+    case BES_ST_WAIT_84:      return "Finalizing audio";
+    case BES_ST_WAIT_93:      return "Activating on earbuds";
+    case BES_ST_DONE:         return "Upload complete";
+    case BES_ST_ERROR:        return "Upload failed";
+    }
+    return "Uploading";
 }

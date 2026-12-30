@@ -210,6 +210,8 @@ int m6_batt_set_noise(struct m6_bt_batt *b, int mode)
         b->info.noise = mode;
         b->info.has_aap = true;
         b->caps.anc_cur = mode - 1;
+        if (b->prefs_path[0] && b->peer_mac[0])
+            m6_brand_prefs_save_anc(b->prefs_path, b->peer_mac, mode - 1);
         batt_notify(b, &prev);
     }
     return rc;
@@ -733,6 +735,18 @@ static void dlc_send_msc(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d)
     rfcomm_send_mcc(b, RFCOMM_MCC_MSC, true, msc, sizeof msc);
 }
 
+bool m6_batt_rfcomm_can_send(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d, size_t len)
+{
+    if (!b || !d || !d->open || !b->rfcomm_ch || b->rfcomm_ch->state != L2CAP_CH_OPEN)
+        return false;
+    if (!d->credit_flow)
+        return true;
+    uint16_t max_chunk = (d->mtu > 8u) ? d->mtu : 127u;
+    if (max_chunk > 560u) max_chunk = 560u;
+    size_t frames = (len == 0) ? 1u : ((len + max_chunk - 1u) / max_chunk);
+    return d->tx_credits >= (int)frames;
+}
+
 int m6_batt_rfcomm_send(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
                         const uint8_t *data, size_t len)
 {
@@ -749,6 +763,8 @@ int m6_batt_rfcomm_send(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
                                    data + off, chunk, -1);
         if (rc != 0)
             return rc;
+        if (d->credit_flow && d->tx_credits > 0)
+            d->tx_credits--;
         off += chunk;
     }
     return 0;
@@ -827,12 +843,21 @@ static int bes_rfcomm_tx_cb(const uint8_t *data, size_t len, void *ud)
     return m6_batt_rfcomm_send(b, d, data, len);
 }
 
+static bool bes_rfcomm_can_send_cb(size_t len, void *ud)
+{
+    struct m6_bt_batt *b = (struct m6_bt_batt *)ud;
+    struct m6_rfcomm_dlc *d = dlc_find_role(b, RFCOMM_ROLE_BES_UPLOAD);
+    return m6_batt_rfcomm_can_send(b, d, len);
+}
+
 static void bes_progress_cb(enum m6_bes_state st, int pct, const char *err, void *ud)
 {
     struct m6_bt_batt *b = (struct m6_bt_batt *)ud;
     snprintf(b->caps.upload_state, sizeof b->caps.upload_state, "%s", m6_bes_state_str(st));
     b->caps.upload_pct = pct;
     snprintf(b->caps.upload_err, sizeof b->caps.upload_err, "%s", err ? err : "");
+    if (st == BES_ST_DONE && b->caps.driver == M6_DRV_SOUNDCORE)
+        (void)m6_brand_sc_send(b, 0x13u, 0x01u, NULL, 0u);
     if (b->on_changed)
         b->on_changed(b, b->ud);
 }
@@ -851,6 +876,18 @@ int m6_batt_start_bes_upload(struct m6_bt_batt *b, const struct m6_bes_nw_params
         if (b->on_changed) b->on_changed(b, b->ud);
         return -1;
     }
+    if (b->brand.sc_tws_known && !b->brand.sc_tws_both) {
+        printf("BES: warning — single earbud mode (TWS not both connected)\n");
+        fflush(stdout);
+    }
+    /* Publish encoding state immediately BEFORE the 1-2 s SBC synthesis step so
+     * the UI immediately shows live upload status instead of appearing stuck. */
+    snprintf(b->caps.upload_state, sizeof b->caps.upload_state, "encoding");
+    b->caps.upload_pct = 0;
+    snprintf(b->caps.upload_err, sizeof b->caps.upload_err, "Encoding Noise Wall SBC");
+    if (b->on_changed)
+        b->on_changed(b, b->ud);
+
     int rc = m6_bes_start_noisewall(&b->bes, p, name, open, now_ms);
     if (rc == 0 && !open) {
         if (b->rfcomm_mux_up)
@@ -1120,12 +1157,20 @@ static enum m6_rfcomm_role classify_incoming_ch(struct m6_bt_batt *b, uint8_t sc
 
 static void on_dlc_opened(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d)
 {
+    d->opened_ms = m6_bt_now_ms();
+    printf("RFCOMM: DLC ch=%u dlci=%u OPEN (role=%d mtu=%u credit=%d tx_cr=%d)\n",
+           (unsigned)d->server_ch, (unsigned)d->dlci, (int)d->role,
+           (unsigned)d->mtu, (int)d->credit_flow, d->tx_credits);
+    fflush(stdout);
     if (d->role == RFCOMM_ROLE_SOUNDCORE) {
         m6_brand_on_open(b, d, M6_DRV_SOUNDCORE);
     } else if (d->role == RFCOMM_ROLE_VENDOR && b->vendor_drv != M6_DRV_NONE) {
         m6_brand_on_open(b, d, b->vendor_drv);
     } else if (d->role == RFCOMM_ROLE_BES_UPLOAD) {
-        m6_bes_on_dlc_open(&b->bes, m6_bt_now_ms());
+        if (d->peer_msc_seen) {
+            d->bes_notified = true;
+            m6_bes_on_dlc_open(&b->bes, m6_bt_now_ms());
+        }
     }
 }
 
@@ -1177,8 +1222,18 @@ static void rfcomm_on_mcc(struct m6_bt_batt *b, const uint8_t *p, size_t len)
             }
         }
     } else if (mtype == RFCOMM_MCC_MSC && mlen >= 2) {
-        if (is_cmd)
+        if (is_cmd) {
             rfcomm_send_mcc(b, RFCOMM_MCC_MSC, false, v, mlen);
+            uint8_t mdlci = (v[0] >> 2) & 0x3Fu;
+            struct m6_rfcomm_dlc *md = dlc_find(b, mdlci);
+            if (md) {
+                md->peer_msc_seen = true;
+                if (md->role == RFCOMM_ROLE_BES_UPLOAD && md->open && !md->bes_notified) {
+                    md->bes_notified = true;
+                    m6_bes_on_dlc_open(&b->bes, m6_bt_now_ms());
+                }
+            }
+        }
     } else if (mtype == RFCOMM_MCC_RPN && is_cmd && mlen >= 1) {
         rfcomm_send_mcc(b, RFCOMM_MCC_RPN, false, v, mlen);
     } else if (mtype == RFCOMM_MCC_RLS && is_cmd && mlen >= 2) {
@@ -1313,6 +1368,7 @@ void m6_batt_init(struct m6_bt_batt *b, struct m6_bt_l2cap *l2,
     m6_bt_caps_clear(&b->caps);
     m6_brand_reset(&b->brand);
     m6_bes_init(&b->bes, bes_rfcomm_tx_cb, bes_progress_cb, b);
+    m6_bes_set_can_send_cb(&b->bes, bes_rfcomm_can_send_cb);
 }
 
 void m6_batt_set_ble_cb(struct m6_bt_batt *b,
@@ -1321,6 +1377,40 @@ void m6_batt_set_ble_cb(struct m6_bt_batt *b,
 {
     if (b)
         b->on_ble_target = on_ble_target;
+}
+
+void m6_batt_set_peer_mac(struct m6_bt_batt *b, const char *mac)
+{
+    if (!b)
+        return;
+    if (mac && mac[0])
+        snprintf(b->peer_mac, sizeof b->peer_mac, "%s", mac);
+    else
+        b->peer_mac[0] = '\0';
+}
+
+void m6_batt_set_prefs_path(struct m6_bt_batt *b, const char *path)
+{
+    if (!b)
+        return;
+    if (path && path[0])
+        snprintf(b->prefs_path, sizeof b->prefs_path, "%s", path);
+    else
+        b->prefs_path[0] = '\0';
+}
+
+bool m6_batt_has_vendor_ctl(const struct m6_bt_batt *b)
+{
+    if (!b)
+        return false;
+    if (b->aap_ch && b->aap_ch->state == L2CAP_CH_OPEN)
+        return true;
+    for (int i = 0; i < M6_RFCOMM_MAX_DLCS; i++) {
+        if (b->dlc[i].used && b->dlc[i].open &&
+            (b->dlc[i].role == RFCOMM_ROLE_SOUNDCORE || b->dlc[i].role == RFCOMM_ROLE_VENDOR))
+            return true;
+    }
+    return false;
 }
 
 void m6_batt_set_peer_name(struct m6_bt_batt *b, const char *name)
@@ -1342,6 +1432,7 @@ void m6_batt_reset(struct m6_bt_batt *b)
     struct m6_bt_batt_info prev = b->info;
     b->started = false;
     b->peer_name[0] = '\0';
+    b->peer_mac[0] = '\0';
     b->aap_ch = NULL;
     b->aap_failed = false;
     b->sdp_ch = NULL;
@@ -1389,6 +1480,13 @@ void m6_batt_tick(struct m6_bt_batt *b, uint64_t now_ms)
 {
     if (!b)
         return;
+    struct m6_rfcomm_dlc *bd = dlc_find_role(b, RFCOMM_ROLE_BES_UPLOAD);
+    if (bd && bd->open && !bd->bes_notified &&
+        (bd->peer_msc_seen || (bd->opened_ms && now_ms >= bd->opened_ms + 250ULL))) {
+        bd->bes_notified = true;
+        m6_bes_on_dlc_open(&b->bes, now_ms);
+    }
+    m6_brand_tick(b, now_ms);
     m6_bes_tick(&b->bes, now_ms);
 }
 

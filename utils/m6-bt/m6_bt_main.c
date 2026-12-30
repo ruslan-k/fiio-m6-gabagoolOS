@@ -32,6 +32,7 @@
 #define M6_PCM_FIFO_DEFAULT  "/usr/data/m6-bt-pcm"
 #define M6_PEER_FILE_DEFAULT "/usr/data/m6-bt-peer"
 #define M6_KEYS_FILE_DEFAULT "/usr/data/m6-bt-keys.db"
+#define M6_PREFS_FILE_DEFAULT "/usr/data/m6-bt-prefs.db"
 #define M6_SCAN_REQ_DEFAULT  "/usr/data/m6-bt-scan.req"
 #define M6_SCAN_RES_DEFAULT  "/usr/data/m6-bt-scan.results"
 #define M6_INFO_FILE_DEFAULT "/usr/data/m6-bt.info"
@@ -75,6 +76,10 @@ struct m6_bt_app {
     struct m6_bt_batt  batt;
     struct m6_bt_ble   ble;
     uint64_t           batt_started_ms;
+    uint64_t           a2dp_failed_ms;
+    uint64_t           a2dp_reconnect_at_ms;
+    int                a2dp_reconnect_tries;
+    bool               ctl_connected_announced;
 
     bool    idle_only;
     bool    has_peer;
@@ -294,6 +299,11 @@ static void check_noise_request(struct m6_bt_app *app, uint64_t now_ms)
                         int rc = m6_batt_handle_ctl(&app->batt, line, now_ms);
                         printf("M6_BT_CTL '%s' -> rc=%d\n", line, rc);
                         fflush(stdout);
+                        if (rc == 0 && strcmp(line, "sleep_mode 0") == 0 &&
+                            app->hci.acl_up && !app->streaming) {
+                            app->a2dp_reconnect_at_ms = now_ms + 700ULL;
+                            app->a2dp_reconnect_tries = 3;
+                        }
                         count++;
                     }
                 }
@@ -433,13 +443,26 @@ static void cb_acl_connected(struct m6_bt_hci *hci, uint16_t handle,
     m6_batt_reset(&app->batt);
     m6_ble_reset(&app->ble);
     app->batt_started_ms = 0;
+    app->a2dp_failed_ms = 0;
+    app->a2dp_reconnect_at_ms = 0;
+    app->a2dp_reconnect_tries = 0;
+    app->ctl_connected_announced = false;
     app->peer_name[0] = '\0';
+    {
+        char mac[18];
+        m6_bt_mac_str(bd, mac);
+        m6_batt_set_peer_mac(&app->batt, mac);
+    }
     write_bt_info(app);
     if (app->want_a2dp) {
-        if (hci->acl_encrypted)
+        if (hci->acl_encrypted) {
+            m6_hci_query_peer_name(hci, bd);
+            m6_batt_start(&app->batt);
+            app->batt_started_ms = m6_bt_now_ms();
             m6_a2dp_start_connect(&app->a2dp);
-        else
+        } else {
             m6_hci_authenticate(hci, handle);
+        }
     } else if (!hci->acl_encrypted) {
         /* Authenticate/encrypt incoming paired ACL links before any profile
          * L2CAP channel is allowed to open. */
@@ -472,6 +495,13 @@ static void cb_acl_encrypted(struct m6_bt_hci *hci, uint16_t handle,
         app->want_a2dp = false;
         return;
     }
+    /* Start SDP/RFCOMM vendor telemetry & peer name lookup immediately on ACL
+     * encryption so earbuds in Sleep (Local) mode (which reject A2DP AVDTP)
+     * still expose their Soundcore control channel to switch back to Bluetooth! */
+    m6_hci_query_peer_name(hci, hci->acl_peer);
+    m6_batt_start(&app->batt);
+    if (!app->batt_started_ms)
+        app->batt_started_ms = m6_bt_now_ms();
     if (app->want_a2dp && app->a2dp.state == A2DP_IDLE)
         m6_a2dp_start_connect(&app->a2dp);
 }
@@ -484,6 +514,10 @@ static void cb_acl_disconnected(struct m6_bt_hci *hci, uint16_t handle,
     app->want_a2dp = false;
     app->streaming = false;
     app->pkt_pending = false;
+    app->a2dp_failed_ms = 0;
+    app->a2dp_reconnect_at_ms = 0;
+    app->a2dp_reconnect_tries = 0;
+    app->ctl_connected_announced = false;
     app->peer_name[0] = '\0';
     m6_a2dp_reset(&app->a2dp);
     m6_batt_reset(&app->batt);
@@ -607,6 +641,13 @@ static void cb_batt_changed(struct m6_bt_batt *b, void *ud)
 {
     struct m6_bt_app *app = (struct m6_bt_app *)ud;
     (void)b;
+    if (app->hci.acl_up && !app->streaming &&
+        m6_batt_has_vendor_ctl(&app->batt) && !app->ctl_connected_announced) {
+        app->ctl_connected_announced = true;
+        app->a2dp_failed_ms = 0;
+        printf("M6_BT_CTL_CONNECTED\n");
+        fflush(stdout);
+    }
     write_bt_info(app);
 }
 
@@ -618,6 +659,9 @@ static void cb_a2dp_streaming(struct m6_bt_a2dp *a2dp, bool on, void *ud)
     app->pkt_pending = false;
     app->next_pkt_ns = 0;
     if (on) {
+        app->a2dp_failed_ms = 0;
+        app->a2dp_reconnect_at_ms = 0;
+        app->a2dp_reconnect_tries = 0;
         app->stat_pkts = 0;
         app->stat_under = 0;
         app->stat_over = 0;
@@ -629,6 +673,12 @@ static void cb_a2dp_streaming(struct m6_bt_a2dp *a2dp, bool on, void *ud)
             app->batt_started_ms = m6_bt_now_ms();
     } else {
         pcm_ring_clear(app);
+        if (app->hci.acl_up && m6_batt_has_vendor_ctl(&app->batt)) {
+            app->ctl_connected_announced = true;
+            printf("M6_BT_CTL_CONNECTED\n");
+            fflush(stdout);
+            write_bt_info(app);
+        }
     }
 }
 
@@ -637,7 +687,21 @@ static void cb_a2dp_failed(struct m6_bt_a2dp *a2dp, void *ud)
     struct m6_bt_app *app = (struct m6_bt_app *)ud;
     (void)a2dp;
     app->want_a2dp = false;
-    if (app->hci.acl_up)
+    if (!app->hci.acl_up)
+        return;
+    /* Keep Classic ACL alive if vendor control RFCOMM is open or still probing
+     * (e.g., Soundcore Sleep A30 in Sleep Mode rejects A2DP but accepts ch=15). */
+    if (m6_batt_has_vendor_ctl(&app->batt)) {
+        app->ctl_connected_announced = true;
+        printf("M6_BT_CTL_CONNECTED\n");
+        fflush(stdout);
+        return;
+    }
+    if (app->batt.started && !app->a2dp_reconnect_tries) {
+        app->a2dp_failed_ms = m6_bt_now_ms();
+        return;
+    }
+    if (!app->a2dp_reconnect_tries)
         m6_hci_disconnect(&app->hci, app->hci.acl_handle, 0x13u);
 }
 
@@ -755,6 +819,7 @@ int main(int argc, char **argv)
     m6_l2cap_init(&app.l2, &app.hci, &l2_cb, &app);
     m6_a2dp_init(&app.a2dp, &app.l2, cb_a2dp_streaming, cb_a2dp_failed, &app);
     m6_batt_init(&app.batt, &app.l2, cb_batt_changed, &app);
+    m6_batt_set_prefs_path(&app.batt, M6_PREFS_FILE_DEFAULT);
     m6_batt_set_ble_cb(&app.batt, cb_ble_target);
     m6_ble_init(&app.ble, &app.hci, cb_ble_battery, &app);
 
@@ -784,6 +849,44 @@ int main(int argc, char **argv)
         m6_hci_tick(&app.hci, t_ms);
         m6_batt_tick(&app.batt, t_ms);
         check_noise_request(&app, t_ms);
+
+        /* Grace window after A2DP rejection: stay connected if vendor control
+         * channel opened (Sleep Mode), otherwise disconnect ACL after 6.5 s. */
+        if (app.a2dp_failed_ms && app.hci.acl_up && !app.streaming) {
+            if (m6_batt_has_vendor_ctl(&app.batt)) {
+                app.a2dp_failed_ms = 0;
+                if (!app.ctl_connected_announced) {
+                    app.ctl_connected_announced = true;
+                    printf("M6_BT_CTL_CONNECTED\n");
+                    fflush(stdout);
+                }
+            } else if (t_ms >= app.a2dp_failed_ms + 6500ULL) {
+                app.a2dp_failed_ms = 0;
+                m6_hci_disconnect(&app.hci, app.hci.acl_handle, 0x13u);
+            }
+        }
+
+        /* After switching Sleep Mode -> Bluetooth (sleep_mode 0), automatically
+         * re-establish A2DP media streaming over the live ACL link. */
+        if (app.a2dp_reconnect_at_ms && t_ms >= app.a2dp_reconnect_at_ms) {
+            if (!app.hci.acl_up || app.streaming) {
+                app.a2dp_reconnect_at_ms = 0;
+                app.a2dp_reconnect_tries = 0;
+            } else if (app.a2dp.state == A2DP_IDLE) {
+                printf("A2DP Source: Reconnecting after Sleep -> Bluetooth switch (tries left=%d)\n",
+                       app.a2dp_reconnect_tries);
+                fflush(stdout);
+                app.want_a2dp = true;
+                m6_a2dp_start_connect(&app.a2dp);
+                app.a2dp_reconnect_tries--;
+                if (app.a2dp_reconnect_tries > 0)
+                    app.a2dp_reconnect_at_ms = t_ms + 2000ULL;
+                else
+                    app.a2dp_reconnect_at_ms = 0;
+            } else {
+                app.a2dp_reconnect_at_ms = t_ms + 500ULL;
+            }
+        }
         /* If no Classic battery protocol reported within 6 s, try one passive
          * BLE BAS read against the Classic peer's own BD_ADDR. */
         if (app.hci.acl_up && app.batt_started_ms &&
@@ -817,6 +920,8 @@ int main(int argc, char **argv)
             }
         } else if (m6_bes_is_active(&app.batt.bes)) {
             timeout_ms = 20;
+        } else if (m6_brand_has_pending_tx(&app.batt) || app.a2dp_reconnect_at_ms) {
+            timeout_ms = 50;
         } else if (m6_ble_is_busy(&app.ble) || app.hci.acl_up) {
             timeout_ms = 200;
         }

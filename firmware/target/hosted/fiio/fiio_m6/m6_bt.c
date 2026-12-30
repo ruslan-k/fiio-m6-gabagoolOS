@@ -148,7 +148,7 @@ static void bt_read_caps_locked(void)
     struct m6_bt_caps c;
     bt_caps_clear_struct(&c);
     enum m6_bt_state st = bt_load_state();
-    if (st == M6_BT_STREAMING || st == M6_BT_CONNECTING) {
+    if (st == M6_BT_STREAMING || st == M6_BT_CONTROL || st == M6_BT_CONNECTING) {
         FILE *f = fopen(BT_CAPS_PATH, "r");
         if (f) {
             char line[256];
@@ -275,7 +275,7 @@ static void bt_read_caps_locked(void)
 static void bt_read_info_locked(void)
 {
     enum m6_bt_state st = bt_load_state();
-    if (st != M6_BT_STREAMING && st != M6_BT_CONNECTING) {
+    if (st != M6_BT_STREAMING && st != M6_BT_CONTROL && st != M6_BT_CONNECTING) {
         bt_info_clear_locked(st == M6_BT_OFF || st == M6_BT_FAILED);
         return;
     }
@@ -490,17 +490,22 @@ static void bt_fold_line_locked(const char *line)
     enum m6_bt_state st = bt_load_state();
     if (strncmp(line, "A2DP Source: Stream started", 27) == 0)
         st = M6_BT_STREAMING;
+    else if (strncmp(line, "M6_BT_CTL_CONNECTED", 19) == 0) {
+        if (st != M6_BT_STREAMING)
+            st = M6_BT_CONTROL;
+    } else if (strncmp(line, "M6_BT_DISCONNECTED", 18) == 0 ||
+               strncmp(line, "M6_HANGUP", 9) == 0)
+        st = M6_BT_IDLE;
     else if (strncmp(line, "A2DP Source: Stream paused", 26) == 0 ||
              strncmp(line, "A2DP Source: Stream released", 28) == 0 ||
              strncmp(line, "A2DP Source: Signaling released", 31) == 0 ||
              strncmp(line, "Signaling connection released", 29) == 0 ||
-             strncmp(line, "M6_BT_DISCONNECTED", 18) == 0 ||
-             strncmp(line, "M6_HANGUP", 9) == 0 ||
-             strncmp(line, "A2DP Source: Connection failed", 30) == 0)
-        st = M6_BT_IDLE;
-    else if (strncmp(line, "M6_AUTO_CONNECT", 15) == 0 ||
-             strncmp(line, "Create A2DP Source connection", 29) == 0 ||
-             strstr(line, "trying to connect"))
+             strncmp(line, "A2DP Source: Connection failed", 30) == 0) {
+        if (st != M6_BT_CONTROL)
+            st = M6_BT_IDLE;
+    } else if (strncmp(line, "M6_AUTO_CONNECT", 15) == 0 ||
+               strncmp(line, "Create A2DP Source connection", 29) == 0 ||
+               strstr(line, "trying to connect"))
         st = M6_BT_CONNECTING;
     else if (strncmp(line, "BTstack up and running", 22) == 0 ||
              strncmp(line, "HCI_STATE_WORKING", 17) == 0) {
@@ -760,7 +765,7 @@ static bool bt_disconnect_locked(void)
     if (kill(bt_pid, SIGUSR1) != 0)
         return false;
     enum m6_bt_state st = bt_load_state();
-    if (st == M6_BT_STREAMING || st == M6_BT_CONNECTING) {
+    if (st == M6_BT_STREAMING || st == M6_BT_CONTROL || st == M6_BT_CONNECTING) {
         bt_store_state(M6_BT_IDLE);
         unlink(BT_INFO_PATH);
         unlink(BT_CAPS_PATH);
@@ -846,7 +851,8 @@ bool m6_bt_reconnect(void)
     }
     if (bt_check_child_locked()) {
         enum m6_bt_state st = bt_load_state();
-        if (st == M6_BT_STARTING || st == M6_BT_CONNECTING || st == M6_BT_STREAMING) {
+        if (st == M6_BT_STARTING || st == M6_BT_CONNECTING ||
+            st == M6_BT_CONTROL || st == M6_BT_STREAMING) {
             pthread_mutex_unlock(&bt_mtx);
             pthread_mutex_unlock(&bt_op_mtx);
             return true;
@@ -1119,7 +1125,8 @@ bool m6_bt_ctl_send(const char *cmd)
             return false;
     }
     pthread_mutex_lock(&bt_mtx);
-    bool ok = bt_check_child_locked() && bt_load_state() == M6_BT_STREAMING;
+    enum m6_bt_state st = bt_load_state();
+    bool ok = bt_check_child_locked() && (st == M6_BT_STREAMING || st == M6_BT_CONTROL);
     if (ok) {
         char tmp[160];
         snprintf(tmp, sizeof tmp, "%s.tmp", BT_CTL_REQ_PATH);
@@ -1173,6 +1180,7 @@ const char *m6_bt_text(void)
     case M6_BT_STARTING:   return "Starting...";
     case M6_BT_IDLE:       return "On";
     case M6_BT_CONNECTING: return "Connecting...";
+    case M6_BT_CONTROL:    return "Sleep mode";
     case M6_BT_STREAMING:  return "Connected";
     case M6_BT_FAILED:     return "Unavailable";
     }

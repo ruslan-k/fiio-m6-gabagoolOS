@@ -4,15 +4,21 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "m6_bt_brands.h"
 #include "m6_bt_batt.h"
 #include "m6_bt_bes.h"
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 /* ---- Byte Helpers ---- */
 
@@ -325,6 +331,140 @@ static struct m6_rfcomm_dlc *find_vendor_dlc(struct m6_bt_batt *b)
 }
 
 /* ============================================================================
+ * Per-MAC Noise Control Preference Persistence (/usr/data/m6-bt-prefs.db, 0600)
+ * Format: "XX:XX:XX:XX:XX:XX anc=<idx>\n"
+ * ============================================================================ */
+
+static void norm_mac_upper(const char *in, char out[18])
+{
+    size_t i = 0;
+    for (; i < 17u && in && in[i]; i++)
+        out[i] = (char)toupper((unsigned char)in[i]);
+    out[i] = '\0';
+}
+
+bool m6_brand_prefs_load_anc(const char *path, const char *mac, int *anc_out)
+{
+    if (!path || !path[0] || !mac || strlen(mac) < 17u || !anc_out)
+        return false;
+    char want[18];
+    norm_mac_upper(mac, want);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+    char line[128];
+    bool found = false;
+    while (fgets(line, sizeof line, f)) {
+        char fmac[18];
+        int v = -1;
+        if (sscanf(line, "%17s anc=%d", fmac, &v) == 2 && v >= 0 && v <= 15) {
+            char up[18];
+            norm_mac_upper(fmac, up);
+            if (strcmp(up, want) == 0) {
+                *anc_out = v;
+                found = true;
+                break;
+            }
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+int m6_brand_prefs_save_anc(const char *path, const char *mac, int anc)
+{
+    if (!path || !path[0] || !mac || strlen(mac) < 17u || anc < 0 || anc > 15)
+        return -1;
+    char want[18];
+    norm_mac_upper(mac, want);
+
+    struct { char mac[18]; int anc; } entries[64];
+    int n = 0;
+    bool updated = false;
+
+    FILE *in = fopen(path, "r");
+    if (in) {
+        char line[128];
+        while (n < 64 && fgets(line, sizeof line, in)) {
+            char fmac[18];
+            int v = -1;
+            if (sscanf(line, "%17s anc=%d", fmac, &v) == 2 && strlen(fmac) == 17u && v >= 0 && v <= 15) {
+                char up[18];
+                norm_mac_upper(fmac, up);
+                if (strcmp(up, want) == 0) {
+                    entries[n].anc = anc;
+                    updated = true;
+                } else {
+                    entries[n].anc = v;
+                }
+                memcpy(entries[n].mac, up, 18u);
+                n++;
+            }
+        }
+        fclose(in);
+    }
+    if (!updated) {
+        if (n >= 64) {
+            memmove(&entries[0], &entries[1], 63u * sizeof entries[0]);
+            n = 63;
+        }
+        memcpy(entries[n].mac, want, 18u);
+        entries[n].anc = anc;
+        n++;
+    }
+
+    char tmp[160];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return -1;
+    (void)fchmod(fd, 0600);
+    FILE *out = fdopen(fd, "w");
+    if (!out) {
+        close(fd);
+        unlink(tmp);
+        return -1;
+    }
+    for (int i = 0; i < n; i++)
+        fprintf(out, "%s anc=%d\n", entries[i].mac, entries[i].anc);
+    bool ok = (fflush(out) == 0 && fsync(fileno(out)) == 0);
+    if (fclose(out) != 0 || !ok || rename(tmp, path) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static int count_pipe_items(const char *s)
+{
+    if (!s || !s[0])
+        return 0;
+    int n = 1;
+    for (const char *p = s; *p; p++)
+        if (*p == '|') n++;
+    return n;
+}
+
+static int brand_apply_anc(struct m6_bt_batt *b, int idx, bool save_pref, uint64_t now_ms);
+
+void m6_brand_on_anc_reported(struct m6_bt_batt *b, uint64_t now_ms)
+{
+    if (!b || b->brand.anc_restored || !b->prefs_path[0] || !b->peer_mac[0] || !b->caps.anc_modes[0])
+        return;
+    b->brand.anc_restored = true;
+    int saved = -1;
+    if (!m6_brand_prefs_load_anc(b->prefs_path, b->peer_mac, &saved))
+        return;
+    int max_modes = count_pipe_items(b->caps.anc_modes);
+    if (saved < 0 || saved >= max_modes || saved == b->caps.anc_cur)
+        return;
+    printf("BT-Prefs: restoring saved anc=%d for %s (device reported %d)\n",
+           saved, b->peer_mac, b->caps.anc_cur);
+    fflush(stdout);
+    (void)brand_apply_anc(b, saved, false, now_ms);
+}
+
+/* ============================================================================
  * Driver 1: Anker Soundcore (General TWS/Headphones + Sleep A20 / A30 / 4)
  *   Outbound: [08 EE 00 00 00 cmd0 cmd1 total_lo total_hi body... sum8]
  *   Inbound:  [09 FF 00 00 01 cmd0 cmd1 total_lo total_hi body... sum8]
@@ -353,8 +493,10 @@ static bool sc_is_fw(const uint8_t *p)
            isdigit(p[3]) && isdigit(p[4]);
 }
 
-int m6_brand_sc_send(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
-                     const uint8_t *body, size_t blen)
+#define M6_SC_TX_PACE_MS 180ULL
+
+static int sc_send_raw(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
+                       const uint8_t *body, size_t blen)
 {
     struct m6_rfcomm_dlc *d = find_vendor_dlc(b);
     if (!d || blen > 240u)
@@ -370,7 +512,42 @@ int m6_brand_sc_send(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
     for (uint16_t i = 0; i < total - 1u; i++)
         sum = (uint8_t)(sum + pkt[i]);
     pkt[total - 1u] = sum;
+    printf("Soundcore: tx cmd=%02x %02x len=%zu\n", (unsigned)cmd0, (unsigned)cmd1, blen);
+    fflush(stdout);
     return m6_batt_rfcomm_send(b, d, pkt, total);
+}
+
+static int sc_send_paced(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
+                         const uint8_t *body, size_t blen, uint64_t now_ms)
+{
+    if (!b || !find_vendor_dlc(b) || blen > 64u)
+        return -1;
+    struct m6_bt_brand_state *bs = &b->brand;
+    uint64_t t = now_ms ? now_ms : (bs->sc_now_ms ? bs->sc_now_ms : m6_bt_now_ms());
+    if (bs->sc_txq_count == 0u &&
+        (bs->sc_last_tx_ms == 0ULL || t >= bs->sc_last_tx_ms + M6_SC_TX_PACE_MS)) {
+        int rc = sc_send_raw(b, cmd0, cmd1, body, blen);
+        if (rc == 0)
+            bs->sc_last_tx_ms = t ? t : 1ULL;
+        return rc;
+    }
+    if (bs->sc_txq_count >= M6_SC_TXQ_CAP)
+        return -1;
+    uint8_t tail = (uint8_t)((bs->sc_txq_head + bs->sc_txq_count) % M6_SC_TXQ_CAP);
+    struct m6_sc_tx_item *it = &bs->sc_txq[tail];
+    it->cmd0 = cmd0;
+    it->cmd1 = cmd1;
+    it->blen = (uint8_t)blen;
+    if (blen && body)
+        memcpy(it->body, body, blen);
+    bs->sc_txq_count++;
+    return 0;
+}
+
+int m6_brand_sc_send(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
+                     const uint8_t *body, size_t blen)
+{
+    return sc_send_paced(b, cmd0, cmd1, body, blen, 0ULL);
 }
 
 /* Standard 8-band Soundcore EQ presets (120 = 0.0 dB, 10 units/dB) */
@@ -525,14 +702,19 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
             b->sc_scale_10 = is_a20 || is_a30 || is_s4 ||
                              (body[2] > 5u && body[2] <= 10u) ||
                              (body[3] > 5u && body[3] <= 10u);
-            int l = sc_level_pct(body[2], b->sc_scale_10);
-            int r = sc_level_pct(body[3], b->sc_scale_10);
+            int l = (body[2] == 0xFFu) ? -2 : sc_level_pct(body[2], b->sc_scale_10);
+            int r = (body[3] == 0xFFu) ? -2 : sc_level_pct(body[3], b->sc_scale_10);
             int box = -1;
             if (is_a20 && blen > 126u)
                 box = sc_level_pct(body[126], true);
             else if (is_a30 && blen > 139u)
                 box = sc_level_pct(body[139], true);
             batt_set_tws(b, "Soundcore", l, r, box, -1, -1, -1);
+
+            bs->sc_tws_host = body[0];
+            bs->sc_tws_both = (body[1] != 0);
+            if (body[1] <= 1u)
+                bs->sc_tws_known = true;
 
             if (is_a20) {
                 if (blen > 65u) c->sleep_mode = body[65] ? 1u : 0u;
@@ -559,20 +741,32 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
                         if (SC_EQ_PRESETS[k].id == eqid) c->eq_cur = k;
                 }
             } else if (is_a30) {
+                /* Verified Sleep A30 (D1301) 01 01 body offsets */
                 if (blen > 65u) c->sleep_mode = body[65] ? 1u : 0u;
                 if (blen > 66u) c->sleep_default = body[66] ? 1u : 0u;
+                if (blen > 69u) m6_bt_caps_set_switch(c, "low_batt", "Low battery tone", body[69] != 0);
                 if (blen > 71u && body[71] <= 100u) c->sleep_vol = (int)body[71];
-                if (blen > 75u) m6_bt_caps_set_switch(c, "touch_tone", "Touch tone", body[75] != 0);
-                if (blen > 76u) m6_bt_caps_set_switch(c, "low_batt", "Low battery tone", body[76] != 0);
+                if (blen > 137u) m6_bt_caps_set_switch(c, "auto_off_tone", "Auto power-off tone", body[137] != 0);
+                if (blen > 138u) m6_bt_caps_set_switch(c, "mode_tone", "Mode switch tone", body[138] != 0);
+                if (blen > 140u) c->anc_cur = body[140] ? 1 : 0;
+                if (blen > 141u) m6_bt_caps_set_switch(c, "calls_bt", "Calls in Bluetooth mode", body[141] != 0);
+                if (blen > 144u) c->sleep_post_action = body[144] ? 1u : 0u;
+                if (blen > 146u) m6_bt_caps_set_switch(c, "touch_lock", "Disable tap controls", body[146] != 0);
+                if (blen > 147u) m6_bt_caps_set_switch(c, "anc_tone", "ANC prompt tone", body[147] != 0);
+                if (blen > 148u) c->sleep_auto_switch = (body[148] != 0);
             }
             if (newly_sleep) {
                 m6_brand_sc_send(b, 0x14u, 0x01u, NULL, 0u);
                 m6_brand_sc_send(b, 0x15u, 0x03u, NULL, 0u);
                 m6_brand_sc_send(b, 0x13u, 0x01u, NULL, 0u);
             }
-            printf("Soundcore: state (%s) L=%d%% R=%d%% Box=%d%% sleep_vol=%d\n",
-                   c->model, b->info.left, b->info.right, b->info.box, c->sleep_vol);
+            printf("Soundcore: state (%s) L=%d%% R=%d%% Box=%d%% tws=%u/%u mode=%u anc=%d sleep_vol=%d\n",
+                   c->model, b->info.left, b->info.right, b->info.box,
+                   (unsigned)body[0], (unsigned)body[1],
+                   (unsigned)c->sleep_mode, c->anc_cur, c->sleep_vol);
             fflush(stdout);
+            if (is_a30 && blen > 140u)
+                m6_brand_on_anc_reported(b, bs->sc_now_ms ? bs->sc_now_ms : m6_bt_now_ms());
         } else if (is_dual_chg) {
             if (body[6] != '#')
                 snprintf(c->fw, sizeof c->fw, "%.5s", (const char *)(body + 6));
@@ -592,11 +786,26 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
                             sc_level_pct(body[0], body[0] > 5u),
                             body[1] == 1u);
         }
+    } else if (cmd0 == 0x01u && cmd1 == 0x02u && blen >= 2u) {
+        /* Async TWS status update: [host_device(0=L,1=R), both_connected(0/1)] */
+        bs->sc_tws_known = true;
+        bs->sc_tws_host = body[0];
+        bs->sc_tws_both = (body[1] != 0);
+        printf("Soundcore: TWS update host=%u(%s) both=%u\n",
+               (unsigned)body[0], body[0] ? "R" : "L", (unsigned)body[1]);
+        fflush(stdout);
+        if (!bs->sc_tws_both) {
+            if (body[0] == 1u)
+                batt_set_tws(b, "Soundcore", -2, -1, -1, 0, -1, -1);
+            else if (body[0] == 0u)
+                batt_set_tws(b, "Soundcore", -1, -2, -1, -1, 0, -1);
+        }
+        m6_brand_sc_send(b, 0x01u, 0x01u, NULL, 0u);
     } else if (cmd0 == 0x01u && cmd1 == 0x03u) {
         if (blen >= 2u) {
             batt_set_tws(b, "Soundcore",
-                         sc_level_pct(body[0], b->sc_scale_10),
-                         sc_level_pct(body[1], b->sc_scale_10),
+                         body[0] == 0xFFu ? -2 : sc_level_pct(body[0], b->sc_scale_10),
+                         body[1] == 0xFFu ? -2 : sc_level_pct(body[1], b->sc_scale_10),
                          -1, -1, -1, -1);
         } else if (blen == 1u) {
             batt_set_single(b, "Soundcore", sc_level_pct(body[0], b->sc_scale_10), -1);
@@ -606,14 +815,25 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
             batt_set_tws(b, "Soundcore", -1, -1, -1, body[0] == 1u, body[1] == 1u, -1);
         else if (blen == 1u)
             batt_set_single(b, "Soundcore", -1, body[0] == 1u);
+    } else if (cmd0 == 0x01u && cmd1 == 0x14u && blen >= 1u) {
+        /* Listening mode change notification (0=Bluetooth, 1=Sleep/Local) */
+        if (body[0] <= 1u)
+            c->sleep_mode = body[0] ? 1u : 0u;
+        printf("Soundcore: listening mode notify=%u\n", (unsigned)body[0]);
+        fflush(stdout);
     } else if (cmd0 == 0x06u && cmd1 == 0x01u && blen >= 1u) {
         size_t keep = blen < sizeof(bs->sc_anc_raw) ? blen : sizeof(bs->sc_anc_raw);
         memcpy(bs->sc_anc_raw, body, keep);
         bs->sc_anc_raw_len = (uint8_t)keep;
-        if (body[0] <= 2u && !c->sleep_supported)
+        if (body[0] <= 2u && !c->sleep_supported) {
             c->anc_cur = (int)body[0];
-    } else if (cmd0 == 0x06u && cmd1 == 0x87u && blen >= 1u && c->sleep_is_a30) {
+            m6_brand_on_anc_reported(b, bs->sc_now_ms ? bs->sc_now_ms : m6_bt_now_ms());
+        }
+    } else if (cmd0 == 0x06u && (cmd1 == 0x87u || cmd1 == 0x07u) && blen >= 1u && c->sleep_is_a30) {
         c->anc_cur = body[0] ? 1 : 0;
+        printf("Soundcore: A30 ANC=%d\n", c->anc_cur);
+        fflush(stdout);
+        m6_brand_on_anc_reported(b, bs->sc_now_ms ? bs->sc_now_ms : m6_bt_now_ms());
     } else if (cmd0 == 0x01u && cmd1 == 0xA9u && blen >= 1u) {
         c->sleep_mode = body[0] ? 1u : 0u;
     } else if (cmd0 == 0x10u && cmd1 == 0x95u && blen >= 1u) {
@@ -621,11 +841,33 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
     } else if (cmd0 == 0x13u && cmd1 == 0x01u && blen >= 1u) {
         uint8_t cnt = body[0];
         c->sleep_slot_count = cnt;
+        bs->sc_slot_n = 0;
+        for (uint8_t k = 0; k < cnt && k < 8u && 1u + (size_t)k * 10u + 10u <= blen; k++) {
+            uint8_t slot_id = body[1u + (size_t)k * 10u];
+            bs->sc_slots[bs->sc_slot_n++] = slot_id;
+        }
         size_t tail_off = 1u + (size_t)cnt * 10u;
         if (tail_off + 2u <= blen) {
             c->sleep_slot = body[tail_off];
             c->sleep_playing = (body[tail_off + 1u] != 0);
         }
+        if (bs->sc_slot_n > 0) {
+            bool valid_active = false;
+            for (uint8_t k = 0; k < bs->sc_slot_n; k++) {
+                if (bs->sc_slots[k] == c->sleep_slot) { valid_active = true; break; }
+            }
+            if (!valid_active)
+                c->sleep_slot = bs->sc_slots[0];
+        }
+        printf("Soundcore: local sounds cnt=%u parsed=%u active_slot=%u playing=%d\n",
+               (unsigned)cnt, (unsigned)bs->sc_slot_n, (unsigned)c->sleep_slot, (int)c->sleep_playing);
+        fflush(stdout);
+    } else if (cmd0 == 0x13u && cmd1 == 0x03u) {
+        printf("Soundcore: rx 13 03 len=%zu hex=", blen);
+        for (size_t k = 0; k < blen && k < 16u; k++)
+            printf("%02x ", (unsigned)body[k]);
+        printf("\n");
+        fflush(stdout);
     } else if (cmd0 == 0x13u && cmd1 == 0x05u && blen >= 1u && body[0] <= 100u) {
         c->sleep_vol = (int)body[0];
     } else if (cmd0 == 0x14u && cmd1 == 0x01u) {
@@ -856,6 +1098,7 @@ static void sony_handle_payload(struct m6_bt_batt *b, uint8_t dtype,
             c->anc_level = (int)bs->sony_ambient_lvl;
             m6_bt_caps_set_switch(c, "voice_focus", "Focus on voice", bs->sony_voice_focus);
         }
+        m6_brand_on_anc_reported(b, m6_bt_now_ms());
     } else if ((cmd == 0x57u || cmd == 0x59u) && n >= 3u) {
         /* EQEBB: p[2] is preset ID (0=Off, 1..8=Bright..Speech) */
         if (p[2] <= 8u)
@@ -998,6 +1241,7 @@ static void sam_handle_msg(struct m6_bt_batt *b, uint8_t id, const uint8_t *p, s
         }
     } else if (id == 119u && n >= 1u && p[0] <= 2u) {
         c->anc_cur = (int)p[0];
+        m6_brand_on_anc_reported(b, m6_bt_now_ms());
     } else if (id == 145u && n >= 1u) {
         m6_bt_caps_set_switch(c, "touch_lock", "Lock touch controls", p[0] != 0);
     }
@@ -1133,10 +1377,12 @@ static void bose_on_data(struct m6_bt_batt *b, const uint8_t *data, size_t len)
                     c->anc_level_min = 0;
                     c->anc_level_max = (int)bs->bose_cnc_max;
                     c->anc_level = (int)p[1];
+                    m6_brand_on_anc_reported(b, m6_bt_now_ms());
                 } else if (blk == 1u && fn == 6u && plen >= 1u && !bs->bose_has_cnc) {
                     /* ANR: 0=Off, 1=High, 2=Wind, 3=Low */
                     snprintf(c->anc_modes, sizeof c->anc_modes, "Off|High|Wind|Low");
                     c->anc_cur = (p[0] <= 3u) ? (int)p[0] : 0;
+                    m6_brand_on_anc_reported(b, m6_bt_now_ms());
                 } else if (blk == 1u && fn == 3u && plen >= 1u) {
                     bs->bose_voice_raw = p[0];
                     if (p[0] & 0x80u)
@@ -1224,6 +1470,7 @@ static void nothing_handle_msg(struct m6_bt_batt *b, uint16_t cmd, const uint8_t
         else if (m == 2u) c->anc_cur = 3;
         else if (m == 1u) c->anc_cur = 4;
         else if (m == 4u) c->anc_cur = 5;
+        m6_brand_on_anc_reported(b, m6_bt_now_ms());
     } else if (cmd == 0x401Fu && n >= 1u && p[0] <= 3u) {
         c->eq_cur = (int)p[0];
     } else if (cmd == 0x4027u && n >= 1u) {
@@ -1345,6 +1592,7 @@ static void mbb_handle_pkt(struct m6_bt_batt *b, uint8_t svc, uint8_t cmd,
             bs->hw_anc_lvl = v[0];
             bs->hw_anc_mode = v[1];
             c->anc_cur = (v[1] <= 2u) ? (int)v[1] : 0;
+            m6_brand_on_anc_reported(b, m6_bt_now_ms());
         } else if (svc == 0x2Bu && cmd == 0x11u && tag == 1u && vlen >= 1u) {
             m6_bt_caps_set_switch(c, "wear", "Wear detection", v[0] != 0);
         } else if (svc == 0x2Bu && cmd == 0x2Eu && tag == 1u && vlen >= 1u) {
@@ -1483,8 +1731,10 @@ static void gaia_handle_pkt(struct m6_bt_batt *b, uint16_t vendor, uint16_t cmd,
             batt_set_tws(b, "SoundPEATS", -1, (int)p[1], -1, -1, -1, -1);
         else if (base == 0x0323u && p[1] <= 100u)
             batt_set_tws(b, "SoundPEATS", -1, -1, (int)p[1], -1, -1, -1);
-        else if (base == 0x0310u && p[1] <= 3u)
+        else if (base == 0x0310u && p[1] <= 3u) {
             c->anc_cur = (int)p[1];
+            m6_brand_on_anc_reported(b, m6_bt_now_ms());
+        }
         else if (base == 0x030Eu)
             m6_bt_caps_set_switch(c, "game", "Game mode", p[1] != 0);
         else if (base == 0x0314u)
@@ -2118,8 +2368,10 @@ static void aap_sync_caps(struct m6_bt_batt *b)
     snprintf(c->brand, sizeof c->brand, "Apple");
     snprintf(c->model, sizeof c->model, "%s", b->peer_name[0] ? b->peer_name : "AirPods");
     snprintf(c->anc_modes, sizeof c->anc_modes, "Off|Noise cancelling|Transparency|Adaptive");
-    if (b->info.noise >= 1 && b->info.noise <= 4)
+    if (b->info.noise >= 1 && b->info.noise <= 4) {
         c->anc_cur = b->info.noise - 1;
+        m6_brand_on_anc_reported(b, m6_bt_now_ms());
+    }
     if (bs->aap_adaptive_lvl >= 0) {
         snprintf(c->anc_level_label, sizeof c->anc_level_label, "Adaptive audio");
         c->anc_level_min = 0;
@@ -2175,6 +2427,8 @@ void m6_brand_on_open(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d, enum m6_bt_
     b->brand.drv = drv;
     b->brand.active = true;
     b->brand.rx_len = 0;
+    b->brand.open_ms = m6_bt_now_ms();
+    b->brand.anc_restored = false;
 
     switch (drv) {
     case M6_DRV_SOUNDCORE:    sc_on_open(b); break;
@@ -2255,6 +2509,155 @@ void m6_brand_sync_generic_caps(struct m6_bt_batt *b)
     snprintf(c->model, sizeof c->model, "%s", b->peer_name[0] ? b->peer_name : "Headphones");
 }
 
+void m6_brand_tick(struct m6_bt_batt *b, uint64_t now_ms)
+{
+    if (!b || !b->brand.active)
+        return;
+    struct m6_bt_brand_state *bs = &b->brand;
+    bs->sc_now_ms = now_ms;
+
+    if (bs->drv == M6_DRV_SOUNDCORE && bs->sc_txq_count > 0u) {
+        if (bs->sc_last_tx_ms == 0ULL || now_ms >= bs->sc_last_tx_ms + M6_SC_TX_PACE_MS) {
+            struct m6_sc_tx_item it = bs->sc_txq[bs->sc_txq_head];
+            bs->sc_txq_head = (uint8_t)((bs->sc_txq_head + 1u) % M6_SC_TXQ_CAP);
+            bs->sc_txq_count--;
+            if (sc_send_raw(b, it.cmd0, it.cmd1, it.body, it.blen) == 0)
+                bs->sc_last_tx_ms = now_ms ? now_ms : 1ULL;
+        }
+    }
+
+    if (!bs->anc_restored && bs->open_ms && now_ms >= bs->open_ms + 1500ULL &&
+        b->caps.anc_modes[0] && b->prefs_path[0] && b->peer_mac[0]) {
+        m6_brand_on_anc_reported(b, now_ms);
+    }
+}
+
+bool m6_brand_has_pending_tx(const struct m6_bt_batt *b)
+{
+    return b && b->brand.active && b->brand.sc_txq_count > 0u;
+}
+
+static int brand_apply_anc(struct m6_bt_batt *b, int idx, bool save_pref, uint64_t now_ms)
+{
+    struct m6_bt_brand_state *bs = &b->brand;
+    struct m6_bt_caps *c = &b->caps;
+    enum m6_bt_driver_id drv = c->driver;
+    int rc = -1;
+
+    if (drv == M6_DRV_APPLE_AAP && idx >= 0 && idx <= 3) {
+        rc = m6_batt_set_noise(b, idx + 1);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_SOUNDCORE) {
+        if (c->sleep_is_a30) {
+            uint8_t v = idx ? 1u : 0u;
+            rc = sc_send_paced(b, 0x06u, 0x87u, &v, 1u, now_ms);
+            if (rc == 0) c->anc_cur = idx ? 1 : 0;
+        } else if (idx >= 0 && idx <= 2) {
+            uint8_t pay[8];
+            size_t plen = bs->sc_anc_raw_len >= 4u ? bs->sc_anc_raw_len : 4u;
+            memset(pay, 0, sizeof pay);
+            if (bs->sc_anc_raw_len) memcpy(pay, bs->sc_anc_raw, bs->sc_anc_raw_len);
+            pay[0] = (uint8_t)idx;
+            rc = sc_send_paced(b, 0x06u, 0x81u, pay, plen, now_ms);
+            if (rc == 0) c->anc_cur = idx;
+        }
+    } else if (drv == M6_DRV_SONY_V1 || drv == M6_DRV_SONY_V2) {
+        bool is_v2 = (drv == M6_DRV_SONY_V2);
+        if (is_v2) {
+            uint8_t pay[7] = {
+                0x68u, 0x15u, 0x01u, (uint8_t)(idx > 0 ? 1u : 0u),
+                (uint8_t)(idx == 2 ? 1u : 0u), (uint8_t)(idx == 1 ? 1u : 0u),
+                (uint8_t)(bs->sony_voice_focus ? 1u : 0u)
+            };
+            uint8_t p8[8];
+            memcpy(p8, pay, 7u); p8[7] = bs->sony_ambient_lvl ? bs->sony_ambient_lvl : 12u;
+            rc = sony_send_cmd(b, 0x0Cu, p8, 8u);
+        } else {
+            uint8_t pay[8] = {
+                0x68u, 0x02u, (uint8_t)(idx > 0 ? 1u : 0u),
+                0x02u, (uint8_t)(idx == 1 ? 2u : 0u),
+                0x02u, (uint8_t)(bs->sony_voice_focus ? 1u : 0u),
+                bs->sony_ambient_lvl ? bs->sony_ambient_lvl : 12u
+            };
+            rc = sony_send_cmd(b, 0x0Cu, pay, 8u);
+        }
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_SAMSUNG && idx >= 0 && idx <= 2) {
+        uint8_t m = (uint8_t)idx;
+        rc = sam_send(b, 120u, &m, 1u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_BOSE) {
+        if (bs->bose_has_cnc) {
+            uint8_t pay[2] = { (uint8_t)(c->anc_level >= 0 ? c->anc_level : 10), (uint8_t)(idx ? 1u : 0u) };
+            rc = bose_send(b, 1u, 5u, 2u, pay, 2u);
+        } else {
+            uint8_t m = (uint8_t)(idx >= 0 && idx <= 3 ? idx : 0);
+            rc = bose_send(b, 1u, 6u, 2u, &m, 1u);
+        }
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_NOTHING && idx >= 0 && idx <= 5) {
+        static const uint8_t map[6] = { 5u, 7u, 3u, 2u, 1u, 4u };
+        uint8_t pay[3] = { 0x01u, map[idx], 0x00u };
+        rc = nothing_send(b, 0xF00Fu, pay, 3u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if ((drv == M6_DRV_HUAWEI || drv == M6_DRV_HONOR) && idx >= 0 && idx <= 2) {
+        uint8_t pay[4] = { 0x01u, 0x02u, (uint8_t)idx, bs->hw_anc_lvl };
+        rc = mbb_send(b, 0x2Bu, 0x04u, pay, 4u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_SOUNDPEATS && idx >= 0 && idx <= 3) {
+        uint8_t m = (uint8_t)idx;
+        rc = gaia_send(b, 0x04u, 0x000Au, 0x0311u, &m, 1u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_SENNHEISER_G3 && idx >= 0 && idx <= 2) {
+        uint8_t anc_on = (idx == 1) ? 1u : 0u;
+        uint8_t tr_on  = (idx == 2) ? 1u : 0u;
+        rc = gaia_send(b, 0x03u, 0x0495u, (uint16_t)((13u << 9) | 0x01u), &anc_on, 1u);
+        gaia_send(b, 0x03u, 0x0495u, (uint16_t)((12u << 9) | 0x01u), &tr_on, 1u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_AUDIOTECHNICA && idx >= 0 && idx <= 2) {
+        uint8_t m = (uint8_t)idx;
+        rc = gaia_send(b, 0x03u, 0x0618u, (uint16_t)((0x71u << 9) | 0x02u), &m, 1u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_ONEPLUS && idx >= 0 && idx <= 2) {
+        static const uint8_t map[3] = { 1u, 4u, 2u };
+        uint8_t pay[3] = { 0x01u, 0x01u, map[idx] };
+        rc = opo_send(b, 0x0404u, pay, 3u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_EDIFIER && idx >= 0 && idx <= 2) {
+        uint8_t pay[2] = { 0x00u, (uint8_t)idx };
+        rc = edifier_send(b, 193u, pay, 2u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_XIAOMI && idx >= 0 && idx <= 2) {
+        uint8_t pay[3] = { 0x02u, 0x04u, (uint8_t)idx };
+        rc = xiaomi_send(b, 0x08u, pay, 3u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_EARFUN && idx >= 0 && idx <= 3) {
+        uint8_t m = (uint8_t)(idx + 1);
+        rc = earfun_send(b, 0x2085u, &m, 1u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_JBL && idx >= 0 && idx <= 3) {
+        uint8_t m = (uint8_t)idx;
+        rc = jbl_send(b, 0x25u, &m, 1u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_TECHNICS && idx >= 0 && idx <= 2) {
+        uint8_t lvl = (uint8_t)(c->anc_level >= 1 && c->anc_level <= 100 ? c->anc_level : 70);
+        uint8_t pay[4] = { 11u, (uint8_t)idx, lvl, lvl };
+        rc = technics_send(b, 0xF001u, pay, 4u);
+        if (rc == 0) c->anc_cur = idx;
+    } else if (drv == M6_DRV_1MORE && idx >= 0 && idx <= 2) {
+        uint8_t m = (uint8_t)idx;
+        rc = onemore_send(b, 0x004Au, &m, 1u);
+        if (rc == 0) c->anc_cur = idx;
+    }
+
+    if (rc == 0 && save_pref) {
+        bs->anc_restored = true;
+        if (b->prefs_path[0] && b->peer_mac[0])
+            m6_brand_prefs_save_anc(b->prefs_path, b->peer_mac, c->anc_cur >= 0 ? c->anc_cur : idx);
+    }
+    return rc;
+}
+
 int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
 {
     if (!b || !cmd || !cmd[0])
@@ -2262,115 +2665,13 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
     struct m6_bt_brand_state *bs = &b->brand;
     struct m6_bt_caps *c = &b->caps;
     enum m6_bt_driver_id drv = c->driver;
+    if (now_ms)
+        bs->sc_now_ms = now_ms;
 
     int rc = -1;
     if (strncmp(cmd, "anc ", 4) == 0) {
         int idx = atoi(cmd + 4);
-        if (drv == M6_DRV_APPLE_AAP && idx >= 0 && idx <= 3) {
-            rc = m6_batt_set_noise(b, idx + 1);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_SOUNDCORE) {
-            if (c->sleep_is_a30) {
-                uint8_t v = idx ? 1u : 0u;
-                rc = m6_brand_sc_send(b, 0x06u, 0x87u, &v, 1u);
-                if (rc == 0) c->anc_cur = idx ? 1 : 0;
-            } else if (idx >= 0 && idx <= 2) {
-                uint8_t pay[8];
-                size_t plen = bs->sc_anc_raw_len >= 4u ? bs->sc_anc_raw_len : 4u;
-                memset(pay, 0, sizeof pay);
-                if (bs->sc_anc_raw_len) memcpy(pay, bs->sc_anc_raw, bs->sc_anc_raw_len);
-                pay[0] = (uint8_t)idx;
-                rc = m6_brand_sc_send(b, 0x06u, 0x81u, pay, plen);
-                if (rc == 0) c->anc_cur = idx;
-            }
-        } else if (drv == M6_DRV_SONY_V1 || drv == M6_DRV_SONY_V2) {
-            bool is_v2 = (drv == M6_DRV_SONY_V2);
-            if (is_v2) {
-                uint8_t pay[7] = {
-                    0x68u, 0x15u, 0x01u, (uint8_t)(idx > 0 ? 1u : 0u),
-                    (uint8_t)(idx == 2 ? 1u : 0u), (uint8_t)(idx == 1 ? 1u : 0u),
-                    (uint8_t)(bs->sony_voice_focus ? 1u : 0u)
-                };
-                uint8_t p8[8];
-                memcpy(p8, pay, 7u); p8[7] = bs->sony_ambient_lvl ? bs->sony_ambient_lvl : 12u;
-                rc = sony_send_cmd(b, 0x0Cu, p8, 8u);
-            } else {
-                uint8_t pay[8] = {
-                    0x68u, 0x02u, (uint8_t)(idx > 0 ? 1u : 0u),
-                    0x02u, (uint8_t)(idx == 1 ? 2u : 0u),
-                    0x02u, (uint8_t)(bs->sony_voice_focus ? 1u : 0u),
-                    bs->sony_ambient_lvl ? bs->sony_ambient_lvl : 12u
-                };
-                rc = sony_send_cmd(b, 0x0Cu, pay, 8u);
-            }
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_SAMSUNG && idx >= 0 && idx <= 2) {
-            uint8_t m = (uint8_t)idx;
-            rc = sam_send(b, 120u, &m, 1u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_BOSE) {
-            if (bs->bose_has_cnc) {
-                uint8_t pay[2] = { (uint8_t)(c->anc_level >= 0 ? c->anc_level : 10), (uint8_t)(idx ? 1u : 0u) };
-                rc = bose_send(b, 1u, 5u, 2u, pay, 2u);
-            } else {
-                uint8_t m = (uint8_t)(idx >= 0 && idx <= 3 ? idx : 0);
-                rc = bose_send(b, 1u, 6u, 2u, &m, 1u);
-            }
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_NOTHING && idx >= 0 && idx <= 5) {
-            static const uint8_t map[6] = { 5u, 7u, 3u, 2u, 1u, 4u };
-            uint8_t pay[3] = { 0x01u, map[idx], 0x00u };
-            rc = nothing_send(b, 0xF00Fu, pay, 3u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if ((drv == M6_DRV_HUAWEI || drv == M6_DRV_HONOR) && idx >= 0 && idx <= 2) {
-            uint8_t pay[4] = { 0x01u, 0x02u, (uint8_t)idx, bs->hw_anc_lvl };
-            rc = mbb_send(b, 0x2Bu, 0x04u, pay, 4u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_SOUNDPEATS && idx >= 0 && idx <= 3) {
-            uint8_t m = (uint8_t)idx;
-            rc = gaia_send(b, 0x04u, 0x000Au, 0x0311u, &m, 1u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_SENNHEISER_G3 && idx >= 0 && idx <= 2) {
-            uint8_t anc_on = (idx == 1) ? 1u : 0u;
-            uint8_t tr_on  = (idx == 2) ? 1u : 0u;
-            rc = gaia_send(b, 0x03u, 0x0495u, (uint16_t)((13u << 9) | 0x01u), &anc_on, 1u);
-            gaia_send(b, 0x03u, 0x0495u, (uint16_t)((12u << 9) | 0x01u), &tr_on, 1u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_AUDIOTECHNICA && idx >= 0 && idx <= 2) {
-            uint8_t m = (uint8_t)idx;
-            rc = gaia_send(b, 0x03u, 0x0618u, (uint16_t)((0x71u << 9) | 0x02u), &m, 1u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_ONEPLUS && idx >= 0 && idx <= 2) {
-            static const uint8_t map[3] = { 1u, 4u, 2u };
-            uint8_t pay[3] = { 0x01u, 0x01u, map[idx] };
-            rc = opo_send(b, 0x0404u, pay, 3u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_EDIFIER && idx >= 0 && idx <= 2) {
-            uint8_t pay[2] = { 0x00u, (uint8_t)idx };
-            rc = edifier_send(b, 193u, pay, 2u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_XIAOMI && idx >= 0 && idx <= 2) {
-            uint8_t pay[3] = { 0x02u, 0x04u, (uint8_t)idx };
-            rc = xiaomi_send(b, 0x08u, pay, 3u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_EARFUN && idx >= 0 && idx <= 3) {
-            uint8_t m = (uint8_t)(idx + 1);
-            rc = earfun_send(b, 0x2085u, &m, 1u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_JBL && idx >= 0 && idx <= 3) {
-            uint8_t m = (uint8_t)idx;
-            rc = jbl_send(b, 0x25u, &m, 1u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_TECHNICS && idx >= 0 && idx <= 2) {
-            uint8_t lvl = (uint8_t)(c->anc_level >= 1 && c->anc_level <= 100 ? c->anc_level : 70);
-            uint8_t pay[4] = { 11u, (uint8_t)idx, lvl, lvl };
-            rc = technics_send(b, 0xF001u, pay, 4u);
-            if (rc == 0) c->anc_cur = idx;
-        } else if (drv == M6_DRV_1MORE && idx >= 0 && idx <= 2) {
-            uint8_t m = (uint8_t)idx;
-            rc = onemore_send(b, 0x004Au, &m, 1u);
-            if (rc == 0) c->anc_cur = idx;
-        }
+        rc = brand_apply_anc(b, idx, true, now_ms);
     } else if (strncmp(cmd, "anc_level ", 10) == 0) {
         int val = atoi(cmd + 10);
         if (val < c->anc_level_min) val = c->anc_level_min;
@@ -2457,6 +2758,8 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
                 else if (strcmp(id, "low_batt") == 0) rc = m6_brand_sc_send(b, 0x10u, 0x82u, &v, 1u);
                 else if (strcmp(id, "auto_off_tone") == 0) rc = m6_brand_sc_send(b, 0x10u, c->sleep_is_a30 ? 0x9Eu : 0x77u, &v, 1u);
                 else if (strcmp(id, "mode_tone") == 0) rc = m6_brand_sc_send(b, 0x10u, c->sleep_is_a30 ? 0x9Fu : 0x75u, &v, 1u);
+                else if (strcmp(id, "calls_bt") == 0) rc = m6_brand_sc_send(b, 0x10u, 0x75u, &v, 1u);
+                else if (strcmp(id, "anc_tone") == 0) rc = m6_brand_sc_send(b, 0x10u, 0x77u, &v, 1u);
             } else if (drv == M6_DRV_SONY_V1 || drv == M6_DRV_SONY_V2) {
                 if (strcmp(id, "voice_focus") == 0) {
                     bs->sony_voice_focus = (v != 0);
@@ -2556,8 +2859,23 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
         } else if (strncmp(cmd, "sleep_play ", 11) == 0) {
             unsigned slot = 0, play = 0;
             if (sscanf(cmd + 11, "%u %u", &slot, &play) == 2) {
+                if (bs->sc_slot_n > 0) {
+                    bool found = false;
+                    for (uint8_t k = 0; k < bs->sc_slot_n; k++) {
+                        if (bs->sc_slots[k] == (uint8_t)slot) { found = true; break; }
+                    }
+                    if (!found) {
+                        printf("Soundcore: remapping sleep_play slot %u -> %u\n",
+                               slot, (unsigned)bs->sc_slots[0]);
+                        fflush(stdout);
+                        slot = bs->sc_slots[0];
+                    }
+                } else {
+                    /* Inventory not received yet: query 13 01 right after so real slot IDs load */
+                    (void)sc_send_paced(b, 0x13u, 0x01u, NULL, 0u, now_ms);
+                }
                 uint8_t p[2] = { (uint8_t)slot, play ? 1u : 0u };
-                rc = m6_brand_sc_send(b, 0x13u, 0x02u, p, 2u);
+                rc = sc_send_paced(b, 0x13u, 0x02u, p, 2u, now_ms);
                 if (rc == 0) { c->sleep_slot = (uint8_t)slot; c->sleep_playing = (play != 0); }
             }
         } else if (strncmp(cmd, "sleep_timer ", 12) == 0) {
@@ -2613,8 +2931,9 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
                 p[5] = (uint8_t)(tune & 0x03u);
                 p[6] = c->alarm_has_vol ? (uint8_t)vol : 50u;
                 p[7] = c->alarm_has_snooze ? (uint8_t)snz : 0u;
-                rc = m6_brand_sc_send(b, 0x14u, 0x81u, p, sizeof p);
+                rc = sc_send_paced(b, 0x14u, 0x81u, p, sizeof p, now_ms);
                 if (rc == 0) {
+                    (void)sc_send_paced(b, 0x14u, 0x01u, NULL, 0u, now_ms);
                     c->alarms[id].present = true;
                     c->alarms[id].id = (uint8_t)id;
                     c->alarms[id].enabled = (en != 0);
@@ -2629,8 +2948,11 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
             unsigned id = (unsigned)atoi(cmd + 10);
             if (id < M6_BT_MAX_ALARMS) {
                 uint8_t p = (uint8_t)id;
-                rc = m6_brand_sc_send(b, 0x14u, 0x82u, &p, 1u);
-                if (rc == 0) c->alarms[id].present = false;
+                rc = sc_send_paced(b, 0x14u, 0x82u, &p, 1u, now_ms);
+                if (rc == 0) {
+                    (void)sc_send_paced(b, 0x14u, 0x01u, NULL, 0u, now_ms);
+                    c->alarms[id].present = false;
+                }
             }
         } else if (strncmp(cmd, "sleep_upload ", 13) == 0) {
             unsigned ch[7] = { 0 }, tone = 80, master = 80, dur = 60, slot = 0;

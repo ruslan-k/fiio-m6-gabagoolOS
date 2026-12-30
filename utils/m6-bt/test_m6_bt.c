@@ -1090,8 +1090,21 @@ struct bes_emu {
     uint8_t  slot_sel;
     bool     injected_retry;
     bool     activated;
+    bool     allow_tx;
+    int      credit_waits;
     uint64_t now_ms;
 };
+
+static bool bes_emu_can_send_cb(size_t len, void *ud)
+{
+    (void)len;
+    struct bes_emu *e = (struct bes_emu *)ud;
+    if (!e->allow_tx) {
+        e->credit_waits++;
+        return false;
+    }
+    return true;
+}
 
 static int bes_emu_tx_cb(const uint8_t *data, size_t len, void *ud)
 {
@@ -1196,21 +1209,26 @@ static void test_bes_noisewall_upload(void)
     /* First SBC payload frame must start with 0x9C syncword */
     assert(buf[M6_BES_HEADER_SIZE] == 0x9Cu);
 
-    /* 2. Run full BES RFCOMM upload state machine with 1 injected segment retry */
+    /* 2. Run full BES RFCOMM upload state machine with 1 injected segment retry
+     *    + RFCOMM credit-stall pause/resume check */
     struct m6_bes_uploader u;
     struct bes_emu emu;
     memset(&emu, 0, sizeof emu);
     emu.u = &u;
     emu.now_ms = 1000ULL;
+    emu.allow_tx = true;
     m6_bes_init(&u, bes_emu_tx_cb, NULL, &emu);
+    m6_bes_set_can_send_cb(&u, bes_emu_can_send_cb);
     assert(m6_bes_start_buffer(&u, buf, len, 0, true, emu.now_ms) == 0);
-    for (int step = 0; step < 2000 && m6_bes_is_active(&u); step++) {
+    for (int step = 0; step < 2500 && m6_bes_is_active(&u); step++) {
+        /* Pause RFCOMM credits briefly mid-transfer to prove flow control waits cleanly */
+        emu.allow_tx = !(step >= 10 && step < 15);
         emu.now_ms += 25ULL;
         m6_bes_tick(&u, emu.now_ms);
     }
-    assert(u.state == BES_ST_DONE && emu.activated && emu.injected_retry);
+    assert(u.state == BES_ST_DONE && emu.activated && emu.injected_retry && emu.credit_waits >= 1);
     assert(m6_bes_verify_container(emu.rx, emu.rx_len));
-    printf("  [OK] Noise Wall DSP -> 16 kHz mono SBC -> 0x36363131 container + BES upload (%zu B)\n",
+    printf("  [OK] Noise Wall DSP -> 16 kHz mono SBC -> 0x36363131 container + BES upload & credit flow (%zu B)\n",
            emu.rx_len);
 }
 
@@ -1370,6 +1388,102 @@ static void test_multibrand_and_sleep_controls(void)
     assert(m6_brand_match_spp_name("EarFun Air Pro 4") == M6_DRV_EARFUN);
     assert(m6_brand_match_spp_name("Redmi Buds 5 Pro") == M6_DRV_XIAOMI);
     assert(m6_brand_match_spp_name("Technics EAH-AZ100") == M6_DRV_TECHNICS);
+
+    /* 5. Sleep A30 (D1301): full 150B state offsets, 06 07 ANC, 01 02 TWS disconnect,
+     *    13 01 slot remap, paced TX queue (01 A6 -> 14 81 -> 14 01), and per-MAC ANC prefs */
+    char prefspath[] = "/tmp/m6-bt-prefs-test-XXXXXX";
+    int pfd = mkstemp(prefspath); assert(pfd >= 0); close(pfd);
+    unlink(prefspath);
+
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_set_prefs_path(&ctx.batt, prefspath);
+    m6_batt_set_peer_mac(&ctx.batt, "90:BF:D9:63:63:B6");
+    ctx.batt.sc_model_hint = 0x1301u;
+    m6_batt_set_peer_name(&ctx.batt, "soundcore Sleep A30");
+    open_vendor_rfc_dlc(&ctx, 15, M6_DRV_SOUNDCORE);
+    lcid = ctx.batt.rfcomm_ch->lcid;
+    /* sc_on_open sent 01 01 immediately and queued 14 01, 15 03, 13 01 (3 queued!) */
+    assert(ctx.batt.brand.sc_txq_count == 3);
+    /* Tick 3 times at +200ms intervals to drain all 3 initial queries cleanly */
+    uint64_t tnow = m6_bt_now_ms() + 1000ULL;
+    for (int k = 0; k < 3; k++) {
+        tnow += 200ULL;
+        m6_batt_tick(&ctx.batt, tnow);
+    }
+    assert(ctx.batt.brand.sc_txq_count == 0);
+
+    uint8_t a30_full[150];
+    memset(a30_full, 0, sizeof a30_full);
+    a30_full[0] = 1; a30_full[1] = 1; a30_full[2] = 6; a30_full[3] = 8;
+    memcpy(a30_full + 4, "01.9101.91130190BFD96363B6", 26);
+    a30_full[65] = 0; a30_full[66] = 0; a30_full[69] = 1; a30_full[71] = 55;
+    a30_full[137] = 1; a30_full[138] = 1; a30_full[139] = 9;
+    a30_full[140] = 1; /* ANC ON */
+    a30_full[141] = 1; /* calls_bt */
+    a30_full[144] = 1; /* post_sleep_audio = Play local */
+    a30_full[146] = 1; /* touch_lock */
+    a30_full[147] = 1; /* anc_tone */
+    a30_full[148] = 1; /* auto_switch_once_asleep */
+    uint8_t pkt_full[170]; size_t full_len = 0;
+    build_sc_pkt(pkt_full, &full_len, 0x01u, 0x01u, a30_full, sizeof a30_full);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
+    assert(ctx.batt.caps.anc_cur == 1 && ctx.batt.caps.sleep_vol == 55);
+    assert(ctx.batt.caps.sleep_post_action == 1 && ctx.batt.caps.sleep_auto_switch);
+
+    /* 06 07 ANC reply updates anc_cur */
+    uint8_t anc_off = 0;
+    build_sc_pkt(pkt_full, &full_len, 0x06u, 0x07u, &anc_off, 1);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
+    assert(ctx.batt.caps.anc_cur == 0);
+
+    /* 13 01 reports 1 sound in slot 1 -> sleep_slot becomes 1 and sleep_play 0 1 remaps to 1 */
+    uint8_t snd_body[13] = { 1, 1, 1,2,3,4,5,6,7,8, 2, 1, 0 };
+    build_sc_pkt(pkt_full, &full_len, 0x13u, 0x01u, snd_body, sizeof snd_body);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
+    assert(ctx.batt.caps.sleep_slot_count == 1 && ctx.batt.caps.sleep_slot == 1);
+    tnow += 200ULL;
+    assert(m6_batt_handle_ctl(&ctx.batt, "sleep_play 0 1", tnow) == 0);
+    assert(ctx.batt.caps.sleep_slot == 1 && ctx.batt.caps.sleep_playing);
+
+    /* 01 02 TWS disconnect (Right host, Left off) clears stale Left battery */
+    uint8_t tws_drop[2] = { 1, 0 };
+    build_sc_pkt(pkt_full, &full_len, 0x01u, 0x02u, tws_drop, 2);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
+    assert(ctx.batt.info.left == -1 && ctx.batt.info.right == 90);
+
+    /* alarm_set paces 01 A6, 14 81, 14 01 instead of 0ms burst */
+    tnow += 500ULL;
+    m6_batt_tick(&ctx.batt, tnow); /* drain 01 01 from tws_drop */
+    tnow += 500ULL;
+    assert(ctx.batt.brand.sc_txq_count == 0);
+    assert(m6_batt_handle_ctl(&ctx.batt, "alarm_set 2 1 560 130 0 50 10", tnow) == 0);
+    /* 01 A6 went immediately; 14 81 and 14 01 are queued! */
+    assert(ctx.batt.brand.sc_txq_count >= 1);
+    for (int k = 0; k < 3; k++) { tnow += 200ULL; m6_batt_tick(&ctx.batt, tnow); }
+    assert(ctx.batt.brand.sc_txq_count == 0);
+
+    /* Save ANC=1 to prefs DB (0600) and verify auto-restore on reconnect when earbuds report ANC=0 */
+    tnow += 200ULL;
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc 1", tnow) == 0);
+    struct stat pst;
+    assert(stat(prefspath, &pst) == 0 && (pst.st_mode & 0777) == 0600);
+    int loaded_anc = -1;
+    assert(m6_brand_prefs_load_anc(prefspath, "90:BF:D9:63:63:B6", &loaded_anc) && loaded_anc == 1);
+
+    /* Simulate reconnect where Sleep A30 resets ANC to 0 in 01 01 -> auto-restores ANC=1 */
+    init_batt_ctx(&ctx, keypath);
+    m6_batt_set_prefs_path(&ctx.batt, prefspath);
+    m6_batt_set_peer_mac(&ctx.batt, "90:BF:D9:63:63:B6");
+    ctx.batt.sc_model_hint = 0x1301u;
+    m6_batt_set_peer_name(&ctx.batt, "soundcore Sleep A30");
+    open_vendor_rfc_dlc(&ctx, 15, M6_DRV_SOUNDCORE);
+    lcid = ctx.batt.rfcomm_ch->lcid;
+    a30_full[140] = 0; /* earbuds defaulted back to ANC Off */
+    build_sc_pkt(pkt_full, &full_len, 0x01u, 0x01u, a30_full, sizeof a30_full);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
+    assert(ctx.batt.caps.anc_cur == 1 && ctx.batt.brand.anc_restored);
+    unlink(prefspath);
+    printf("  [OK] Sleep A30 150B state, 06 07 ANC, 01 02 TWS, 13 01 remap, paced TX & per-MAC ANC restore\n");
 
     unlink(keypath);
 }

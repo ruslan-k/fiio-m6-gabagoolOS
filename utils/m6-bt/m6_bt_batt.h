@@ -65,6 +65,9 @@ struct m6_rfcomm_dlc {
     bool     sabm_sent;
     bool     open;
     bool     msc_sent;
+    bool     peer_msc_seen;
+    bool     bes_notified;
+    uint64_t opened_ms;
     bool     credit_flow;
     uint16_t mtu;
     int      rx_credits_given;
@@ -86,6 +89,8 @@ struct m6_bt_batt {
     struct m6_bt_brand_state brand;
     struct m6_bes_uploader   bes;
     char     peer_name[64];
+    char     peer_mac[18];
+    char     prefs_path[128];
     bool     started;
 
     /* Apple AAP (L2CAP PSM 0x1001) */
@@ -137,6 +142,9 @@ void m6_batt_set_ble_cb(struct m6_bt_batt *b,
                         void (*on_ble_target)(struct m6_bt_batt *, const uint8_t[6],
                                               uint32_t, void *));
 void m6_batt_set_peer_name(struct m6_bt_batt *b, const char *name);
+void m6_batt_set_peer_mac(struct m6_bt_batt *b, const char *mac);
+void m6_batt_set_prefs_path(struct m6_bt_batt *b, const char *path);
+bool m6_batt_has_vendor_ctl(const struct m6_bt_batt *b);
 void m6_batt_reset(struct m6_bt_batt *b);
 
 /* Kick off AAP + SDP(FastPair/HFP/Vendor/SPP/BES) probing once A2DP is streaming. */
@@ -162,6 +170,7 @@ int  m6_batt_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms);
 /* Internal helpers used by m6_bt_brands.c */
 int  m6_batt_rfcomm_send(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
                          const uint8_t *data, size_t len);
+bool m6_batt_rfcomm_can_send(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d, size_t len);
 int  m6_batt_start_bes_upload(struct m6_bt_batt *b, const struct m6_bes_nw_params *p,
                               const char *name, uint64_t now_ms);
 void m6_batt_cancel_bes_upload(struct m6_bt_batt *b);

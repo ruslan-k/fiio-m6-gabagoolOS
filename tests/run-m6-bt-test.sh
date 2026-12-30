@@ -109,6 +109,28 @@ int main(void)
     fclose(logf);
     wait_state(M6_BT_STREAMING);
 
+    /* 3c. Sleep-mode Control-only state stays connected for sleep_mode 0 switch back */
+    logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("A2DP Source: Signaling released.\nM6_BT_CTL_CONNECTED\n", logf);
+    fclose(logf);
+    wait_state(M6_BT_CONTROL);
+    assert(strcmp(m6_bt_text(), "Sleep mode") == 0);
+    assert(m6_bt_ctl_send("sleep_mode 0") == true);
+    /* Retry failure while in Sleep mode must NOT drop M6_BT_CONTROL */
+    logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("A2DP Source: Signaling released.\n", logf);
+    fclose(logf);
+    m6_bt_poll();
+    assert(m6_bt_get() == M6_BT_CONTROL);
+    /* Reconnected A2DP returns smoothly to M6_BT_STREAMING */
+    logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("A2DP Source: Stream started (44100 Hz, bp=39, 7 frames/pkt)\n", logf);
+    fclose(logf);
+    wait_state(M6_BT_STREAMING);
+
     /* Verify argv in log contains the peer MAC */
     FILE *f = fopen(BT_LOG_PATH, "r");
     assert(f != NULL);
@@ -199,6 +221,9 @@ gcc -O2 -Wall -Wextra -Werror -pthread \
     -DBT_SCAN_RES_PATH="\"$TMP/m6-bt-scan.results\"" \
     -DBT_INFO_PATH="\"$TMP/m6-bt.info\"" \
     -DBT_NOISE_REQ_PATH="\"$TMP/m6-bt-noise.req\"" \
+    -DBT_CAPS_PATH="\"$TMP/m6-bt.caps\"" \
+    -DBT_CTL_REQ_PATH="\"$TMP/m6-bt-ctl.req\"" \
+    -DBT_KEYS_PATH="\"$TMP/m6-bt-keys.db\"" \
     -DBT_HCI_NODE="\"$TMP/fake-hci\"" \
     firmware/target/hosted/fiio/fiio_m6/m6_bt.c \
     "$TMP/test_m6_bt.c" \

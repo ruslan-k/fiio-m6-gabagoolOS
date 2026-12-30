@@ -129,6 +129,7 @@ enum m6_bt_state
     M6_BT_STARTING,     /* child spawned, waiting for the radio */
     M6_BT_IDLE,         /* radio up, nobody connected */
     M6_BT_CONNECTING,
+    M6_BT_CONTROL,      /* ACL + vendor control connected (e.g. Sleep mode, A2DP paused) */
     M6_BT_STREAMING,    /* audio is being sent */
     M6_BT_FAILED        /* child exited or the radio refused */
 };

@@ -41,7 +41,8 @@ struct m6_bes_nw_params {
     uint8_t slot;     /* 0..1 device slot */
 };
 
-typedef int (*m6_bes_send_fn)(const uint8_t *data, size_t len, void *ud);
+typedef int  (*m6_bes_send_fn)(const uint8_t *data, size_t len, void *ud);
+typedef bool (*m6_bes_can_send_fn)(size_t len, void *ud);
 typedef void (*m6_bes_progress_fn)(enum m6_bes_state st, int pct, const char *err, void *ud);
 
 struct m6_bes_uploader {
@@ -56,6 +57,7 @@ struct m6_bes_uploader {
     size_t    send_pos;
     int       seg_retries;
     int       last_pct;
+    bool      proto_retried;
     uint64_t  last_tx_ms;
     uint64_t  state_since_ms;
     char      err[64];
@@ -65,12 +67,14 @@ struct m6_bes_uploader {
     size_t    rx_len;
 
     m6_bes_send_fn     send_cb;
+    m6_bes_can_send_fn can_send_cb;
     m6_bes_progress_fn prog_cb;
     void              *ud;
 };
 
 void m6_bes_init(struct m6_bes_uploader *u, m6_bes_send_fn send_cb,
                  m6_bes_progress_fn prog_cb, void *ud);
+void m6_bes_set_can_send_cb(struct m6_bes_uploader *u, m6_bes_can_send_fn can_send_cb);
 void m6_bes_reset(struct m6_bes_uploader *u);
 
 /*
@@ -105,6 +109,7 @@ void m6_bes_tick(struct m6_bes_uploader *u, uint64_t now_ms);
 
 bool m6_bes_is_active(const struct m6_bes_uploader *u);
 const char *m6_bes_state_str(enum m6_bes_state st);
+const char *m6_bes_step_str(enum m6_bes_state st);
 
 /* Validate a 0x36363131 container header & payload CRC-16 (useful in unit tests). */
 bool m6_bes_verify_container(const uint8_t *buf, size_t len);
