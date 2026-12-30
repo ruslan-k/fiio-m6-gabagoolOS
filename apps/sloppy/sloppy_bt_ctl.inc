@@ -39,7 +39,7 @@ struct m6_bt_caps {
     int action_count; struct m6_bt_action_cap actions[M6_BT_CAPS_MAX_ACTIONS];
     bool sleep_supported, sleep_is_a30;
     uint8_t sleep_mode, sleep_default; int sleep_vol;
-    bool sleep_playing; uint8_t sleep_slot, sleep_slot_count;
+    bool sleep_playing; uint8_t sleep_slot, sleep_slot_count; char sleep_slots[128];
     bool sleep_timer_on; uint16_t sleep_timer_min, sleep_timer_max; uint32_t sleep_timer_left_s;
     bool sleep_auto_switch; uint8_t sleep_post_action;
     uint8_t alarm_max; bool alarm_has_vol, alarm_has_snooze; char alarm_tunes[96];
@@ -73,6 +73,11 @@ static int sl_bt_eq_n;
 static char sl_bt_tune_buf[96];
 static const char *sl_bt_tune_ptrs[SL_BT_MAX_CHIPS];
 static int sl_bt_tune_n;
+
+static char sl_bt_slot_buf[128];
+static const char *sl_bt_slot_ptrs[SL_BT_MAX_CHIPS];
+static uint8_t sl_bt_slot_ids[SL_BT_MAX_CHIPS];
+static int sl_bt_slot_n;
 
 /* Split a pipe-separated string into static buffer + pointer array. */
 static int sl_bt_split_pipe(const char *src, char *buf, size_t bcap,
@@ -340,6 +345,22 @@ static void sl_bt_sleep_vol_cb(lv_event_t *e)
             sl_bt_dev_dirty = false;
             sl_bt_refresh_soon();
         }
+    }
+}
+
+static void sl_bt_sleep_slot_cb(int idx)
+{
+    if (idx < 0 || idx >= sl_bt_slot_n)
+        return;
+    uint8_t sid = sl_bt_slot_ids[idx];
+    char cmd[32];
+    snprintf(cmd, sizeof cmd, "sleep_play %u 1", (unsigned)sid);
+    if (sl_bt_ctl_exec(cmd)) {
+        char msg[48];
+        snprintf(msg, sizeof msg, "Selected %s", sl_bt_slot_ptrs[idx]);
+        toast(msg);
+    } else {
+        toast_warn("Could not switch sleep sound.");
     }
 }
 
@@ -983,6 +1004,32 @@ static void sl_bt_dev_rebuild(void)
             opt_steps_add(sr);
         }
 
+        /* Local sleep sound slot selector (only non-empty playable slots) */
+        sl_bt_slot_n = 0;
+        if (c.sleep_slots[0]) {
+            strlcpy(sl_bt_slot_buf, c.sleep_slots, sizeof sl_bt_slot_buf);
+            int cur_slot_idx = 0;
+            char *p = sl_bt_slot_buf;
+            while (*p && sl_bt_slot_n < SL_BT_MAX_CHIPS) {
+                char *bar = strchr(p, '|');
+                if (bar) *bar = '\0';
+                char *colon = strchr(p, ':');
+                if (colon && colon[1]) {
+                    *colon = '\0';
+                    uint8_t sid = (uint8_t)atoi(p);
+                    sl_bt_slot_ids[sl_bt_slot_n] = sid;
+                    sl_bt_slot_ptrs[sl_bt_slot_n] = colon + 1;
+                    if (sid == c.sleep_slot)
+                        cur_slot_idx = sl_bt_slot_n;
+                    sl_bt_slot_n++;
+                }
+                if (!bar) break;
+                p = bar + 1;
+            }
+            if (sl_bt_slot_n > 0)
+                opt_chips(g, sl_bt_slot_ptrs, sl_bt_slot_n, cur_slot_idx, sl_bt_sleep_slot_cb);
+        }
+
         char psub[96];
         if (!c.sleep_mode) {
             snprintf(psub, sizeof psub, "Switches to Sleep mode · tap Bluetooth above to return");
@@ -1121,6 +1168,13 @@ static void sl_bt_dev_open(const char *mac, const char *name, int found_idx)
 {
     if (!mac || !mac[0])
         return;
+#if defined(FIIO_M6_LINUX)
+    {
+        enum m6_bt_state st = m6_bt_get();
+        if (st != M6_BT_OFF && st != M6_BT_FAILED)
+            sl_bt_m6_poll_arm();
+    }
+#endif
     sl_bt_device_index = found_idx;
     strlcpy(sl_bt_dev_mac, mac, sizeof sl_bt_dev_mac);
     strlcpy(sl_bt_dev_name, (name && name[0]) ? name : mac, sizeof sl_bt_dev_name);

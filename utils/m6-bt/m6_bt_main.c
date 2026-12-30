@@ -699,6 +699,8 @@ static void cb_a2dp_failed(struct m6_bt_a2dp *a2dp, void *ud)
     }
     if (app->batt.started && !app->a2dp_reconnect_tries) {
         app->a2dp_failed_ms = m6_bt_now_ms();
+        printf("M6_BT_CTL_PROBING\n");
+        fflush(stdout);
         return;
     }
     if (!app->a2dp_reconnect_tries)

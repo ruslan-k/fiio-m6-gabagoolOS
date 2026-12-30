@@ -104,6 +104,7 @@ struct m6_bt_caps
     bool     sleep_playing;
     uint8_t  sleep_slot;
     uint8_t  sleep_slot_count;
+    char     sleep_slots[128];
     bool     sleep_timer_on;
     uint16_t sleep_timer_min;
     uint16_t sleep_timer_max;

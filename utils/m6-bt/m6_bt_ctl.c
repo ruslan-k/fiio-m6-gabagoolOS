@@ -131,6 +131,8 @@ int m6_bt_caps_write_file(const struct m6_bt_caps *c, const char *path)
         fprintf(f, "sleep_playing=%d\n", c->sleep_playing ? 1 : 0);
         fprintf(f, "sleep_slot=%u\n", (unsigned)c->sleep_slot);
         fprintf(f, "sleep_slot_count=%u\n", (unsigned)c->sleep_slot_count);
+        if (c->sleep_slots[0])
+            write_sanitized(f, "sleep_slots", c->sleep_slots);
         fprintf(f, "sleep_timer_on=%d\n", c->sleep_timer_on ? 1 : 0);
         fprintf(f, "sleep_timer_min=%u\n", (unsigned)c->sleep_timer_min);
         fprintf(f, "sleep_timer_max=%u\n", (unsigned)c->sleep_timer_max);

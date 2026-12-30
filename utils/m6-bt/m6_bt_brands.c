@@ -677,6 +677,71 @@ static void sc_init_caps_common(struct m6_bt_batt *b, bool is_a20, bool is_a30, 
     }
 }
 
+static void sc_parse_sleep_slots(struct m6_bt_batt *b, const uint8_t *recs,
+                                 uint8_t cnt, size_t avail,
+                                 bool has_tail, uint8_t tail_slot, uint8_t tail_play,
+                                 const char *src)
+{
+    struct m6_bt_brand_state *bs = &b->brand;
+    struct m6_bt_caps *c = &b->caps;
+    c->sleep_slot_count = cnt;
+    bs->sc_slot_n = 0;
+    c->sleep_slots[0] = '\0';
+    size_t spos = 0;
+    int builtin_idx = 0;
+    int custom_idx = 0;
+
+    for (uint8_t k = 0; k < cnt && k < 8u && (size_t)k * 10u + 10u <= avail; k++) {
+        const uint8_t *r = recs + (size_t)k * 10u;
+        uint8_t slot_id = r[0];
+        const uint8_t *sid = r + 1u;
+        uint8_t kind = r[9];
+        bool non_zero_id = false;
+        for (int j = 0; j < 8; j++)
+            if (sid[j] != 0u) { non_zero_id = true; break; }
+        printf("Soundcore: %s slot[%u]=%u id=%02x%02x%02x%02x%02x%02x%02x%02x kind=%u\n",
+               src, (unsigned)k, (unsigned)slot_id,
+               (unsigned)sid[0], (unsigned)sid[1], (unsigned)sid[2], (unsigned)sid[3],
+               (unsigned)sid[4], (unsigned)sid[5], (unsigned)sid[6], (unsigned)sid[7],
+               (unsigned)kind);
+        if (!non_zero_id && kind == 0u)
+            continue; /* empty slot */
+        if (bs->sc_slot_n < 8u)
+            bs->sc_slots[bs->sc_slot_n++] = slot_id;
+        char lbl[24];
+        if (non_zero_id && sid[4] == 'A' && sid[5] == 'B' && sid[6] == 'A' && sid[7] == 'G') {
+            snprintf(lbl, sizeof lbl, "Noise Wall");
+        } else if (kind == 4u || slot_id >= 2u) {
+            builtin_idx++;
+            snprintf(lbl, sizeof lbl, "Built-in %d", builtin_idx);
+        } else {
+            custom_idx++;
+            snprintf(lbl, sizeof lbl, custom_idx == 1 ? "Custom" : "Custom %d", custom_idx);
+        }
+        int w = snprintf(c->sleep_slots + spos, sizeof(c->sleep_slots) - spos,
+                         "%s%u:%s", spos ? "|" : "", (unsigned)slot_id, lbl);
+        if (w > 0 && (size_t)w < sizeof(c->sleep_slots) - spos)
+            spos += (size_t)w;
+    }
+
+    if (has_tail) {
+        c->sleep_slot = tail_slot;
+        c->sleep_playing = (tail_play != 0u);
+    }
+    if (bs->sc_slot_n > 0u) {
+        bool valid_active = false;
+        for (uint8_t k = 0; k < bs->sc_slot_n; k++) {
+            if (bs->sc_slots[k] == c->sleep_slot) { valid_active = true; break; }
+        }
+        if (!valid_active)
+            c->sleep_slot = bs->sc_slots[0];
+    }
+    printf("Soundcore: %s cnt=%u playable=%u active_slot=%u playing=%d slots='%s'\n",
+           src, (unsigned)cnt, (unsigned)bs->sc_slot_n,
+           (unsigned)c->sleep_slot, (int)c->sleep_playing, c->sleep_slots);
+    fflush(stdout);
+}
+
 static void sc_on_open(struct m6_bt_batt *b)
 {
     struct m6_bt_brand_state *bs = &b->brand;
@@ -695,6 +760,7 @@ static void sc_on_open(struct m6_bt_batt *b)
         m6_brand_sc_send(b, 0x15u, 0x03u, NULL, 0u); /* Auto-stop timer */
         m6_brand_sc_send(b, 0x13u, 0x01u, NULL, 0u); /* Local sounds */
     }
+    caps_notify(b);
 }
 
 static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
@@ -704,6 +770,7 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
     struct m6_bt_caps *c = &b->caps;
 
     if (cmd0 == 0x01u && cmd1 == 0x01u) {
+        bs->sc_state_seen = true;
         bool is_dual_lvl = (blen >= 14u && sc_is_fw(body + 4) && sc_is_fw(body + 9));
         bool is_dual_chg = (!is_dual_lvl && blen >= 16u && sc_is_fw(body + 6) && sc_is_fw(body + 11));
 
@@ -771,6 +838,11 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
                 if (blen > 69u) m6_bt_caps_set_switch(c, "low_batt", "Low battery tone", body[69] != 0);
                 if (blen > 71u && body[71] <= 100u)
                     c->sleep_vol = sc_sleep_vol_raw_to_pct(true, body[71]);
+                if (blen > 75u && body[74] > 0u && body[74] <= 8u &&
+                    75u + (size_t)body[74] * 10u <= blen) {
+                    sc_parse_sleep_slots(b, body + 75u, body[74], blen - 75u,
+                                         true, body[72], body[73], "01 01");
+                }
                 if (blen > 137u) m6_bt_caps_set_switch(c, "auto_off_tone", "Auto power-off tone", body[137] != 0);
                 if (blen > 138u) m6_bt_caps_set_switch(c, "mode_tone", "Mode switch tone", body[138] != 0);
                 if (blen > 140u) c->anc_cur = body[140] ? 1 : 0;
@@ -868,28 +940,13 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
         c->sleep_default = body[0] ? 1u : 0u;
     } else if (cmd0 == 0x13u && cmd1 == 0x01u && blen >= 1u) {
         uint8_t cnt = body[0];
-        c->sleep_slot_count = cnt;
-        bs->sc_slot_n = 0;
-        for (uint8_t k = 0; k < cnt && k < 8u && 1u + (size_t)k * 10u + 10u <= blen; k++) {
-            uint8_t slot_id = body[1u + (size_t)k * 10u];
-            bs->sc_slots[bs->sc_slot_n++] = slot_id;
-        }
         size_t tail_off = 1u + (size_t)cnt * 10u;
-        if (tail_off + 2u <= blen) {
-            c->sleep_slot = body[tail_off];
-            c->sleep_playing = (body[tail_off + 1u] != 0);
-        }
-        if (bs->sc_slot_n > 0) {
-            bool valid_active = false;
-            for (uint8_t k = 0; k < bs->sc_slot_n; k++) {
-                if (bs->sc_slots[k] == c->sleep_slot) { valid_active = true; break; }
-            }
-            if (!valid_active)
-                c->sleep_slot = bs->sc_slots[0];
-        }
-        printf("Soundcore: local sounds cnt=%u parsed=%u active_slot=%u playing=%d\n",
-               (unsigned)cnt, (unsigned)bs->sc_slot_n, (unsigned)c->sleep_slot, (int)c->sleep_playing);
-        fflush(stdout);
+        bool has_tail = (tail_off + 2u <= blen);
+        sc_parse_sleep_slots(b, body + 1u, cnt, blen - 1u,
+                             has_tail,
+                             has_tail ? body[tail_off] : 0u,
+                             has_tail ? body[tail_off + 1u] : 0u,
+                             "13 01");
     } else if (cmd0 == 0x13u && cmd1 == 0x03u) {
         /* Live local playback + volume notification:
          *  - Sleep mode (11 B): [slot(1), sound_id(8), playing(1), raw_vol(1)]
@@ -2572,6 +2629,14 @@ void m6_brand_tick(struct m6_bt_batt *b, uint64_t now_ms)
             if (sc_send_raw(b, it.cmd0, it.cmd1, it.body, it.blen) == 0)
                 bs->sc_last_tx_ms = now_ms ? now_ms : 1ULL;
         }
+    }
+
+    if (bs->drv == M6_DRV_SOUNDCORE && !bs->sc_state_seen && !bs->sc_state_retried &&
+        bs->open_ms && now_ms >= bs->open_ms + 1800ULL) {
+        bs->sc_state_retried = true;
+        printf("Soundcore: retrying initial 01 01 state query\n");
+        fflush(stdout);
+        (void)sc_send_paced(b, 0x01u, 0x01u, NULL, 0u, now_ms);
     }
 
     if (!bs->anc_restored && bs->open_ms && now_ms >= bs->open_ms + 1500ULL &&

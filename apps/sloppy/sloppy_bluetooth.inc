@@ -135,10 +135,13 @@ static bool sl_bt_supported(void)
 }
 #if defined(FIIO_M6_LINUX)
 static lv_timer_t *sl_bt_m6_timer;
+static bool sl_bt_m6_timer_running;
 static int sl_bt_m6_last_st = -1;
 static unsigned sl_bt_m6_last_seq;
 static void sl_bt_refresh_soon(void);
 static void sl_bt_upload_toast_check(void);
+static void sl_bt_m6_on_change(void);
+static bool sl_bt_m6_busy(void);
 /* Poll the supervisor only while Bluetooth is active; pause immediately once
  * OFF and reaped so OFF state generates zero wakeups.  Runs on LVGL thread. */
 static void sl_bt_m6_poll_cb(lv_timer_t *timer)
@@ -150,18 +153,27 @@ static void sl_bt_m6_poll_cb(lv_timer_t *timer)
     {
         sl_bt_m6_last_st = st;
         sl_bt_m6_last_seq = seq;
-        sl_bt_upload_toast_check();
-        sl_bt_refresh_soon();
+        sl_bt_m6_on_change();
     }
-    if (!active)
+    if (!active && !sl_bt_m6_busy())
+    {
+        sl_bt_m6_timer_running = false;
         lv_timer_pause(timer);
+    }
 }
 static void sl_bt_m6_poll_arm(void)
 {
     if (!sl_bt_m6_timer)
+    {
         sl_bt_m6_timer = lv_timer_create(sl_bt_m6_poll_cb, 500, NULL);
-    else
+        sl_bt_m6_timer_running = true;
+    }
+    else if (!sl_bt_m6_timer_running)
+    {
+        lv_timer_reset(sl_bt_m6_timer);
         lv_timer_resume(sl_bt_m6_timer);
+        sl_bt_m6_timer_running = true;
+    }
 }
 static bool sl_bt_power(bool on)
 {
@@ -855,7 +867,13 @@ static void *sl_bt_worker(void *unused)
     if ((result.job == SL_BT_JOB_CONNECT || result.job == SL_BT_JOB_RECONNECT) && !result.ok)
         sl_bt_last_why(result.why, sizeof result.why);
     if (result.job != SL_BT_JOB_SCAN && result.job != SL_BT_JOB_SCAN_FINISH)
+    {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+        if (result.job == SL_BT_JOB_REFRESH)
+            (void)m6_bt_poll();
+#endif
         sl_bt_status(&result.state);
+    }
     if (result.job != SL_BT_JOB_SCAN && result.job != SL_BT_JOB_SCAN_FINISH)
         result.count = sl_bt_devices(result.devices, HIBY_BT_MAX_DEVICES);
 #if defined(FIIO_M6_LINUX)
@@ -1045,7 +1063,11 @@ static void sl_bt_job_cb(lv_timer_t *timer)
         case SL_BT_JOB_CONNECT:
             if (result.ok)
             {
+#if defined(FIIO_M6_LINUX)
+                message = result.state.connected ? "Headphones connected" : "Connecting…";
+#else
                 message = "Headphones connected";
+#endif
                 sl_bt_err_mac[0] = '\0';
                 sl_bt_rc_disarm("connected");
             }
@@ -1134,6 +1156,10 @@ static void sl_bt_job_cb(lv_timer_t *timer)
     }
     sl_bt_job = SL_BT_JOB_NONE;
     sl_bt_busy = false;
+#if defined(FIIO_M6_LINUX)
+    if (sl_bt_state.enabled)
+        sl_bt_m6_poll_arm();
+#endif
     bool warn = !strncmp(message ? message : "", "Could not", 9) || (result.job == SL_BT_JOB_CONNECT && !result.ok);
     if (message) notify_ex(NS_BT, warn ? NOTE_WARN : NOTE_INFO, 0, NA_BT, NULL, message);
     if (changed) sl_bt_refresh_soon();
@@ -1413,11 +1439,22 @@ static const uint16_t sl_bt_rc_wait_s[] = { 2, 5, 10, 20, 40, 60 };
 static struct { bool armed; int tries; uint32_t next, since; } sl_bt_rc;
 static lv_timer_t *sl_bt_rc_timer;
 static void sl_bt_rc_tick(lv_timer_t *t);
+static bool sl_bt_is_linked_fast(void)
+{
+    if (sl_bt_routed_mac())
+        return true;
+#if defined(FIIO_M6_LINUX)
+    enum m6_bt_state st = m6_bt_get();
+    if (st == M6_BT_STREAMING || st == M6_BT_CONTROL)
+        return true;
+#endif
+    return false;
+}
 static void sl_bt_rc_arm(const char *why)
 {
     char mac[18];
     if (!sl_bt_supported() || sl_btrx_on || !sl_bt_last_device(mac)) return;
-    if (sl_bt_routed_mac()) return;
+    if (sl_bt_is_linked_fast()) return;
     uint32_t now = lv_tick_get();
     if (!sl_bt_rc.armed) sl_log("bluetooth: reconnecting to %s (%s)", mac, why);
     sl_bt_rc.armed = true;
@@ -1461,7 +1498,7 @@ static void sl_bt_rc_tick(lv_timer_t *t)
 {
     (void)t;
     if (!sl_bt_rc.armed) { lv_timer_pause(t); return; }
-    if (sl_bt_routed_mac()) { sl_bt_rc_disarm("connected"); return; }
+    if (sl_bt_is_linked_fast()) { sl_bt_rc_disarm("connected"); return; }
     uint32_t now = lv_tick_get();
     if ((int32_t)(now - sl_bt_rc.next) < 0) return;
     if (now - sl_bt_rc.since > SL_BT_RC_GIVE_UP_MS) { sl_bt_rc_disarm("15 minutes without them"); return; }
@@ -1514,8 +1551,64 @@ static void sl_bt_rest_tick(bool dark, uint32_t dark_ms, bool playing)
 /* the screen woke: headphones switched on meanwhile are looked for */
 static void sl_bt_on_wake(void)
 {
-    if (!sl_bt_rc.armed && sl_bt_known && sl_bt_state.enabled && !sl_bt_routed_mac()) sl_bt_rc_arm("wake");
+    if (!sl_bt_rc.armed && sl_bt_known && sl_bt_state.enabled && !sl_bt_is_linked_fast()) sl_bt_rc_arm("wake");
 }
+#if defined(FIIO_M6_LINUX)
+static bool sl_bt_m6_busy(void)
+{
+    return sl_bt_busy;
+}
+static void sl_bt_m6_on_change(void)
+{
+    struct hiby_bt_status prev = sl_bt_state;
+    sl_bt_status(&sl_bt_state);
+    sl_bt_known = true;
+    if (sl_bt_state.mac[0] && sl_bt_state.name[0])
+    {
+        bool found = false;
+        for (int i = 0; i < sl_bt_count; i++)
+        {
+            if (!strcasecmp(sl_bt_found[i].mac, sl_bt_state.mac))
+            {
+                strlcpy(sl_bt_found[i].name, sl_bt_state.name, sizeof sl_bt_found[i].name);
+                sl_bt_found[i].paired = true;
+                found = true;
+                break;
+            }
+        }
+        if (!found && sl_bt_count < HIBY_BT_MAX_DEVICES)
+        {
+            struct hiby_bt_device *d = &sl_bt_found[sl_bt_count++];
+            memset(d, 0, sizeof *d);
+            strlcpy(d->mac, sl_bt_state.mac, sizeof d->mac);
+            strlcpy(d->name, sl_bt_state.name, sizeof d->name);
+            d->paired = true;
+        }
+    }
+    if (sl_bt_state.connected)
+    {
+        sl_bt_err_mac[0] = '\0';
+        if (sl_bt_rc.armed)
+            sl_bt_rc_disarm("connected");
+    }
+    if (!prev.connected && sl_bt_state.connected)
+    {
+        char msg[96];
+        if (sl_bt_state.routed)
+            snprintf(msg, sizeof msg, "%s", sl_tr("Headphones connected"));
+        else
+            snprintf(msg, sizeof msg, "%s · %s",
+                     sl_bt_state.name[0] ? sl_bt_state.name : sl_tr("Headphones"),
+                     sl_tr("Sleep mode"));
+        toast(msg);
+    }
+    sl_bt_upload_toast_check();
+    sl_bt_refresh_soon();
+    statusbar_update();
+    if (qp_is_visible())
+        qp_refresh();
+}
+#endif
 /* the headphones dropped out (out of range, flat, switched off) */
 static void sl_bt_on_lost(void) { sl_bt_rc_arm("link lost"); }
 /* GabagoolOS started: Bluetooth left on comes back on, and the last
@@ -1653,6 +1746,22 @@ static void sl_bt_device_cb(lv_event_t *e)
         sl_bt_begin(SL_BT_JOB_DISCONNECT, "Disconnecting…");
         return;
     }
+#if defined(FIIO_M6_LINUX)
+    if (sl_bt_state.connected && !sl_bt_state.routed &&
+        !strcasecmp(sl_bt_state.mac, sl_bt_found[index].mac) &&
+        m6_bt_get() == M6_BT_CONTROL)
+    {
+        struct m6_bt_caps c;
+        if (sl_bt_caps_read(&c) && c.valid && c.sleep_supported && c.sleep_mode)
+        {
+            if (sl_bt_ctl_exec("sleep_mode 0"))
+                toast("Switching to Bluetooth mode…");
+            else
+                toast_warn("Could not switch to Bluetooth mode.");
+            return;
+        }
+    }
+#endif
     sl_bt_job_device = sl_bt_found[index];
     sl_bt_begin(SL_BT_JOB_CONNECT,
                 sl_bt_job_device.paired ? "Connecting…" : "Pairing and connecting…");
@@ -1818,12 +1927,19 @@ static void sl_bt_rebuild(void)
         return;
     }
 
+#if defined(FIIO_M6_LINUX)
+    enum m6_bt_state m6st = m6_bt_get();
+    bool m6_connecting = (m6st == M6_BT_STARTING || m6st == M6_BT_CONNECTING);
+#else
+    bool m6_connecting = false;
+#endif
     const char *bt_sub =
         sl_btrx_on ? "Receiving from your phone" :
         !sl_bt_known && sl_bt_silent && !sl_bt_busy ? "Not answering · Tap to retry" :
         !sl_bt_known ? "Checking Bluetooth…" :
         sl_bt_scanning ? "Looking for nearby devices" :
-        sl_bt_state.connected ? "Connected and ready to listen" :
+        sl_bt_state.connected ? (sl_bt_state.routed ? "Connected and ready to listen" : "Connected · Sleep mode") :
+        m6_connecting ? "Connecting…" :
         sl_bt_rc.armed && sl_bt_state.enabled ? "Looking for your headphones" :
         sl_bt_state.suspended ? "Radio is sleeping" :
         sl_bt_state.enabled ? "Ready to connect" : "Turn on to find headphones";
@@ -1910,6 +2026,8 @@ static void sl_bt_rebuild(void)
     {
         bool linked = sl_bt_state.connected && !strcasecmp(sl_bt_state.mac, sl_bt_found[i].mac);
         bool active = linked && sl_bt_state.routed;
+        bool connecting_this = !linked && m6_connecting && sl_bt_state.mac[0] &&
+                               !strcasecmp(sl_bt_state.mac, sl_bt_found[i].mac);
         char last[18] = "";
         bool failed = !active && !strcasecmp(sl_bt_err_mac, sl_bt_found[i].mac);
         bool looking = !linked && sl_bt_rc.armed && sl_bt_last_device(last) && !strcasecmp(last, sl_bt_found[i].mac);
@@ -1917,7 +2035,13 @@ static void sl_bt_rebuild(void)
                                        active ? C_ACCENT_UI : sl_bt_found[i].paired ? 0x2d7ff0 : 0x66738a,
                                        sl_bt_found[i].name,
                                        active ? "Connected · tap to disconnect" :
-                                       linked ? "Connected · tap to play here" :
+                                       linked ?
+#if defined(FIIO_M6_LINUX)
+                                       (m6st == M6_BT_CONTROL ? "Sleep mode · tap to switch to Bluetooth" : "Connected · tap to play here") :
+#else
+                                       "Connected · tap to play here" :
+#endif
+                                       connecting_this ? "Connecting…" :
                                        looking ? "Reconnecting · tap to connect now" :
                                        failed ? sl_bt_err_short(sl_bt_err_code) :
                                        sl_bt_found[i].paired ? "Paired · tap to connect" :
@@ -1978,6 +2102,13 @@ static void sl_bt_page(void)
 #endif
     sl_bt_rebuild();
     page_push(page);
+#if defined(FIIO_M6_LINUX)
+    {
+        enum m6_bt_state st = m6_bt_get();
+        if (st != M6_BT_OFF && st != M6_BT_FAILED)
+            sl_bt_m6_poll_arm();
+    }
+#endif
     if (!sl_bt_busy && !sl_bt_scanning && !sl_bt_silent)   /* silent: the switch asks */
         sl_bt_begin(SL_BT_JOB_REFRESH, "Checking Bluetooth…");
     if (!sl_bt_watch_timer) sl_bt_watch_timer = lv_timer_create(sl_bt_watch_cb, 4000, NULL);

@@ -1467,6 +1467,29 @@ static void test_multibrand_and_sleep_controls(void)
     feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
     assert(ctx.batt.caps.anc_cur == 0);
 
+    /* 13 01 reports 6 A30 slots (0=NoiseWall ABAG, 1=empty, 2..5=built-in kind=4) */
+    uint8_t snd6[63];
+    memset(snd6, 0, sizeof snd6);
+    snd6[0] = 6;
+    /* slot 0: Noise Wall (id[4..7] == "ABAG", kind=2) */
+    snd6[1 + 0 * 10] = 0; snd6[1 + 0 * 10 + 5] = 'A'; snd6[1 + 0 * 10 + 6] = 'B';
+    snd6[1 + 0 * 10 + 7] = 'A'; snd6[1 + 0 * 10 + 8] = 'G'; snd6[1 + 0 * 10 + 9] = 2;
+    /* slot 1: empty (id=0, kind=0) -> skipped */
+    snd6[1 + 1 * 10] = 1;
+    /* slots 2..5: built-in kind=4 */
+    for (int k = 0; k < 4; k++) {
+        snd6[1 + (2 + k) * 10] = (uint8_t)(2 + k);
+        snd6[1 + (2 + k) * 10 + 1] = (uint8_t)(1 + k);
+        snd6[1 + (2 + k) * 10 + 2] = 0x80u;
+        snd6[1 + (2 + k) * 10 + 9] = 4;
+    }
+    snd6[61] = 1; /* tail active slot points to empty slot 1 -> must remap to first playable (0) */
+    snd6[62] = 0;
+    build_sc_pkt(pkt_full, &full_len, 0x13u, 0x01u, snd6, sizeof snd6);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
+    assert(ctx.batt.caps.sleep_slot_count == 6 && ctx.batt.caps.sleep_slot == 0);
+    assert(strcmp(ctx.batt.caps.sleep_slots, "0:Noise Wall|2:Built-in 1|3:Built-in 2|4:Built-in 3|5:Built-in 4") == 0);
+
     /* 13 01 reports 1 sound in slot 1 -> sleep_slot becomes 1; sleep_play 0 1 in BT mode switches to Sleep mode */
     uint8_t snd_body[13] = { 1, 1, 1,2,3,4,5,6,7,8, 2, 1, 0 };
     build_sc_pkt(pkt_full, &full_len, 0x13u, 0x01u, snd_body, sizeof snd_body);

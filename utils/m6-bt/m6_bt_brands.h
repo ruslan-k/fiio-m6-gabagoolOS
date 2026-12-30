@@ -71,6 +71,8 @@ struct m6_bt_brand_state {
     bool     sc_tws_both;
     uint8_t  sc_slots[8];
     uint8_t  sc_slot_n;
+    bool     sc_state_seen;
+    bool     sc_state_retried;
 
     /* Soundcore paced TX queue (avoids 0 ms bursts dropped by BES firmware) */
     struct m6_sc_tx_item sc_txq[M6_SC_TXQ_CAP];

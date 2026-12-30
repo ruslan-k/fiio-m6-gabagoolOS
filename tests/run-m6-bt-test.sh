@@ -23,7 +23,7 @@ echo "A2DP Source: Stream started."
 trap 'echo "M6_HANGUP"' USR1
 trap 'printf "11:22:33:44:55:66\tTest Speaker\nAA:BB:CC:DD:EE:FF\tHeadphones\n" > "$TMP/m6-bt-scan.results"; echo "M6_SCAN_DONE count=2"' USR2
 trap 'echo "M6_BT_DISCONNECTED reason=0x08 handle=0x0001"' HUP
-trap 'exit 0' TERM INT
+trap 'sleep 0.08; exit 0' TERM INT
 while :; do
     sleep 1 &
     wait \$! 2>/dev/null || true
@@ -46,6 +46,15 @@ static void *worker_start_bt(void *arg)
 {
     (void)arg;
     assert(m6_bt_start() == true);
+    return NULL;
+}
+
+static volatile int g_reconn_done;
+static void *worker_reconnect_bt(void *arg)
+{
+    const char *mac = (const char *)arg;
+    assert(m6_bt_connect(mac) == true);
+    __atomic_store_n(&g_reconn_done, 1, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -81,14 +90,46 @@ int main(void)
     wait_state(M6_BT_STREAMING);
     assert(m6_bt_poll() == true);
 
-    /* 3. Connect switches peer MAC, passes argv, reaps old child */
-    assert(m6_bt_connect("AA:BB:CC:DD:EE:FF") == true);
+    /* 3. Connect switches peer MAC, passes argv, reaps old child WITHOUT
+     * letting concurrent m6_bt_poll() return false or flicker M6_BT_OFF! */
+    g_reconn_done = 0;
+    pthread_t th_rc;
+    assert(pthread_create(&th_rc, NULL, worker_reconnect_bt, (void *)"AA:BB:CC:DD:EE:FF") == 0);
+    int polls_during_rc = 0;
+    while (!__atomic_load_n(&g_reconn_done, __ATOMIC_ACQUIRE)) {
+        assert(m6_bt_poll() == true);
+        assert(m6_bt_get() != M6_BT_OFF);
+        polls_during_rc++;
+        usleep(2000);
+    }
+    assert(pthread_join(th_rc, NULL) == 0);
+    assert(polls_during_rc >= 5);
     assert(m6_bt_peer(peer) == true);
     assert(strcmp(peer, "AA:BB:CC:DD:EE:FF") == 0);
     wait_state(M6_BT_STREAMING);
 
-    /* 3b. Remote HCI disconnect log line returns supervisor to IDLE immediately */
+    /* 3a. Sleep-mode probing (AVDTP rejected while SDP/RFCOMM ch=15 still opens)
+     * MUST stay M6_BT_CONNECTING so m6_bt_reconnect() does NOT kill the child. */
     FILE *logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("M6_AUTO_CONNECT\nA2DP Source: Signaling released.\nM6_BT_CTL_PROBING\n", logf);
+    fclose(logf);
+    wait_state(M6_BT_CONNECTING);
+    assert(m6_bt_reconnect() == true);
+    assert(m6_bt_get() == M6_BT_CONNECTING);
+    logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("M6_BT_CTL_CONNECTED\n", logf);
+    fclose(logf);
+    wait_state(M6_BT_CONTROL);
+    logf = fopen(BT_LOG_PATH, "a");
+    assert(logf != NULL);
+    fputs("A2DP Source: Stream started.\n", logf);
+    fclose(logf);
+    wait_state(M6_BT_STREAMING);
+
+    /* 3b. Remote HCI disconnect log line returns supervisor to IDLE immediately */
+    logf = fopen(BT_LOG_PATH, "a");
     assert(logf != NULL);
     fputs("M6_BT_DISCONNECTED reason=0x08 handle=0x0001\n", logf);
     fclose(logf);

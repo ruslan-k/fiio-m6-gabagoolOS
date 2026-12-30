@@ -92,6 +92,7 @@ static pthread_mutex_t bt_op_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t bt_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pid_t bt_pid = -1;
 static int bt_state = M6_BT_OFF;
+static int bt_ops_pending = 0;
 static int bt_last_written_state = -1;
 static int bt_log_fd = -1;
 static off_t bt_log_off = 0;
@@ -216,6 +217,8 @@ static void bt_read_caps_locked(void)
                     c.sleep_slot = (uint8_t)atoi(line + 11);
                 } else if (strncmp(line, "sleep_slot_count=", 17) == 0) {
                     c.sleep_slot_count = (uint8_t)atoi(line + 17);
+                } else if (strncmp(line, "sleep_slots=", 12) == 0) {
+                    bt_copy_str(c.sleep_slots, sizeof c.sleep_slots, line + 12);
                 } else if (strncmp(line, "sleep_timer_on=", 15) == 0) {
                     c.sleep_timer_on = atoi(line + 15) != 0;
                 } else if (strncmp(line, "sleep_timer_min=", 16) == 0) {
@@ -493,6 +496,9 @@ static void bt_fold_line_locked(const char *line)
     else if (strncmp(line, "M6_BT_CTL_CONNECTED", 19) == 0) {
         if (st != M6_BT_STREAMING)
             st = M6_BT_CONTROL;
+    } else if (strncmp(line, "M6_BT_CTL_PROBING", 17) == 0) {
+        if (st != M6_BT_STREAMING && st != M6_BT_CONTROL)
+            st = M6_BT_CONNECTING;
     } else if (strncmp(line, "M6_BT_DISCONNECTED", 18) == 0 ||
                strncmp(line, "M6_HANGUP", 9) == 0)
         st = M6_BT_IDLE;
@@ -608,13 +614,16 @@ static void bt_ensure_fifo(void)
 
 /* Caller holds bt_op_mtx AND bt_mtx on entry; releases bt_mtx across the
  * nanosleep() waitpid loop so UI m6_bt_poll() / battery / peer reads NEVER
- * stall for up to 1.5 s while the BT helper exits. */
-static bool bt_stop_locked(void)
+ * stall for up to 1.5 s while the BT helper exits.
+ * When restarting is true, keep bt_state at M6_BT_STARTING instead of
+ * flickering M6_BT_OFF between stop and the immediately following start. */
+static bool bt_stop_locked_ex(bool restarting)
 {
     pid_t pid = bt_pid;
+    enum m6_bt_state next_st = restarting ? M6_BT_STARTING : M6_BT_OFF;
     if (pid > 0) {
         bt_pid = -1;
-        bt_store_state(M6_BT_OFF);
+        bt_store_state(next_st);
         pthread_mutex_unlock(&bt_mtx);
 
         kill(pid, SIGTERM);
@@ -654,10 +663,15 @@ static bool bt_stop_locked(void)
     unlink(BT_NOISE_REQ_PATH);
     unlink(BT_CAPS_PATH);
     unlink(BT_CTL_REQ_PATH);
-    bt_info_clear_locked(true);
-    bt_store_state(M6_BT_OFF);
+    bt_info_clear_locked(!restarting);
+    bt_store_state(next_st);
     bt_note_state_locked();
     return true;
+}
+
+static bool bt_stop_locked(void)
+{
+    return bt_stop_locked_ex(false);
 }
 
 static bool bt_start_locked(void)
@@ -793,11 +807,13 @@ static int bt_take_req_locked(void)
 
 bool m6_bt_start(void)
 {
+    __atomic_fetch_add(&bt_ops_pending, 1, __ATOMIC_ACQ_REL);
     pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     bool ok = bt_start_locked();
     pthread_mutex_unlock(&bt_mtx);
     pthread_mutex_unlock(&bt_op_mtx);
+    __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
     return ok;
 }
 
@@ -812,20 +828,23 @@ void m6_bt_stop(void)
 
 bool m6_bt_connect(const char *mac)
 {
+    __atomic_fetch_add(&bt_ops_pending, 1, __ATOMIC_ACQ_REL);
     pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     if (!bt_write_peer_locked(mac)) {
         pthread_mutex_unlock(&bt_mtx);
         pthread_mutex_unlock(&bt_op_mtx);
+        __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
         return false;
     }
-    /* Restart cleanly so BTstack targets the newly selected peer without
+    /* Restart cleanly so the stack targets the newly selected peer without
      * leaving a stale connection or link attempt open. */
     if (bt_pid > 0)
-        bt_stop_locked();
+        bt_stop_locked_ex(true);
     bool ok = bt_start_locked();
     pthread_mutex_unlock(&bt_mtx);
     pthread_mutex_unlock(&bt_op_mtx);
+    __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
     return ok;
 }
 
@@ -841,12 +860,14 @@ bool m6_bt_disconnect(void)
 
 bool m6_bt_reconnect(void)
 {
+    __atomic_fetch_add(&bt_ops_pending, 1, __ATOMIC_ACQ_REL);
     pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     char mac[18];
     if (!bt_read_peer_locked(mac)) {
         pthread_mutex_unlock(&bt_mtx);
         pthread_mutex_unlock(&bt_op_mtx);
+        __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
         return false;
     }
     if (bt_check_child_locked()) {
@@ -855,13 +876,15 @@ bool m6_bt_reconnect(void)
             st == M6_BT_CONTROL || st == M6_BT_STREAMING) {
             pthread_mutex_unlock(&bt_mtx);
             pthread_mutex_unlock(&bt_op_mtx);
+            __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
             return true;
         }
-        bt_stop_locked();
+        bt_stop_locked_ex(true);
     }
     bool ok = bt_start_locked();
     pthread_mutex_unlock(&bt_mtx);
     pthread_mutex_unlock(&bt_op_mtx);
+    __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
     return ok;
 }
 
@@ -939,6 +962,7 @@ static bool bt_scan_remove_locked(const char *mac)
 
 bool m6_bt_forget(const char *mac)
 {
+    __atomic_fetch_add(&bt_ops_pending, 1, __ATOMIC_ACQ_REL);
     pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     char saved[18];
@@ -953,17 +977,19 @@ bool m6_bt_forget(const char *mac)
     /* If daemon is running and key/peer was removed, restart it in idle mode
      * so the deleted link key is also purged from daemon RAM immediately. */
     if ((match || key_rm) && bt_pid > 0) {
-        bt_stop_locked();
+        bt_stop_locked_ex(true);
         bt_start_locked();
     }
     bool scan_rm = bt_scan_remove_locked(mac);
     pthread_mutex_unlock(&bt_mtx);
     pthread_mutex_unlock(&bt_op_mtx);
+    __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
     return match || key_rm || scan_rm;
 }
 
 bool m6_bt_scan_start(void)
 {
+    __atomic_fetch_add(&bt_ops_pending, 1, __ATOMIC_ACQ_REL);
     pthread_mutex_lock(&bt_op_mtx);
     pthread_mutex_lock(&bt_mtx);
     unlink(BT_SCAN_RES_PATH);
@@ -978,6 +1004,7 @@ bool m6_bt_scan_start(void)
     }
     pthread_mutex_unlock(&bt_mtx);
     pthread_mutex_unlock(&bt_op_mtx);
+    __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
     return ok;
 }
 
@@ -1198,19 +1225,22 @@ bool m6_bt_poll(void)
         /* Avoid blocking UI on stop/fork if another op is in progress. */
         pthread_mutex_unlock(&bt_mtx);
         if (pthread_mutex_trylock(&bt_op_mtx) == 0) {
+            __atomic_fetch_add(&bt_ops_pending, 1, __ATOMIC_ACQ_REL);
             pthread_mutex_lock(&bt_mtx);
             if (bt_pid > 0)
-                bt_stop_locked();
+                bt_stop_locked_ex(true);
             bt_start_locked();
             pthread_mutex_unlock(&bt_mtx);
+            __atomic_fetch_sub(&bt_ops_pending, 1, __ATOMIC_RELEASE);
             pthread_mutex_unlock(&bt_op_mtx);
         }
         pthread_mutex_lock(&bt_mtx);
     }
 
     if (!bt_check_child_locked()) {
+        bool pending = __atomic_load_n(&bt_ops_pending, __ATOMIC_ACQUIRE) > 0;
         pthread_mutex_unlock(&bt_mtx);
-        return false; /* OFF/failed and reaped: caller may pause timer */
+        return pending; /* OFF/failed and reaped: caller may pause timer unless op in flight */
     }
 
     bt_drain_log_locked();

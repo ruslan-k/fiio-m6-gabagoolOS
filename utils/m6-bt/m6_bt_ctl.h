@@ -99,6 +99,7 @@ struct m6_bt_caps {
     bool                 sleep_playing;
     uint8_t              sleep_slot;         /* active local audio slot 0..9 */
     uint8_t              sleep_slot_count;   /* reported slots on earbud */
+    char                 sleep_slots[128];   /* pipe-separated "<id>:<label>" of non-empty slots */
     bool                 sleep_timer_on;
     uint16_t             sleep_timer_min;    /* configured timer duration in minutes */
     uint16_t             sleep_timer_max;    /* 240 on A30, 480 on A20 */
