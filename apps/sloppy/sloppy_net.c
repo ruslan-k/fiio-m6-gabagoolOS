@@ -919,9 +919,12 @@ static int wpa(char *out, size_t cap, const char *a1, const char *a2, const char
         if (wrote_ok && rename(tmpdir, dir) == 0)
         {
             /* Native inotify broker typically replies in <2 ms; poll fast first,
-             * then back off to 50 ms up to 4 s (20 s for ts_* tailscale commands). */
+             * then back off to 50 ms up to 4 s (10 s for radio_off/radio_on,
+             * 20 s for ts_* tailscale commands). */
             static const useconds_t waits[] = { 2000, 5000, 10000, 20000, 40000, 50000 };
-            unsigned max_us = !strncmp(a1, "ts_", 3) ? 20000000u : 4000000u;
+            unsigned max_us = !strncmp(a1, "ts_", 3) ? 20000000u :
+                              (!strcmp(a1, "radio_off") || !strcmp(a1, "radio_on")) ? 10000000u :
+                              4000000u;
             unsigned elapsed_us = 0;
             for (i = 0; rc != 0; i++)
             {

@@ -23,6 +23,7 @@ sync_resolv() {
         mv -f /data/local/br/etc/resolv.conf.tmp /data/local/br/etc/resolv.conf
 }
 
+ts_down_sent=0
 while :; do
     # Fast zero-fork path: when wlan0 has no carrier (Wi-Fi off or resting),
     # sleep cleanly without forking ip/sed/pgrep; when carrier is up and the
@@ -32,17 +33,22 @@ while :; do
         read -r carrier < /sys/class/net/wlan0/carrier 2>/dev/null || carrier="down"
         if [ "$carrier" = 0 ] || [ "$carrier" = down ]; then
             [ -e /run/m6-dhcp.had ] && rm -f /run/m6-dhcp.had
-            [ -f /run/tailscale/tailscaled.pid ] && [ -x /usr/sbin/m6-tailscale ] && (/usr/sbin/m6-tailscale wifi-down </dev/null >/dev/null 2>&1 &)
+            if [ "$ts_down_sent" = 0 ] && [ -f /run/tailscale/tailscaled.pid ] && [ -x /usr/sbin/m6-tailscale ]; then
+                ts_down_sent=1
+                (/usr/sbin/m6-tailscale wifi-down </dev/null >/dev/null 2>&1 &)
+            fi
             sleep 10
             continue
         fi
         if [ "$carrier" = 1 ] && [ -s /run/m6-dhcp.had ] && [ -s /data/local/br/etc/resolv.conf ]; then
+            ts_down_sent=0
             sleep 60
             continue
         fi
     fi
     ip=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p')
     if [ -n "$ip" ]; then
+        ts_down_sent=0
         if [ ! -f /run/m6-dhcp.had ] || [ "$(cat /run/m6-dhcp.had 2>/dev/null)" != "$ip" ]; then
             echo "$(date) address $ip" >> "$LOG"
             echo "$ip" > /run/m6-dhcp.had

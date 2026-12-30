@@ -257,46 +257,77 @@ static int wpa_talk(const char *cmd, char *out, size_t cap)
     return 0;
 }
 
-static void wlan_link_set(bool up)
+static bool wlan_is_up(void)
+{
+    FILE *ff = fopen("/sys/class/net/wlan0/flags", "r");
+    unsigned int fl = 0;
+    bool up = ff && fscanf(ff, "%x", &fl) == 1 && (fl & 1u);
+    if (ff) fclose(ff);
+    return up;
+}
+
+static int run_sh_timeout(const char *cmd, int timeout_ms)
+{
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) { dup2(devnull, 0); dup2(devnull, 1); dup2(devnull, 2); if (devnull > 2) close(devnull); }
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    (void)setpgid(pid, pid);
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    int st = 0;
+    while (!g_stop) {
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        if (r < 0 && errno != EINTR) return -1;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed_ms = (now.tv_sec - start.tv_sec) * 1000L + (now.tv_nsec - start.tv_nsec) / 1000000L;
+        if (elapsed_ms >= timeout_ms) {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            return -1;
+        }
+        struct timespec ts = { 0, 25000000L };
+        nanosleep(&ts, NULL);
+    }
+    kill(-pid, SIGKILL);
+    kill(pid, SIGKILL);
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return -1;
+}
+
+static bool wlan_link_set(bool up)
 {
     /* Skip privileged netdev mutation when running under host mock socket tests */
     const char *mock = getenv("M6_WPA_SOCK");
     if ((mock && mock[0]) || access("/sys/class/net/wlan0", F_OK) != 0)
-        return;
-    pid_t pid = fork();
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) { dup2(devnull, 0); dup2(devnull, 1); dup2(devnull, 2); if (devnull > 2) close(devnull); }
-        if (!up) {
-            /* Terminate udhcpc first without racing its async `ifconfig wlan0 0.0.0.0`
-             * deconfig script (BusyBox `ifconfig <if> 0.0.0.0` implicitly sets IFF_UP
-             * and would re-power the SCSC Maxwell radio right after `link set down`). */
-            execl("/bin/sh", "sh", "-c",
-                  "killall -KILL udhcpc 2>/dev/null || true; "
-                  "ip addr flush dev wlan0 2>/dev/null || true; "
-                  "ip link set wlan0 down 2>/dev/null || /sbin/ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null || true",
-                  (char *)NULL);
-        } else {
-            execl("/bin/sh", "sh", "-c",
-                  "ip link set wlan0 up 2>/dev/null || /sbin/ip link set wlan0 up 2>/dev/null || ifconfig wlan0 up 2>/dev/null || true",
-                  (char *)NULL);
-        }
-        _exit(127);
-    } else if (pid > 0) {
-        int st = 0;
-        waitpid(pid, &st, 0);
+        return true;
+    if (!up) {
+        /* Terminate udhcpc first without racing its async `ifconfig wlan0 0.0.0.0`
+         * deconfig script (BusyBox `ifconfig <if> 0.0.0.0` implicitly sets IFF_UP
+         * and would re-power the SCSC Maxwell radio right after `link set down`). */
+        (void)run_sh_timeout(
+            "killall -KILL udhcpc 2>/dev/null || true; "
+            "ip addr flush dev wlan0 2>/dev/null || true; "
+            "ip link set wlan0 down 2>/dev/null || /sbin/ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null || true",
+            8000);
+        return !wlan_is_up();
     }
-    if (up) {
-        for (int i = 0; i < 30; i++) {
-            FILE *ff = fopen("/sys/class/net/wlan0/flags", "r");
-            unsigned int fl = 0;
-            bool ok = ff && fscanf(ff, "%x", &fl) == 1 && (fl & 1u);
-            if (ff) fclose(ff);
-            if (ok) break;
-            struct timespec ts = { 0, 50000000L };
-            nanosleep(&ts, NULL);
-        }
+    (void)run_sh_timeout(
+        "ip link set wlan0 up 2>/dev/null || /sbin/ip link set wlan0 up 2>/dev/null || ifconfig wlan0 up 2>/dev/null || true",
+        8000);
+    for (int i = 0; i < 30; i++) {
+        if (wlan_is_up()) return true;
+        struct timespec ts = { 0, 50000000L };
+        nanosleep(&ts, NULL);
     }
+    return wlan_is_up();
 }
 
 static const char *ts_mgr_path(void)
@@ -399,19 +430,16 @@ static void dhcp_kick(void)
     if (access("/data/misc/wifi/sockets/wlan0", F_OK) == 0 &&
         access("/run/ws/wlan0", F_OK) != 0)
         return;
-    pid_t pid = fork();
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) { dup2(devnull, 0); dup2(devnull, 1); dup2(devnull, 2); if (devnull > 2) close(devnull); }
-        execl("/bin/sh", "sh", "-c",
-              "(killall -USR2 udhcpc 2>/dev/null && killall -USR1 udhcpc 2>/dev/null) || "
-              "(udhcpc -i wlan0 -n -q >/dev/null 2>&1 &)",
-              (char *)NULL);
-        _exit(127);
-    } else if (pid > 0) {
-        int st = 0;
-        waitpid(pid, &st, 0);
+    /* When the native netlink m6-dhcp-service owns wlan0, only nudge an already
+     * running udhcpc instead of spawning a competing unmanaged udhcpc. */
+    if (access("/run/m6-dhcp.log", F_OK) == 0) {
+        (void)run_sh_timeout("killall -USR1 udhcpc 2>/dev/null || true", 3000);
+        return;
     }
+    (void)run_sh_timeout(
+        "(killall -USR2 udhcpc 2>/dev/null && killall -USR1 udhcpc 2>/dev/null) || "
+        "(udhcpc -i wlan0 -n -q >/dev/null 2>&1 &)",
+        3000);
 }
 
 static void sweep_stale(const char *req_dir)
@@ -586,21 +614,31 @@ static bool handle_one(const char *base, const char *req_dir, const char *name)
 
     if (is_radio_off) {
         char out[256];
+        bool was_up = wlan_is_up();
         (void)wpa_talk("DISCONNECT", out, sizeof out);
-        wlan_link_set(false);
-        if (access("/run/tailscale/tailscaled.pid", F_OK) == 0)
+        bool ok = wlan_link_set(false);
+        /* On native Linux, m6-dhcp-service watches netlink and triggers a single
+         * deduplicated wifi-down on link drop; only trigger directly here if
+         * wlan0 was already down (no netlink transition) or m6-dhcp-service is absent. */
+        if ((!was_up || access("/run/m6-dhcp.log", F_OK) != 0) &&
+            access("/run/tailscale/tailscaled.pid", F_OK) == 0)
             spawn_ts_bg("wifi-down");
-        write_reply(base, id, "OK\n");
+        write_reply(base, id, ok ? "OK\n" : "FAIL\n");
         return true;
     }
 
     if (is_radio_on) {
         char out[256];
-        wlan_link_set(true);
+        if (!wlan_link_set(true)) {
+            write_reply(base, id, "FAIL\n");
+            return true;
+        }
         (void)wpa_talk("ENABLE_NETWORK all", out, sizeof out);
         int rc = wpa_talk("RECONNECT", out, sizeof out);
         if (rc != 0) rc = wpa_talk("PING", out, sizeof out);
-        if (rc == 0) {
+        /* On native Linux, m6-dhcp-service brings up DHCP on carrier-up and
+         * launches Tailscale once IPv4 is assigned; avoid racing before association. */
+        if (rc == 0 && access("/run/m6-dhcp.log", F_OK) != 0) {
             dhcp_kick();
             if (access("/data/local/tailscale/enabled", F_OK) == 0)
                 spawn_ts_bg("wifi-up");

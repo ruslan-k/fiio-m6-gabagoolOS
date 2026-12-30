@@ -45,4 +45,40 @@ fi
 sh -n "$ROOT/utils/m6-native/m6-dhcp-service.sh"
 sh -n "$ROOT/utils/m6-native/m6-wifi-service.sh"
 sh -n "$ROOT/utils/m6-native/m6-gabagool.sh"
+
+# Regression test: SIGCHLD + persistent tailscaled.pid while !carrier must NEVER
+# trigger a fork storm (previously double-fork ts_notify fed SIGCHLD back into
+# g_sig_pipe and spawned hundreds of m6-tailscale wifi-down workers per second).
+cat > "$TMP/ts-stub" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" >> "$TS_CALL_LOG"
+sleep 0.25
+SH
+chmod 0755 "$TMP/ts-stub"
+: > "$TMP/ts-calls.log"
+printf '12345\n' > "$TMP/tailscaled.pid"
+
+TS_CALL_LOG="$TMP/ts-calls.log" \
+M6_DHCP_IFACE="m6noif0" \
+M6_DHCP_LOG="$TMP/dhcp.log" \
+M6_DHCP_HAD="$TMP/dhcp.had" \
+M6_TS_MGR="$TMP/ts-stub" \
+M6_TS_PIDFILE="$TMP/tailscaled.pid" \
+M6_TS_ENABLED="$TMP/ts.enabled" \
+    "$TMP/m6-dhcp-service" &
+DPID=$!
+# Let ts-stub run (250 ms), exit (sending SIGCHLD back into m6-dhcp-service),
+# and keep tailscaled.pid present for another 350 ms to prove zero re-spawns.
+sleep 0.65
+kill -TERM "$DPID" 2>/dev/null || true
+wait "$DPID" 2>/dev/null || true
+
+CALLS="$(wc -l < "$TMP/ts-calls.log" | tr -d ' ')"
+if [ "$CALLS" != "1" ]; then
+    echo "FAIL: expected exactly 1 wifi-down call, got $CALLS:"
+    cat "$TMP/ts-calls.log"
+    exit 1
+fi
+[ "$(cat "$TMP/ts-calls.log")" = "wifi-down" ]
+
 echo "m6-dhcp-service host test OK"

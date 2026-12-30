@@ -49,17 +49,36 @@
 #define DST_RESOLV       "/data/local/br/etc/resolv.conf"
 #define UDHCPC_SCRIPT    "/usr/share/udhcpc/default.script"
 
-#define DHCP_DEBOUNCE_MS 150
-#define RESOLV_RETRY_MS  5000
+#define DHCP_DEBOUNCE_MS      150
+#define RESOLV_RETRY_MS       5000
+#define TS_RETRY_COOLDOWN_MS  15000ULL
 
 static int g_sig_pipe[2] = { -1, -1 };
 static volatile sig_atomic_t g_stop;
 static volatile sig_atomic_t g_chld;
 static pid_t g_udhcpc_pid = -1;
+static pid_t g_ts_pid = -1;
+static int g_ts_running_dir;   /* -1 = wifi-down, +1 = wifi-up, 0 = idle */
+static int g_ts_pending_dir;   /* coalesced opposite direction to run on exit */
+static int g_ts_last_dir;      /* last direction started (-1, 0, +1) */
+static uint64_t g_ts_last_ms;
 static char g_last_ip[32];
 static uint64_t g_dhcp_arm_ms;
 static uint64_t g_resolv_wait_until_ms;
 static bool g_resolv_synced_ns;
+
+static const char *cfg_path(const char *env, const char *def)
+{
+    const char *v = getenv(env);
+    return (v && v[0]) ? v : def;
+}
+
+static const char *iface_name(void)    { return cfg_path("M6_DHCP_IFACE", IFACE_NAME); }
+static const char *log_path(void)      { return cfg_path("M6_DHCP_LOG", LOG_PATH); }
+static const char *had_path(void)      { return cfg_path("M6_DHCP_HAD", HAD_PATH); }
+static const char *ts_mgr_path(void)   { return cfg_path("M6_TS_MGR", "/usr/sbin/m6-tailscale"); }
+static const char *ts_pid_path(void)   { return cfg_path("M6_TS_PIDFILE", "/run/tailscale/tailscaled.pid"); }
+static const char *ts_en_path(void)    { return cfg_path("M6_TS_ENABLED", "/data/local/tailscale/enabled"); }
 
 static uint64_t mono_ms(void)
 {
@@ -86,7 +105,7 @@ static void on_sig(int sig)
 
 static void dhcp_log(const char *fmt, ...)
 {
-    int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    int fd = open(log_path(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (fd < 0)
         return;
     time_t now = time(NULL);
@@ -257,7 +276,7 @@ static int sync_resolv(void)
 
 static void write_had(const char *ip)
 {
-    int fd = open(HAD_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = open(had_path(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0)
         return;
     ssize_t w1 = write(fd, ip, strlen(ip));
@@ -267,18 +286,23 @@ static void write_had(const char *ip)
     close(fd);
 }
 
-static void reap_udhcpc(void)
+static void reap_children(void)
 {
-    if (g_udhcpc_pid <= 0)
-        return;
     int st = 0;
-    pid_t r = waitpid(g_udhcpc_pid, &st, WNOHANG);
-    if (r == g_udhcpc_pid || (r < 0 && errno == ECHILD))
-        g_udhcpc_pid = -1;
+    pid_t r;
+    while ((r = waitpid(-1, &st, WNOHANG)) > 0) {
+        if (r == g_udhcpc_pid)
+            g_udhcpc_pid = -1;
+        else if (r == g_ts_pid) {
+            g_ts_pid = -1;
+            g_ts_running_dir = 0;
+        }
+    }
 }
 
 static void stop_udhcpc(bool immediate)
 {
+    reap_children();
     if (g_udhcpc_pid <= 0)
         return;
     if (immediate) {
@@ -293,7 +317,7 @@ static void stop_udhcpc(bool immediate)
     }
     kill(-g_udhcpc_pid, SIGTERM);
     for (int i = 0; i < 20; i++) {
-        reap_udhcpc();
+        reap_children();
         if (g_udhcpc_pid <= 0)
             return;
         usleep(25000);
@@ -307,18 +331,42 @@ static void stop_udhcpc(bool immediate)
     }
 }
 
+static void stop_ts(void)
+{
+    reap_children();
+    if (g_ts_pid <= 0)
+        return;
+    kill(-g_ts_pid, SIGTERM);
+    for (int i = 0; i < 20; i++) {
+        reap_children();
+        if (g_ts_pid <= 0)
+            return;
+        usleep(25000);
+    }
+    if (g_ts_pid > 0) {
+        kill(-g_ts_pid, SIGKILL);
+        kill(g_ts_pid, SIGKILL);
+        int st = 0;
+        while (waitpid(g_ts_pid, &st, 0) < 0 && errno == EINTR) {}
+        g_ts_pid = -1;
+        g_ts_running_dir = 0;
+    }
+}
+
 static void start_udhcpc(void)
 {
-    reap_udhcpc();
+    reap_children();
     if (g_udhcpc_pid > 0)
         return;
     dhcp_log("carrier, no address: udhcpc");
+    const char *iface = iface_name();
+    const char *lpath = log_path();
     pid_t pid = fork();
     if (pid < 0)
         return;
     if (pid == 0) {
         (void)setpgid(0, 0);
-        int lfd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        int lfd = open(lpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (lfd >= 0) {
             dup2(lfd, 1);
             dup2(lfd, 2);
@@ -331,7 +379,7 @@ static void start_udhcpc(void)
         }
         char *argv[] = {
             (char *)"udhcpc",
-            (char *)"-i", (char *)IFACE_NAME,
+            (char *)"-i", (char *)iface,
             (char *)"-f",
             (char *)"-t", (char *)"4",
             (char *)"-T", (char *)"3",
@@ -347,68 +395,106 @@ static void start_udhcpc(void)
     g_udhcpc_pid = pid;
 }
 
-static void ts_notify(const char *arg)
+/* Single-flight, transition-latched Tailscale wifi-up / wifi-down notifier.
+ * Never double-forks unmanaged children (which previously fed SIGCHLD back into
+ * g_sig_pipe and triggered an infinite 0-ms fork storm while tailscaled.pid
+ * existed during link-down!). */
+static void ts_request(int dir, uint64_t now)
 {
-    if (access("/usr/sbin/m6-tailscale", X_OK) != 0)
+    const char *mgr = ts_mgr_path();
+    if (access(mgr, X_OK) != 0)
         return;
-    pid_t p1 = fork();
-    if (p1 == 0) {
-        pid_t p2 = fork();
-        if (p2 == 0) {
-            int nfd = open("/dev/null", O_RDWR);
-            if (nfd >= 0) {
-                dup2(nfd, 0);
-                dup2(nfd, 1);
-                dup2(nfd, 2);
-                if (nfd > 2) close(nfd);
-            }
-            execl("/usr/sbin/m6-tailscale", "m6-tailscale", arg, (char *)NULL);
-            _exit(127);
-        }
-        _exit(0);
-    } else if (p1 > 0) {
-        int st = 0;
-        waitpid(p1, &st, 0);
+    reap_children();
+    if (g_ts_pid > 0) {
+        if (g_ts_running_dir != dir)
+            g_ts_pending_dir = dir;
+        return;
     }
+    if (g_ts_last_dir == dir && now < g_ts_last_ms + TS_RETRY_COOLDOWN_MS)
+        return;
+
+    const char *arg = (dir < 0) ? "wifi-down" : "wifi-up";
+    pid_t pid = fork();
+    if (pid < 0)
+        return;
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        int nfd = open("/dev/null", O_RDWR);
+        if (nfd >= 0) {
+            dup2(nfd, 0);
+            dup2(nfd, 1);
+            dup2(nfd, 2);
+            if (nfd > 2) close(nfd);
+        }
+        execl(mgr, "m6-tailscale", arg, (char *)NULL);
+        _exit(127);
+    }
+    (void)setpgid(pid, pid);
+    g_ts_pid = pid;
+    g_ts_running_dir = dir;
+    g_ts_last_dir = dir;
+    g_ts_last_ms = now;
+    g_ts_pending_dir = 0;
 }
 
 /* Reconcile wlan0 carrier + IPv4 + udhcpc + resolv.conf.
  * Returns desired poll() timeout in ms (-1 = sleep infinitely until event). */
 static int reconcile(bool resolv_event)
 {
-    reap_udhcpc();
+    reap_children();
     uint64_t now = mono_ms();
-    bool carrier = iface_carrier_up(IFACE_NAME);
+    const char *iface = iface_name();
+    const char *had = had_path();
+    bool carrier = iface_carrier_up(iface);
     if (!carrier) {
         g_dhcp_arm_ms = 0;
         g_resolv_wait_until_ms = 0;
         g_resolv_synced_ns = false;
-        if (g_last_ip[0] || access(HAD_PATH, F_OK) == 0) {
+        if (g_last_ip[0] || access(had, F_OK) == 0) {
             g_last_ip[0] = '\0';
-            unlink(HAD_PATH);
+            unlink(had);
         }
-        if (access("/run/tailscale/tailscaled.pid", F_OK) == 0)
-            ts_notify("wifi-down");
+        if (g_ts_pid > 0 && g_ts_running_dir == 1) {
+            /* Link dropped while wifi-up is still running: queue wifi-down. */
+            g_ts_pending_dir = -1;
+        } else if (g_ts_pending_dir == -1 && g_ts_pid <= 0) {
+            g_ts_pending_dir = 0;
+            if (access(ts_pid_path(), F_OK) == 0)
+                ts_request(-1, now);
+        } else if (g_ts_last_dir != -1 && access(ts_pid_path(), F_OK) == 0) {
+            /* Fire at most once per link-down transition; stay latched at -1
+             * until carrier + IPv4 return so SIGCHLD/netlink/inotify can never
+             * re-spawn wifi-down in a loop. */
+            ts_request(-1, now);
+        }
         if (g_udhcpc_pid > 0)
             stop_udhcpc(true);
         return -1;
     }
 
     char ip[32];
-    if (iface_ipv4(IFACE_NAME, ip)) {
+    if (iface_ipv4(iface, ip)) {
         g_dhcp_arm_ms = 0;
         bool ip_changed = (strcmp(g_last_ip, ip) != 0);
         if (ip_changed) {
             snprintf(g_last_ip, sizeof g_last_ip, "%s", ip);
             g_resolv_synced_ns = false;
             g_resolv_wait_until_ms = now + RESOLV_RETRY_MS;
+            if (g_ts_last_dir == -1)
+                g_ts_last_dir = 0;
             dhcp_log("address %s", ip);
             write_had(ip);
             sync_resolv();
-            if (access("/data/local/tailscale/enabled", F_OK) == 0)
-                ts_notify("wifi-up");
-        } else if (resolv_event || !g_resolv_synced_ns || !file_has_nameserver(DST_RESOLV)) {
-            sync_resolv();
+            if (access(ts_en_path(), F_OK) == 0)
+                ts_request(1, now);
+        } else {
+            if (g_ts_pending_dir == 1 && g_ts_pid <= 0) {
+                g_ts_pending_dir = 0;
+                if (access(ts_en_path(), F_OK) == 0)
+                    ts_request(1, now);
+            }
+            if (resolv_event || !g_resolv_synced_ns || !file_has_nameserver(DST_RESOLV))
+                sync_resolv();
         }
         if (!g_resolv_synced_ns && g_resolv_wait_until_ms > now)
             return 200;
@@ -421,7 +507,7 @@ static int reconcile(bool resolv_event)
     g_last_ip[0] = '\0';
     g_resolv_synced_ns = false;
     g_resolv_wait_until_ms = 0;
-    unlink(HAD_PATH);
+    unlink(had);
 
     if (g_udhcpc_pid > 0)
         return 3000;
@@ -531,7 +617,7 @@ int main(int argc, char **argv)
     int nl_fd = open_netlink();
     char resolv_target[NAME_MAX + 1];
     int in_fd = open_resolv_inotify(resolv_target);
-    dhcp_log("native netlink watcher started, carrier=%d", iface_carrier_up(IFACE_NAME) ? 1 : 0);
+    dhcp_log("native netlink watcher started, carrier=%d", iface_carrier_up(iface_name()) ? 1 : 0);
 
     int next_tmo = reconcile(false);
 
@@ -566,23 +652,33 @@ int main(int argc, char **argv)
         if (rc < 0 && errno == EINTR)
             continue;
 
+        bool need_reconcile = (rc == 0);
         bool resolv_ev = false;
         if (idx_sig >= 0 && (pfds[idx_sig].revents & POLLIN)) {
             uint8_t drain[32];
             while (read(g_sig_pipe[0], drain, sizeof drain) > 0) {}
+            need_reconcile = true;
         }
-        if (idx_nl >= 0 && (pfds[idx_nl].revents & POLLIN))
+        if (idx_nl >= 0 && (pfds[idx_nl].revents & POLLIN)) {
             drain_netlink(nl_fd);
-        if (idx_in >= 0 && (pfds[idx_in].revents & POLLIN))
+            need_reconcile = true;
+        }
+        if (idx_in >= 0 && (pfds[idx_in].revents & POLLIN)) {
             resolv_ev = drain_resolv_inotify(in_fd, resolv_target);
+            if (resolv_ev)
+                need_reconcile = true;
+        }
         if (g_chld) {
             g_chld = 0;
-            reap_udhcpc();
+            reap_children();
+            need_reconcile = true;
         }
-        next_tmo = reconcile(resolv_ev);
+        if (need_reconcile)
+            next_tmo = reconcile(resolv_ev);
     }
 
     stop_udhcpc(false);
+    stop_ts();
     if (nl_fd >= 0) close(nl_fd);
     if (in_fd >= 0) close(in_fd);
     if (g_sig_pipe[0] >= 0) close(g_sig_pipe[0]);

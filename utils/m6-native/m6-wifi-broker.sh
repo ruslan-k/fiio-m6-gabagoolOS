@@ -274,7 +274,9 @@ while :; do
                     killall -KILL udhcpc 2>/dev/null || true
                     ip addr flush dev wlan0 2>/dev/null || true
                     ip link set wlan0 down 2>/dev/null || /sbin/ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down 2>/dev/null || true
-                    [ -f /run/tailscale/tailscaled.pid ] && [ -x "${M6_TS_MGR:-/usr/sbin/m6-tailscale}" ] && ("${M6_TS_MGR:-/usr/sbin/m6-tailscale}" wifi-down </dev/null >/dev/null 2>&1 &)
+                    if [ ! -e /run/m6-dhcp.log ] && [ -f /run/tailscale/tailscaled.pid ] && [ -x "${M6_TS_MGR:-/usr/sbin/m6-tailscale}" ]; then
+                        ("${M6_TS_MGR:-/usr/sbin/m6-tailscale}" wifi-down </dev/null >/dev/null 2>&1 &)
+                    fi
                 fi
                 printf 'OK\n' | reply_write "$id" ;;
             radio_on)
@@ -285,8 +287,10 @@ while :; do
                 if supp_ok; then
                     wpa_cmd enable_network all >/dev/null 2>&1 || true
                     wpa_cmd reconnect >/dev/null 2>&1 || true
-                    dhcp_kick >/dev/null 2>&1 || true
-                    [ -f /data/local/tailscale/enabled ] && [ -x "${M6_TS_MGR:-/usr/sbin/m6-tailscale}" ] && ("${M6_TS_MGR:-/usr/sbin/m6-tailscale}" wifi-up </dev/null >/dev/null 2>&1 &)
+                    if [ ! -e /run/m6-dhcp.log ]; then
+                        dhcp_kick >/dev/null 2>&1 || true
+                        [ -f /data/local/tailscale/enabled ] && [ -x "${M6_TS_MGR:-/usr/sbin/m6-tailscale}" ] && ("${M6_TS_MGR:-/usr/sbin/m6-tailscale}" wifi-up </dev/null >/dev/null 2>&1 &)
+                    fi
                     printf 'OK\n' | reply_write "$id"
                 else
                     printf 'FAIL\n' | reply_write "$id"

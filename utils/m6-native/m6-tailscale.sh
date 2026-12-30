@@ -149,7 +149,8 @@ take_op_lock() {
             trap 'release_op_lock' EXIT INT TERM
             return 0
         fi
-        old="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+        old=""
+        read -r old < "${LOCK_DIR}/pid" 2>/dev/null || old=""
         case "$old" in
             ''|*[!0-9]*)
                 if [ "$i" -ge 10 ]; then rm -rf "$LOCK_DIR" 2>/dev/null || true; fi ;;
@@ -165,9 +166,21 @@ take_op_lock() {
 }
 
 find_orphan_daemons() {
+    # Filter by /proc/<pid>/comm via shell builtin `read` (0 forks per PID) so
+    # scanning /proc never turns into an O(N) `tr` fork storm under load.
+    dname="${DAEMON##*/}"
+    if [ "${#dname}" -gt 15 ]; then
+        d15="$(printf '%.15s' "$dname")"
+    else
+        d15="$dname"
+    fi
     for p in /proc/[0-9]*; do
         pid="${p#/proc/}"
         [ "$pid" = "$$" ] && continue
+        [ -r "$p/comm" ] || continue
+        comm=""
+        read -r comm < "$p/comm" 2>/dev/null || continue
+        [ "$comm" = "$d15" ] || continue
         [ -r "$p/cmdline" ] || continue
         cmd="$({ tr '\0' ' ' < "$p/cmdline"; } 2>/dev/null || true)"
         case "$cmd" in
