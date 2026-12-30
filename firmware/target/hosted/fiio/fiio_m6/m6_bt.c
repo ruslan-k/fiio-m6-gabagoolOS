@@ -1127,6 +1127,22 @@ bool m6_bt_ctl_send(const char *cmd)
         if (fd >= 0) {
             FILE *f = fdopen(fd, "w");
             if (f) {
+                /* Preserve any unread queued commands (up to 8) before appending. */
+                int rfd = open(BT_CTL_REQ_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+                if (rfd >= 0) {
+                    FILE *rf = fdopen(rfd, "r");
+                    if (rf) {
+                        char prev[256];
+                        int kept = 0;
+                        while (kept < 8 && fgets(prev, sizeof prev, rf)) {
+                            fputs(prev, f);
+                            kept++;
+                        }
+                        fclose(rf);
+                    } else {
+                        close(rfd);
+                    }
+                }
                 fprintf(f, "%s\n", cmd);
                 fflush(f);
                 fclose(f);

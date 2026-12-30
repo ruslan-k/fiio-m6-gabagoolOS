@@ -54,11 +54,17 @@ static bool sl_bt_caps_read(struct m6_bt_caps *out)
 static bool sl_bt_ctl_exec(const char *cmd) { (void)cmd; return false; }
 #endif
 
-/* Static backing storage for opt_chips() option strings (opt_chips keeps pointers). */
+/* Static backing storage for opt_chips() option strings (opt_chips keeps pointers).
+ * Separate buffers for the main Bluetooth page vs the Device Settings page so
+ * OPT_LINE mode never reads pointers overwritten by the other page. */
 #define SL_BT_MAX_CHIPS 12
-static char sl_bt_anc_buf[128];
-static const char *sl_bt_anc_ptrs[SL_BT_MAX_CHIPS];
-static int sl_bt_anc_n;
+static char sl_bt_main_anc_buf[128];
+static const char *sl_bt_main_anc_ptrs[SL_BT_MAX_CHIPS];
+static int sl_bt_main_anc_n;
+
+static char sl_bt_dev_anc_buf[128];
+static const char *sl_bt_dev_anc_ptrs[SL_BT_MAX_CHIPS];
+static int sl_bt_dev_anc_n;
 
 static char sl_bt_eq_buf[192];
 static const char *sl_bt_eq_ptrs[SL_BT_MAX_CHIPS];
@@ -97,14 +103,38 @@ static char sl_bt_dev_mac[18];
 static char sl_bt_dev_name[HIBY_BT_NAME_LEN];
 static struct m6_bt_caps sl_bt_dev_caps_shown;
 static struct hiby_bt_aap sl_bt_dev_aap_shown;
+static bool sl_bt_dev_linked_shown;
 static bool sl_bt_dev_dragging;
+static bool sl_bt_dev_dirty;
 
 static void sl_bt_dev_rebuild(void);
+
+static void sl_bt_dev_scroll_end_cb(lv_event_t *e)
+{
+    (void)e;
+    if (sl_bt_dev_dirty && !sl_bt_dev_dragging) {
+        sl_bt_dev_dirty = false;
+        sl_bt_refresh_soon();
+    }
+}
+
+/* Attach ONLY safe interaction events to a slider (never LV_EVENT_ALL, which
+ * fires LV_EVENT_DELETE while sibling labels are already freed/shifted). */
+static void sl_bt_bind_slider(lv_obj_t *sl, lv_event_cb_t cb, lv_obj_t *val_lbl)
+{
+    lv_obj_add_event_cb(sl, cb, LV_EVENT_PRESSED, val_lbl);
+    lv_obj_add_event_cb(sl, cb, LV_EVENT_PRESSING, val_lbl);
+    lv_obj_add_event_cb(sl, cb, LV_EVENT_VALUE_CHANGED, val_lbl);
+    lv_obj_add_event_cb(sl, cb, LV_EVENT_RELEASED, val_lbl);
+    lv_obj_add_event_cb(sl, cb, LV_EVENT_PRESS_LOST, val_lbl);
+}
 
 /* ---- Universal Control Callbacks ---- */
 
 static void sl_bt_ctl_anc_cb(int idx)
 {
+    if (idx < 0)
+        return;
     char cmd[32];
     snprintf(cmd, sizeof cmd, "anc %d", idx);
     if (!sl_bt_ctl_exec(cmd))
@@ -113,25 +143,43 @@ static void sl_bt_ctl_anc_cb(int idx)
 
 static void sl_bt_ctl_anc_lvl_cb(lv_event_t *e)
 {
-    lv_obj_t *s = lv_event_get_current_target(e);
     lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_VALUE_CHANGED && code != LV_EVENT_PRESSED &&
+        code != LV_EVENT_PRESSING && code != LV_EVENT_RELEASED &&
+        code != LV_EVENT_PRESS_LOST)
+        return;
+    lv_obj_t *s = lv_event_get_current_target(e);
+    lv_obj_t *vl = (lv_obj_t *)lv_event_get_user_data(e);
     int v = lv_slider_get_value(s);
-    lv_obj_t *r = lv_obj_get_parent(s);
-    char b[16];
-    snprintf(b, sizeof b, "%d", v);
-    label_if_changed(lv_obj_get_child(r, 1), b);
-    if (code == LV_EVENT_PRESSING || code == LV_EVENT_PRESSED) {
+    if (vl) {
+        char b[16];
+        snprintf(b, sizeof b, "%d", v);
+        label_if_changed(vl, b);
+    }
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
         sl_bt_dev_dragging = true;
     } else if (code == LV_EVENT_RELEASED) {
         sl_bt_dev_dragging = false;
         char cmd[32];
         snprintf(cmd, sizeof cmd, "anc_level %d", v);
         sl_bt_ctl_exec(cmd);
+        if (sl_bt_dev_dirty) {
+            sl_bt_dev_dirty = false;
+            sl_bt_refresh_soon();
+        }
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        sl_bt_dev_dragging = false;
+        if (sl_bt_dev_dirty) {
+            sl_bt_dev_dirty = false;
+            sl_bt_refresh_soon();
+        }
     }
 }
 
 static void sl_bt_ctl_eq_cb(int idx)
 {
+    if (idx < 0)
+        return;
     char cmd[32];
     snprintf(cmd, sizeof cmd, "eq %d", idx);
     if (!sl_bt_ctl_exec(cmd))
@@ -172,10 +220,14 @@ static const char *const sl_bt_snooze_names[] = { "Off", "5 min", "10 min" };
 
 static void sl_bt_sleep_mode_cb(int idx)
 {
+    if (idx < 0)
+        return;
     char cmd[32];
     snprintf(cmd, sizeof cmd, "sleep_mode %d", idx ? 1 : 0);
     if (!sl_bt_ctl_exec(cmd))
         toast_warn("Could not switch listening mode.");
+    else if (idx)
+        toast("Sleep mode active (Bluetooth disconnects)");
 }
 
 static void sl_bt_sleep_default_cb(lv_event_t *e)
@@ -189,20 +241,36 @@ static void sl_bt_sleep_default_cb(lv_event_t *e)
 
 static void sl_bt_sleep_vol_cb(lv_event_t *e)
 {
-    lv_obj_t *s = lv_event_get_current_target(e);
     lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_VALUE_CHANGED && code != LV_EVENT_PRESSED &&
+        code != LV_EVENT_PRESSING && code != LV_EVENT_RELEASED &&
+        code != LV_EVENT_PRESS_LOST)
+        return;
+    lv_obj_t *s = lv_event_get_current_target(e);
+    lv_obj_t *vl = (lv_obj_t *)lv_event_get_user_data(e);
     int v = lv_slider_get_value(s);
-    lv_obj_t *r = lv_obj_get_parent(s);
-    char b[16];
-    snprintf(b, sizeof b, "%d%%", v);
-    label_if_changed(lv_obj_get_child(r, 1), b);
-    if (code == LV_EVENT_PRESSING || code == LV_EVENT_PRESSED) {
+    if (vl) {
+        char b[16];
+        snprintf(b, sizeof b, "%d%%", v);
+        label_if_changed(vl, b);
+    }
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
         sl_bt_dev_dragging = true;
     } else if (code == LV_EVENT_RELEASED) {
         sl_bt_dev_dragging = false;
         char cmd[32];
         snprintf(cmd, sizeof cmd, "sleep_vol %d", v);
         sl_bt_ctl_exec(cmd);
+        if (sl_bt_dev_dirty) {
+            sl_bt_dev_dirty = false;
+            sl_bt_refresh_soon();
+        }
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        sl_bt_dev_dragging = false;
+        if (sl_bt_dev_dirty) {
+            sl_bt_dev_dirty = false;
+            sl_bt_refresh_soon();
+        }
     }
 }
 
@@ -234,6 +302,7 @@ static void sl_bt_sleep_post_cb(int idx)
 
 /* ---- Sleep Timer & Clock Schedule Subpage ---- */
 
+static lv_obj_t *sl_bt_tmr_page_obj;
 static lv_obj_t *sl_bt_tmr_hr_roller;
 static lv_obj_t *sl_bt_tmr_min_roller;
 
@@ -248,8 +317,10 @@ static const char *const sl_bt_tmr_lbls_a20[] = {
 
 static void sl_bt_tmr_chip_cb(int idx)
 {
+    if (idx < 0 || idx >= 9)
+        return;
     bool a30 = sl_bt_dev_caps_shown.sleep_is_a30;
-    int mins = a30 ? sl_bt_tmr_vals_a30[idx % 9] : sl_bt_tmr_vals_a20[idx % 9];
+    int mins = a30 ? sl_bt_tmr_vals_a30[idx] : sl_bt_tmr_vals_a20[idx];
     char cmd[48];
     if (mins == 0) {
         snprintf(cmd, sizeof cmd, "sleep_timer 0 %u %u",
@@ -272,11 +343,14 @@ static void sl_bt_tmr_sched_apply_cb(lv_event_t *e)
     (void)e;
     if (!sl_bt_tmr_hr_roller || !sl_bt_tmr_min_roller)
         return;
-    int th = (int)lv_roller_get_selected(sl_bt_tmr_hr_roller);
-    int tm_m = (int)lv_roller_get_selected(sl_bt_tmr_min_roller) * 5;
+    int th = (int)lv_roller_get_selected(sl_bt_tmr_hr_roller) % 24;
+    int tm_m = ((int)lv_roller_get_selected(sl_bt_tmr_min_roller) % 12) * 5;
     time_t now = time(NULL);
     struct tm lt;
-    localtime_r(&now, &lt);
+    if (!localtime_r(&now, &lt)) {
+        toast_warn("Clock unavailable.");
+        return;
+    }
     int now_min = lt.tm_hour * 60 + lt.tm_min;
     int tgt_min = th * 60 + tm_m;
     int diff = tgt_min - now_min;
@@ -305,8 +379,9 @@ static void sl_bt_tmr_sched_apply_cb(lv_event_t *e)
 
 static void sl_bt_tmr_deleted(lv_event_t *e)
 {
-    (void)e;
-    sl_bt_tmr_hr_roller = sl_bt_tmr_min_roller = NULL;
+    if (lv_event_get_current_target(e) != sl_bt_tmr_page_obj)
+        return;
+    sl_bt_tmr_page_obj = sl_bt_tmr_hr_roller = sl_bt_tmr_min_roller = NULL;
 }
 
 static lv_obj_t *sl_bt_make_roller(lv_obj_t *parent, const char *opts, int sel, int w)
@@ -345,6 +420,7 @@ static void sl_bt_sleep_timer_page_cb(lv_event_t *e)
     (void)e;
     const struct m6_bt_caps *c = &sl_bt_dev_caps_shown;
     lv_obj_t *p, *body = page_new("Auto-stop & schedule", &p);
+    sl_bt_tmr_page_obj = p;
     lv_obj_add_event_cb(p, sl_bt_tmr_deleted, LV_EVENT_DELETE, NULL);
 
     lv_obj_t *g = set_group(body, "COUNTDOWN TIMER");
@@ -367,6 +443,7 @@ static void sl_bt_sleep_timer_page_cb(lv_event_t *e)
     g = set_group(body, "SCHEDULE BY CLOCK TIME");
     time_t now = time(NULL) + 3600;
     struct tm lt;
+    memset(&lt, 0, sizeof lt);
     localtime_r(&now, &lt);
     lv_obj_t *row = box(g);
     lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
@@ -374,9 +451,9 @@ static void sl_bt_sleep_timer_page_cb(lv_event_t *e)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, 14, 0);
-    sl_bt_tmr_hr_roller = sl_bt_make_roller(row, SL_BT_HOURS_OPTS, lt.tm_hour % 24, 110);
+    sl_bt_tmr_hr_roller = sl_bt_make_roller(row, SL_BT_HOURS_OPTS, ((lt.tm_hour % 24) + 24) % 24, 110);
     text(row, ":", &ss_semibold_23, C_TEXT);
-    sl_bt_tmr_min_roller = sl_bt_make_roller(row, SL_BT_MIN5_OPTS, (lt.tm_min / 5) % 12, 110);
+    sl_bt_tmr_min_roller = sl_bt_make_roller(row, SL_BT_MIN5_OPTS, (((lt.tm_min / 5) % 12) + 12) % 12, 110);
     set_action(g, LV_SYMBOL_OK, 0x2d7ff0, "Apply scheduled time", NULL,
                sl_bt_tmr_sched_apply_cb, NULL);
     opt_note(body, "Converts your target clock time into an earbud countdown timer (up to the earbud's maximum limit).");
@@ -387,6 +464,7 @@ static void sl_bt_sleep_timer_page_cb(lv_event_t *e)
 
 static struct m6_bt_alarm_cap sl_bt_al_edit;
 static bool sl_bt_al_is_existing;
+static lv_obj_t *sl_bt_al_page_obj;
 static lv_obj_t *sl_bt_al_hr_roller;
 static lv_obj_t *sl_bt_al_min_roller;
 static lv_obj_t *sl_bt_al_day_btns[7];
@@ -398,6 +476,7 @@ static const char *const sl_bt_day_lbls[7] = { "Mo", "Tu", "We", "Th", "Fr", "Sa
 
 static void sl_bt_format_days(uint8_t mask, char *out, size_t cap)
 {
+    if (!cap) return;
     if (mask == 0u) { strlcpy(out, "Once", cap); return; }
     if (mask == 0xFEu) { strlcpy(out, "Every day", cap); return; }
     if (mask == 0x7Cu) { strlcpy(out, "Weekdays", cap); return; }
@@ -405,8 +484,11 @@ static void sl_bt_format_days(uint8_t mask, char *out, size_t cap)
     out[0] = '\0';
     size_t n = 0;
     for (int i = 0; i < 7; i++) {
-        if (mask & sl_bt_day_bits[i])
-            n += (size_t)snprintf(out + n, cap - n, "%s%s", n ? " " : "", sl_bt_day_lbls[i]);
+        if (mask & sl_bt_day_bits[i]) {
+            int w = snprintf(out + n, cap - n, "%s%s", n ? " " : "", sl_bt_day_lbls[i]);
+            if (w < 0 || (size_t)w >= cap - n) break;
+            n += (size_t)w;
+        }
     }
 }
 
@@ -419,30 +501,43 @@ static void sl_bt_al_day_btn_cb(lv_event_t *e)
     lv_obj_t *btn = sl_bt_al_day_btns[i];
     if (btn) {
         lv_obj_set_style_bg_color(btn, lv_color_hex(on ? C_ACCENT : C_CARD_P), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(btn, 0),
-                                    lv_color_hex(on ? sl_accent_ink() : C_TEXT), 0);
+        lv_obj_t *lbl = lv_obj_get_child(btn, 0);
+        if (lbl)
+            lv_obj_set_style_text_color(lbl, lv_color_hex(on ? sl_accent_ink() : C_TEXT), 0);
     }
 }
 
 static void sl_bt_al_tune_cb(int idx)
 {
+    if (idx < 0 || idx >= SL_BT_MAX_CHIPS)
+        return;
     sl_bt_al_edit.tune = (uint8_t)(idx & 3);
 }
 
 static void sl_bt_al_snooze_cb(int idx)
 {
+    if (idx < 0 || idx >= 3)
+        return;
     static const uint8_t snz[3] = { 0u, 5u, 10u };
-    sl_bt_al_edit.snooze_min = snz[idx % 3];
+    sl_bt_al_edit.snooze_min = snz[idx];
 }
 
 static void sl_bt_al_vol_cb(lv_event_t *e)
 {
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_VALUE_CHANGED && code != LV_EVENT_RELEASED)
+        return;
     lv_obj_t *s = lv_event_get_current_target(e);
+    lv_obj_t *vl = (lv_obj_t *)lv_event_get_user_data(e);
     int v = lv_slider_get_value(s);
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
     sl_bt_al_edit.volume = (uint8_t)v;
-    char b[16];
-    snprintf(b, sizeof b, "%d%%", v);
-    label_if_changed(lv_obj_get_child(lv_obj_get_parent(s), 1), b);
+    if (vl) {
+        char b[16];
+        snprintf(b, sizeof b, "%d%%", v);
+        label_if_changed(vl, b);
+    }
 }
 
 static void sl_bt_al_save_cb(lv_event_t *e)
@@ -482,8 +577,9 @@ static void sl_bt_al_del_cb(lv_event_t *e)
 
 static void sl_bt_al_deleted(lv_event_t *e)
 {
-    (void)e;
-    sl_bt_al_hr_roller = sl_bt_al_min_roller = sl_bt_al_vol_sl = NULL;
+    if (lv_event_get_current_target(e) != sl_bt_al_page_obj)
+        return;
+    sl_bt_al_page_obj = sl_bt_al_hr_roller = sl_bt_al_min_roller = sl_bt_al_vol_sl = NULL;
     memset(sl_bt_al_day_btns, 0, sizeof sl_bt_al_day_btns);
 }
 
@@ -508,6 +604,7 @@ static void sl_bt_alarm_edit_open(int slot)
     }
 
     lv_obj_t *p, *body = page_new(sl_bt_al_is_existing ? "Edit alarm" : "New alarm", &p);
+    sl_bt_al_page_obj = p;
     lv_obj_add_event_cb(p, sl_bt_al_deleted, LV_EVENT_DELETE, NULL);
 
     lv_obj_t *g = set_group(body, "WAKE-UP TIME");
@@ -554,10 +651,15 @@ static void sl_bt_alarm_edit_open(int slot)
         char vb[16];
         snprintf(vb, sizeof vb, "%u%%", (unsigned)sl_bt_al_edit.volume);
         lv_obj_t *sr = set_slider_row(g, "Volume", vb, C_ACCENT_UI);
+        lv_obj_t *vl = lv_obj_get_child(sr, 1);
         sl_bt_al_vol_sl = lv_obj_get_child(sr, 2);
-        lv_slider_set_range(sl_bt_al_vol_sl, 10, 100);
-        lv_slider_set_value(sl_bt_al_vol_sl, sl_bt_al_edit.volume, LV_ANIM_OFF);
-        lv_obj_add_event_cb(sl_bt_al_vol_sl, sl_bt_al_vol_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        if (sl_bt_al_vol_sl) {
+            lv_slider_set_range(sl_bt_al_vol_sl, 10, 100);
+            lv_slider_set_value(sl_bt_al_vol_sl, sl_bt_al_edit.volume, LV_ANIM_OFF);
+            lv_obj_add_event_cb(sl_bt_al_vol_sl, sl_bt_al_vol_cb, LV_EVENT_VALUE_CHANGED, vl);
+            lv_obj_add_event_cb(sl_bt_al_vol_sl, sl_bt_al_vol_cb, LV_EVENT_RELEASED, vl);
+            opt_steps_add(sr);
+        }
     }
 
     if (c->alarm_has_snooze) {
@@ -610,6 +712,12 @@ static void sl_bt_upload_go_cb(lv_event_t *e)
     uint8_t ch[7] = { 0 }, tone = 85, master = 75;
     char mix[64] = "";
     nw_get_current_cfg(ch, &tone, &master, mix, sizeof mix);
+    int sum = 0;
+    for (int i = 0; i < 7; i++) sum += ch[i];
+    if (sum == 0 || master == 0) {
+        toast_warn("Noise Wall mix is silent — raise a slider first.");
+        return;
+    }
     char cmd[160];
     snprintf(cmd, sizeof cmd, "sleep_upload %u,%u,%u,%u,%u,%u,%u,%u,%u,60,0",
              (unsigned)ch[0], (unsigned)ch[1], (unsigned)ch[2], (unsigned)ch[3],
@@ -649,6 +757,7 @@ static void sl_bt_dev_deleted(lv_event_t *e)
         return;
     sl_bt_dev_page_obj = sl_bt_dev_body = sl_bt_upload_bar = sl_bt_upload_lbl = NULL;
     sl_bt_dev_dragging = false;
+    sl_bt_dev_dirty = false;
 }
 
 static void sl_bt_dev_rebuild(void)
@@ -660,16 +769,33 @@ static void sl_bt_dev_rebuild(void)
     sl_bt_status(&sl_bt_state);
 #endif
     int prev_scroll = lv_obj_get_scroll_y(sl_bt_dev_body);
+    if (prev_scroll < 0) prev_scroll = 0;
+
+    /* Re-resolve device index by MAC so background scans never shift Rename/Forget. */
+    sl_bt_device_index = -1;
+    for (int i = 0; i < sl_bt_count; i++) {
+        if (!strcasecmp(sl_bt_found[i].mac, sl_bt_dev_mac)) {
+            sl_bt_device_index = i;
+            if (sl_bt_found[i].name[0])
+                strlcpy(sl_bt_dev_name, sl_bt_found[i].name, sizeof sl_bt_dev_name);
+            break;
+        }
+    }
+
     bool linked = sl_bt_state.connected && !strcasecmp(sl_bt_state.mac, sl_bt_dev_mac);
+    if (linked && sl_bt_state.name[0])
+        strlcpy(sl_bt_dev_name, sl_bt_state.name, sizeof sl_bt_dev_name);
     struct m6_bt_caps c;
     bool has_caps = linked && sl_bt_caps_read(&c) && c.valid;
     if (!has_caps) {
         memset(&c, 0, sizeof c);
         c.anc_cur = -1; c.eq_cur = -1; c.sleep_vol = -1;
     }
+    sl_bt_dev_linked_shown = linked;
     sl_bt_dev_caps_shown = c;
     sl_bt_aap_status(&sl_bt_dev_aap_shown);
     sl_bt_upload_bar = sl_bt_upload_lbl = NULL;
+    sl_bt_dev_dirty = false;
 
     lv_obj_clean(sl_bt_dev_body);
 
@@ -690,20 +816,24 @@ static void sl_bt_dev_rebuild(void)
 
     /* 2. Noise Control (universal across AirPods, Soundcore, Sony, Samsung, Bose, Nothing, Huawei, Honor, etc.) */
     if (has_caps && c.anc_modes[0]) {
-        sl_bt_anc_n = sl_bt_split_pipe(c.anc_modes, sl_bt_anc_buf, sizeof sl_bt_anc_buf,
-                                       sl_bt_anc_ptrs, SL_BT_MAX_CHIPS);
-        if (sl_bt_anc_n > 0) {
+        sl_bt_dev_anc_n = sl_bt_split_pipe(c.anc_modes, sl_bt_dev_anc_buf, sizeof sl_bt_dev_anc_buf,
+                                           sl_bt_dev_anc_ptrs, SL_BT_MAX_CHIPS);
+        if (sl_bt_dev_anc_n > 0) {
             g = set_group(sl_bt_dev_body, "NOISE CONTROL");
-            opt_chips(g, sl_bt_anc_ptrs, sl_bt_anc_n, c.anc_cur, sl_bt_ctl_anc_cb);
+            opt_chips(g, sl_bt_dev_anc_ptrs, sl_bt_dev_anc_n, c.anc_cur, sl_bt_ctl_anc_cb);
             if (c.anc_level_max > c.anc_level_min) {
                 char vb[16];
                 snprintf(vb, sizeof vb, "%d", c.anc_level);
                 lv_obj_t *sr = set_slider_row(g, c.anc_level_label[0] ? c.anc_level_label : "Level",
                                               vb, C_ACCENT_UI);
+                lv_obj_t *vl = lv_obj_get_child(sr, 1);
                 lv_obj_t *sl = lv_obj_get_child(sr, 2);
-                lv_slider_set_range(sl, c.anc_level_min, c.anc_level_max);
-                lv_slider_set_value(sl, c.anc_level, LV_ANIM_OFF);
-                lv_obj_add_event_cb(sl, sl_bt_ctl_anc_lvl_cb, LV_EVENT_ALL, NULL);
+                if (sl) {
+                    lv_slider_set_range(sl, c.anc_level_min, c.anc_level_max);
+                    lv_slider_set_value(sl, c.anc_level, LV_ANIM_OFF);
+                    sl_bt_bind_slider(sl, sl_bt_ctl_anc_lvl_cb, vl);
+                    opt_steps_add(sr);
+                }
             }
         }
     }
@@ -722,10 +852,14 @@ static void sl_bt_dev_rebuild(void)
         char svb[16];
         snprintf(svb, sizeof svb, "%d%%", svol);
         lv_obj_t *sr = set_slider_row(g, "Sleep mode volume", svb, C_ACCENT_UI);
+        lv_obj_t *vl = lv_obj_get_child(sr, 1);
         lv_obj_t *sl = lv_obj_get_child(sr, 2);
-        lv_slider_set_range(sl, 0, 100);
-        lv_slider_set_value(sl, svol, LV_ANIM_OFF);
-        lv_obj_add_event_cb(sl, sl_bt_sleep_vol_cb, LV_EVENT_ALL, NULL);
+        if (sl) {
+            lv_slider_set_range(sl, 0, 100);
+            lv_slider_set_value(sl, svol, LV_ANIM_OFF);
+            sl_bt_bind_slider(sl, sl_bt_sleep_vol_cb, vl);
+            opt_steps_add(sr);
+        }
 
         set_action(g, c.sleep_playing ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY, 0x23804a,
                    c.sleep_playing ? "Stop local sound preview" : "Preview local sleep sound",
@@ -866,15 +1000,18 @@ static void sl_bt_dev_open(const char *mac, const char *name, int found_idx)
     strlcpy(sl_bt_dev_mac, mac, sizeof sl_bt_dev_mac);
     strlcpy(sl_bt_dev_name, (name && name[0]) ? name : mac, sizeof sl_bt_dev_name);
 
-    if (sl_bt_dev_page_obj) {
+    if (page_bring_back(sl_bt_dev_page_obj)) {
+        sl_bt_dev_dragging = false;
         sl_bt_dev_rebuild();
-        page_bring_back(sl_bt_dev_page_obj);
         return;
     }
     lv_obj_t *p, *body = page_new(sl_bt_dev_name, &p);
     sl_bt_dev_page_obj = p;
     sl_bt_dev_body = body;
+    sl_bt_dev_dragging = false;
+    sl_bt_dev_dirty = false;
     lv_obj_add_event_cb(p, sl_bt_dev_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_add_event_cb(body, sl_bt_dev_scroll_end_cb, LV_EVENT_SCROLL_END, NULL);
     sl_bt_dev_rebuild();
     page_push(p);
 }
@@ -897,10 +1034,22 @@ static void sl_bt_connected_settings_cb(lv_event_t *e)
 /* Called whenever BT state/caps sequence advances: updates Device Settings page live. */
 static void sl_bt_dev_refresh_if_open(void)
 {
-    if (!sl_bt_dev_page_obj || !sl_bt_dev_body || sl_bt_dev_dragging)
+    if (!sl_bt_dev_page_obj || !sl_bt_dev_body)
         return;
+    if (sl_bt_dev_dragging || lv_obj_is_scrolling(sl_bt_dev_body)) {
+        sl_bt_dev_dirty = true;
+        return;
+    }
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    sl_bt_status(&sl_bt_state);
+#endif
+    bool linked = sl_bt_state.connected && !strcasecmp(sl_bt_state.mac, sl_bt_dev_mac);
     struct m6_bt_caps c;
-    bool has = sl_bt_caps_read(&c) && c.valid;
+    bool has = linked && sl_bt_caps_read(&c) && c.valid;
+    if (!has) {
+        memset(&c, 0, sizeof c);
+        c.anc_cur = -1; c.eq_cur = -1; c.sleep_vol = -1;
+    }
     if (has && sl_bt_upload_bar && sl_bt_upload_lbl &&
         strcmp(c.upload_state, "uploading") == 0 &&
         strcmp(sl_bt_dev_caps_shown.upload_state, "uploading") == 0) {
@@ -912,5 +1061,18 @@ static void sl_bt_dev_refresh_if_open(void)
         label_if_changed(sl_bt_upload_lbl, ul);
         return;
     }
+    struct hiby_bt_aap a;
+    sl_bt_aap_status(&a);
+    const struct hiby_bt_aap *o = &sl_bt_dev_aap_shown;
+    bool aap_diff = (a.up != o->up || a.left != o->left || a.right != o->right ||
+                     a.box != o->box || a.left_charging != o->left_charging ||
+                     a.right_charging != o->right_charging || a.box_charging != o->box_charging ||
+                     a.in_ear != o->in_ear || a.noise != o->noise ||
+                     a.battery_only != o->battery_only || a.has_headset != o->has_headset ||
+                     a.headset != o->headset || a.headset_charging != o->headset_charging);
+    if (linked == sl_bt_dev_linked_shown &&
+        memcmp(&c, &sl_bt_dev_caps_shown, sizeof c) == 0 &&
+        !aap_diff)
+        return;
     sl_bt_dev_rebuild();
 }

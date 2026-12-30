@@ -663,6 +663,9 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
             c->sleep_timer_left_s = c->sleep_timer_on ? (uint32_t)c->sleep_timer_min * 60u : 0u;
     } else if (cmd0 == 0x15u && cmd1 == 0x8Fu && blen >= 1u) {
         c->sleep_auto_switch = (body[0] != 0);
+    } else if (cmd0 != 0x01u || cmd1 != 0x01u) {
+        printf("Soundcore: rx cmd=%02x %02x len=%zu\n", (unsigned)cmd0, (unsigned)cmd1, blen);
+        fflush(stdout);
     }
     caps_notify(b);
 }

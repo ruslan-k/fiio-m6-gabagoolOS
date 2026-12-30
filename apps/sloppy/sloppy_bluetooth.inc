@@ -1874,12 +1874,12 @@ static void sl_bt_rebuild(void)
         struct m6_bt_caps caps;
         if (sl_bt_caps_read(&caps) && caps.valid && caps.anc_modes[0])
         {
-            sl_bt_anc_n = sl_bt_split_pipe(caps.anc_modes, sl_bt_anc_buf, sizeof sl_bt_anc_buf,
-                                           sl_bt_anc_ptrs, SL_BT_MAX_CHIPS);
-            if (sl_bt_anc_n > 0)
+            sl_bt_main_anc_n = sl_bt_split_pipe(caps.anc_modes, sl_bt_main_anc_buf, sizeof sl_bt_main_anc_buf,
+                                                sl_bt_main_anc_ptrs, SL_BT_MAX_CHIPS);
+            if (sl_bt_main_anc_n > 0)
             {
                 g = set_group(sl_bt_lower, "NOISE CONTROL");
-                opt_chips(g, sl_bt_anc_ptrs, sl_bt_anc_n, caps.anc_cur, sl_bt_ctl_anc_cb);
+                opt_chips(g, sl_bt_main_anc_ptrs, sl_bt_main_anc_n, caps.anc_cur, sl_bt_ctl_anc_cb);
             }
         }
         else if (sl_bt_aap_shown.up && !sl_bt_aap_shown.battery_only)

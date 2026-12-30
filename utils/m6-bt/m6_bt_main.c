@@ -221,6 +221,8 @@ static void write_bt_info(const struct m6_bt_app *app)
         return;
     if (!app->hci.acl_up) {
         unlink(app->info_path);
+        if (app->caps_path)
+            unlink(app->caps_path);
         return;
     }
     char mac[18];
@@ -277,24 +279,27 @@ static void check_noise_request(struct m6_bt_app *app, uint64_t now_ms)
         }
     }
     if (app->ctl_req_path) {
-        FILE *f = fopen(app->ctl_req_path, "r");
-        if (f) {
-            char line[256];
-            if (fgets(line, sizeof line, f)) {
-                size_t len = strlen(line);
-                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-                    line[--len] = '\0';
-                fclose(f);
-                unlink(app->ctl_req_path);
-                if (len > 0) {
-                    int rc = m6_batt_handle_ctl(&app->batt, line, now_ms);
-                    printf("M6_BT_CTL '%s' -> rc=%d\n", line, rc);
-                    fflush(stdout);
+        char busy[180];
+        snprintf(busy, sizeof busy, "%s.busy", app->ctl_req_path);
+        if (rename(app->ctl_req_path, busy) == 0) {
+            FILE *f = fopen(busy, "r");
+            if (f) {
+                char line[256];
+                int count = 0;
+                while (count < 16 && fgets(line, sizeof line, f)) {
+                    size_t len = strlen(line);
+                    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+                        line[--len] = '\0';
+                    if (len > 0) {
+                        int rc = m6_batt_handle_ctl(&app->batt, line, now_ms);
+                        printf("M6_BT_CTL '%s' -> rc=%d\n", line, rc);
+                        fflush(stdout);
+                        count++;
+                    }
                 }
-            } else {
                 fclose(f);
-                unlink(app->ctl_req_path);
             }
+            unlink(busy);
         }
     }
 }
