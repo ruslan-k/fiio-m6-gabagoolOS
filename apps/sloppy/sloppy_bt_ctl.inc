@@ -286,6 +286,8 @@ static void sl_bt_sleep_default_cb(lv_event_t *e)
     sl_bt_ctl_exec(cmd);
 }
 
+static int sl_bt_sleep_vol_last = 50;
+
 static void sl_bt_sleep_vol_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -296,15 +298,35 @@ static void sl_bt_sleep_vol_cb(lv_event_t *e)
     lv_obj_t *s = lv_event_get_current_target(e);
     lv_obj_t *vl = (lv_obj_t *)lv_event_get_user_data(e);
     int v = lv_slider_get_value(s);
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
+        sl_bt_dev_dragging = true;
+        sl_bt_sleep_vol_last = v;
+    } else if (code == LV_EVENT_VALUE_CHANGED) {
+        if (!sl_bt_dev_dragging) {
+            /* Step from -/+ buttons (opt_step): move cleanly in 5% steps so every
+             * tap hits a distinct hardware register step on Sleep A30 (0..65). */
+            int sv = v;
+            if (v > sl_bt_sleep_vol_last) {
+                sv = ((sl_bt_sleep_vol_last + 2) / 5 + 1) * 5;
+                if (sv > 100) sv = 100;
+            } else if (v < sl_bt_sleep_vol_last) {
+                sv = (sl_bt_sleep_vol_last >= 3) ? ((sl_bt_sleep_vol_last - 3) / 5) * 5 : 0;
+            }
+            if (sv != v) {
+                lv_slider_set_value(s, sv, LV_ANIM_OFF);
+                v = sv;
+            }
+        }
+        sl_bt_sleep_vol_last = v;
+    }
     if (vl) {
         char b[16];
         snprintf(b, sizeof b, "%d%%", v);
         label_if_changed(vl, b);
     }
-    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
-        sl_bt_dev_dragging = true;
-    } else if (code == LV_EVENT_RELEASED) {
+    if (code == LV_EVENT_RELEASED) {
         sl_bt_dev_dragging = false;
+        sl_bt_sleep_vol_last = v;
         char cmd[32];
         snprintf(cmd, sizeof cmd, "sleep_vol %d", v);
         sl_bt_ctl_exec(cmd);
@@ -324,6 +346,15 @@ static void sl_bt_sleep_vol_cb(lv_event_t *e)
 static void sl_bt_sleep_preview_cb(lv_event_t *e)
 {
     (void)e;
+    if (!sl_bt_dev_caps_shown.sleep_mode) {
+        /* Sleep A30 ignores 13 02 while in Bluetooth mode: switch to Sleep mode
+         * directly so the stored local sleep sound begins playing right away. */
+        if (sl_bt_ctl_exec("sleep_mode 1"))
+            toast("Sleep mode active · Playing local sound");
+        else
+            toast_warn("Could not switch to Sleep mode.");
+        return;
+    }
     bool next = !sl_bt_dev_caps_shown.sleep_playing;
     char cmd[32];
     snprintf(cmd, sizeof cmd, "sleep_play %u %d",
@@ -939,6 +970,7 @@ static void sl_bt_dev_rebuild(void)
         lv_obj_add_event_cb(dsw, sl_bt_sleep_default_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
         int svol = (c.sleep_vol >= 0 && c.sleep_vol <= 100) ? c.sleep_vol : 50;
+        sl_bt_sleep_vol_last = svol;
         char svb[16];
         snprintf(svb, sizeof svb, "%d%%", svol);
         lv_obj_t *sr = set_slider_row(g, "Sleep mode volume", svb, C_ACCENT_UI);
@@ -951,15 +983,24 @@ static void sl_bt_dev_rebuild(void)
             opt_steps_add(sr);
         }
 
-        char psub[64];
-        if (c.sleep_slot_count > 0)
-            snprintf(psub, sizeof psub, "Slot %u (%u stored on earbuds)",
-                     (unsigned)(c.sleep_slot + 1u), (unsigned)c.sleep_slot_count);
-        else
-            snprintf(psub, sizeof psub, "Play stored sleep sound on earbuds");
-        set_action_sub(g, c.sleep_playing ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY, 0x23804a,
-                       c.sleep_playing ? "Stop local sound preview" : "Preview local sleep sound",
-                       psub, sl_bt_sleep_preview_cb, NULL);
+        char psub[96];
+        if (!c.sleep_mode) {
+            snprintf(psub, sizeof psub, "Switches to Sleep mode · tap Bluetooth above to return");
+            set_action_sub(g, LV_SYMBOL_PLAY, 0x23804a,
+                           "Preview in Sleep mode",
+                           psub, sl_bt_sleep_preview_cb, NULL);
+        } else {
+            if (c.sleep_slot_count > 0)
+                snprintf(psub, sizeof psub, "Slot %u (%u stored) · %s",
+                         (unsigned)(c.sleep_slot + 1u), (unsigned)c.sleep_slot_count,
+                         c.sleep_playing ? "Playing" : "Paused");
+            else
+                snprintf(psub, sizeof psub, "%s",
+                         c.sleep_playing ? "Playing on earbuds" : "Paused on earbuds");
+            set_action_sub(g, c.sleep_playing ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY, 0x23804a,
+                           c.sleep_playing ? "Stop local sleep sound" : "Play local sleep sound",
+                           psub, sl_bt_sleep_preview_cb, NULL);
+        }
 
         char tsub[96];
         if (c.sleep_timer_on) {

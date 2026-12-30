@@ -550,6 +550,30 @@ int m6_brand_sc_send(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
     return sc_send_paced(b, cmd0, cmd1, body, blen, 0ULL);
 }
 
+/* Verified live on Soundcore Sleep A30 (D1301): command 13 05 accepts raw
+ * bytes 0..65 (0x00..0x41, matching the 65 dB overnight sleep cap) and
+ * silently rejects 66..100 with no ACK. Map UI 0..100% <-> raw 0..65 on A30
+ * while keeping 0..100 on A20. */
+#define M6_SC_A30_VOL_MAX 65
+
+static int sc_sleep_vol_raw_to_pct(bool is_a30, uint8_t raw)
+{
+    if (!is_a30)
+        return raw <= 100u ? (int)raw : 100;
+    if (raw >= (uint8_t)M6_SC_A30_VOL_MAX)
+        return 100;
+    return ((int)raw * 100 + M6_SC_A30_VOL_MAX / 2) / M6_SC_A30_VOL_MAX;
+}
+
+static uint8_t sc_sleep_vol_pct_to_raw(bool is_a30, int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    if (!is_a30)
+        return (uint8_t)pct;
+    return (uint8_t)((pct * M6_SC_A30_VOL_MAX + 50) / 100);
+}
+
 /* Standard 8-band Soundcore EQ presets (120 = 0.0 dB, 10 units/dB) */
 static const struct {
     const char *name;
@@ -745,7 +769,8 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
                 if (blen > 65u) c->sleep_mode = body[65] ? 1u : 0u;
                 if (blen > 66u) c->sleep_default = body[66] ? 1u : 0u;
                 if (blen > 69u) m6_bt_caps_set_switch(c, "low_batt", "Low battery tone", body[69] != 0);
-                if (blen > 71u && body[71] <= 100u) c->sleep_vol = (int)body[71];
+                if (blen > 71u && body[71] <= 100u)
+                    c->sleep_vol = sc_sleep_vol_raw_to_pct(true, body[71]);
                 if (blen > 137u) m6_bt_caps_set_switch(c, "auto_off_tone", "Auto power-off tone", body[137] != 0);
                 if (blen > 138u) m6_bt_caps_set_switch(c, "mode_tone", "Mode switch tone", body[138] != 0);
                 if (blen > 140u) c->anc_cur = body[140] ? 1 : 0;
@@ -817,8 +842,11 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
             batt_set_single(b, "Soundcore", -1, body[0] == 1u);
     } else if (cmd0 == 0x01u && cmd1 == 0x14u && blen >= 1u) {
         /* Listening mode change notification (0=Bluetooth, 1=Sleep/Local) */
-        if (body[0] <= 1u)
+        if (body[0] <= 1u) {
             c->sleep_mode = body[0] ? 1u : 0u;
+            if (c->sleep_mode == 0u)
+                c->sleep_playing = false;
+        }
         printf("Soundcore: listening mode notify=%u\n", (unsigned)body[0]);
         fflush(stdout);
     } else if (cmd0 == 0x06u && cmd1 == 0x01u && blen >= 1u) {
@@ -863,13 +891,33 @@ static void sc_handle_pkt(struct m6_bt_batt *b, uint8_t cmd0, uint8_t cmd1,
                (unsigned)cnt, (unsigned)bs->sc_slot_n, (unsigned)c->sleep_slot, (int)c->sleep_playing);
         fflush(stdout);
     } else if (cmd0 == 0x13u && cmd1 == 0x03u) {
-        printf("Soundcore: rx 13 03 len=%zu hex=", blen);
+        /* Live local playback + volume notification:
+         *  - Sleep mode (11 B): [slot(1), sound_id(8), playing(1), raw_vol(1)]
+         *  - BT mode    (12 B): [0x00, 0x00*9, playing(1), raw_vol(1)]
+         * Tail bytes [blen-2]=playing, [blen-1]=raw_vol in both layouts. */
+        if (blen >= 3u) {
+            uint8_t raw_play = body[blen - 2u];
+            uint8_t raw_vol  = body[blen - 1u];
+            if (raw_play <= 1u)
+                c->sleep_playing = (raw_play != 0u);
+            if (raw_vol <= 100u)
+                c->sleep_vol = sc_sleep_vol_raw_to_pct(c->sleep_is_a30, raw_vol);
+            if (blen == 11u) {
+                bool has_id = false;
+                for (size_t k = 1u; k <= 8u; k++)
+                    if (body[k] != 0u) { has_id = true; break; }
+                if (has_id)
+                    c->sleep_slot = body[0];
+            }
+        }
+        printf("Soundcore: rx 13 03 len=%zu slot=%u playing=%d vol=%d%% hex=",
+               blen, (unsigned)c->sleep_slot, (int)c->sleep_playing, c->sleep_vol);
         for (size_t k = 0; k < blen && k < 16u; k++)
             printf("%02x ", (unsigned)body[k]);
         printf("\n");
         fflush(stdout);
     } else if (cmd0 == 0x13u && cmd1 == 0x05u && blen >= 1u && body[0] <= 100u) {
-        c->sleep_vol = (int)body[0];
+        c->sleep_vol = sc_sleep_vol_raw_to_pct(c->sleep_is_a30, body[0]);
     } else if (cmd0 == 0x14u && cmd1 == 0x01u) {
         /* Alarm list: 7-byte records on A20, 8-byte records on A30/Sleep 4 */
         size_t rec_sz = c->alarm_has_snooze ? 8u : 7u;
@@ -2850,12 +2898,17 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
             rc = m6_brand_sc_send(b, 0x10u, 0x95u, &m, 1u);
             if (rc == 0) c->sleep_default = m;
         } else if (strncmp(cmd, "sleep_vol ", 10) == 0) {
-            int vol = atoi(cmd + 10);
-            if (vol < 0) vol = 0;
-            if (vol > 100) vol = 100;
-            uint8_t v = (uint8_t)vol;
-            rc = m6_brand_sc_send(b, 0x13u, 0x05u, &v, 1u);
-            if (rc == 0) c->sleep_vol = vol;
+            int pct = atoi(cmd + 10);
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            uint8_t raw = sc_sleep_vol_pct_to_raw(c->sleep_is_a30, pct);
+            rc = sc_send_paced(b, 0x13u, 0x05u, &raw, 1u, now_ms);
+            if (rc == 0) {
+                c->sleep_vol = sc_sleep_vol_raw_to_pct(c->sleep_is_a30, raw);
+                printf("Soundcore: set sleep_vol pct=%d -> raw=%u (shown=%d%%)\n",
+                       pct, (unsigned)raw, c->sleep_vol);
+                fflush(stdout);
+            }
         } else if (strncmp(cmd, "sleep_play ", 11) == 0) {
             unsigned slot = 0, play = 0;
             if (sscanf(cmd + 11, "%u %u", &slot, &play) == 2) {
@@ -2874,9 +2927,30 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
                     /* Inventory not received yet: query 13 01 right after so real slot IDs load */
                     (void)sc_send_paced(b, 0x13u, 0x01u, NULL, 0u, now_ms);
                 }
-                uint8_t p[2] = { (uint8_t)slot, play ? 1u : 0u };
-                rc = sc_send_paced(b, 0x13u, 0x02u, p, 2u, now_ms);
-                if (rc == 0) { c->sleep_slot = (uint8_t)slot; c->sleep_playing = (play != 0); }
+                if (c->sleep_is_a30 && c->sleep_mode == 0u) {
+                    if (play) {
+                        /* Sleep A30 ignores 13 02 while in Bluetooth mode; switch to
+                         * Sleep (Local) mode which starts local playback directly. */
+                        uint8_t sm = 1u;
+                        rc = sc_send_paced(b, 0x01u, 0xA9u, &sm, 1u, now_ms);
+                        if (rc == 0) {
+                            c->sleep_mode = 1u;
+                            c->sleep_playing = true;
+                            if ((uint8_t)slot != c->sleep_slot) {
+                                uint8_t p[2] = { (uint8_t)slot, 1u };
+                                (void)sc_send_paced(b, 0x13u, 0x02u, p, 2u, now_ms);
+                                c->sleep_slot = (uint8_t)slot;
+                            }
+                        }
+                    } else {
+                        c->sleep_playing = false;
+                        rc = 0;
+                    }
+                } else {
+                    uint8_t p[2] = { (uint8_t)slot, play ? 1u : 0u };
+                    rc = sc_send_paced(b, 0x13u, 0x02u, p, 2u, now_ms);
+                    if (rc == 0) { c->sleep_slot = (uint8_t)slot; c->sleep_playing = (play != 0); }
+                }
             }
         } else if (strncmp(cmd, "sleep_timer ", 12) == 0) {
             unsigned on = 0, mins = 0, post = 0;

@@ -1268,7 +1268,7 @@ static void test_multibrand_and_sleep_controls(void)
     memset(a30_state, 0, sizeof a30_state);
     a30_state[2] = 6; a30_state[3] = 7; /* 70% / 80% */
     memcpy(a30_state + 4, "01.5001.5013010000000000", 24);
-    a30_state[65] = 0; a30_state[66] = 1; a30_state[71] = 42; /* sleep_vol=42% */
+    a30_state[65] = 0; a30_state[66] = 1; a30_state[71] = 42; /* raw 42/65 -> 65% */
     a30_state[139] = 9; /* Case 100% */
     uint8_t sc_pkt[180];
     size_t slen = 10u + sizeof a30_state;
@@ -1279,7 +1279,7 @@ static void test_multibrand_and_sleep_controls(void)
     sc_pkt[slen - 1u] = sum;
     feed_rfcomm_frame(&ctx.hci, 1, lcid, 22, false, 0xEFu, sc_pkt, slen);
     assert(ctx.batt.caps.valid && ctx.batt.caps.sleep_supported && ctx.batt.caps.sleep_is_a30);
-    assert(ctx.batt.caps.sleep_vol == 42 && ctx.batt.caps.sleep_default == 1);
+    assert(ctx.batt.caps.sleep_vol == 65 && ctx.batt.caps.sleep_default == 1);
     assert(ctx.batt.caps.alarm_max == 5 && ctx.batt.caps.alarm_has_vol && ctx.batt.caps.alarm_has_snooze);
 
     /* Feed 14 01 alarm reply (1 alarm: slot 1, on, 09:20=560m, weekends=0x82, tune 0, vol 50, snooze 10) */
@@ -1427,8 +1427,39 @@ static void test_multibrand_and_sleep_controls(void)
     uint8_t pkt_full[170]; size_t full_len = 0;
     build_sc_pkt(pkt_full, &full_len, 0x01u, 0x01u, a30_full, sizeof a30_full);
     feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
-    assert(ctx.batt.caps.anc_cur == 1 && ctx.batt.caps.sleep_vol == 55);
+    /* Raw Sleep A30 volume 55/65 -> 85% */
+    assert(ctx.batt.caps.anc_cur == 1 && ctx.batt.caps.sleep_vol == 85);
     assert(ctx.batt.caps.sleep_post_action == 1 && ctx.batt.caps.sleep_auto_switch);
+
+    /* 13 03 11-byte Sleep-mode packet updates slot, playing, and scaled volume (65 -> 100%) */
+    uint8_t n13_sleep[11] = { 0x00, 0x7e, 0xd0, 0x56, 0x00, 'A','B','A','G', 0x01, 0x41 };
+    build_sc_pkt(pkt_full, &full_len, 0x13u, 0x03u, n13_sleep, sizeof n13_sleep);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
+    assert(ctx.batt.caps.sleep_slot == 0 && ctx.batt.caps.sleep_playing && ctx.batt.caps.sleep_vol == 100);
+
+    /* 13 03 12-byte BT-mode packet updates playing=0 and scaled volume (33/65 -> 51%) without clobbering slot */
+    ctx.batt.caps.sleep_slot = 1;
+    uint8_t n13_bt[12] = { 0,0,0,0,0,0,0,0,0,0, 0x00, 0x21 };
+    build_sc_pkt(pkt_full, &full_len, 0x13u, 0x03u, n13_bt, sizeof n13_bt);
+    feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
+    assert(ctx.batt.caps.sleep_slot == 1 && !ctx.batt.caps.sleep_playing && ctx.batt.caps.sleep_vol == 51);
+
+    /* sleep_vol 100 on Sleep A30 transmits raw 0x41 (65) on the wire */
+    drain_tx(&ctx.hci);
+    tx_cap_len = 0;
+    tnow += 300ULL;
+    assert(m6_batt_handle_ctl(&ctx.batt, "sleep_vol 100", tnow) == 0);
+    assert(ctx.batt.caps.sleep_vol == 100);
+    drain_tx(&ctx.hci);
+    bool found_vol65 = false;
+    for (size_t k = 0; k + 5u <= tx_cap_len; k++) {
+        if (tx_capture[k] == 0x13u && tx_capture[k + 1] == 0x05u &&
+            tx_capture[k + 2] == 0x0bu && tx_capture[k + 3] == 0x00u && tx_capture[k + 4] == 65u) {
+            found_vol65 = true;
+            break;
+        }
+    }
+    assert(found_vol65);
 
     /* 06 07 ANC reply updates anc_cur */
     uint8_t anc_off = 0;
@@ -1436,14 +1467,14 @@ static void test_multibrand_and_sleep_controls(void)
     feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
     assert(ctx.batt.caps.anc_cur == 0);
 
-    /* 13 01 reports 1 sound in slot 1 -> sleep_slot becomes 1 and sleep_play 0 1 remaps to 1 */
+    /* 13 01 reports 1 sound in slot 1 -> sleep_slot becomes 1; sleep_play 0 1 in BT mode switches to Sleep mode */
     uint8_t snd_body[13] = { 1, 1, 1,2,3,4,5,6,7,8, 2, 1, 0 };
     build_sc_pkt(pkt_full, &full_len, 0x13u, 0x01u, snd_body, sizeof snd_body);
     feed_rfcomm_frame(&ctx.hci, 1, lcid, 30, false, 0xEFu, pkt_full, full_len);
     assert(ctx.batt.caps.sleep_slot_count == 1 && ctx.batt.caps.sleep_slot == 1);
     tnow += 200ULL;
     assert(m6_batt_handle_ctl(&ctx.batt, "sleep_play 0 1", tnow) == 0);
-    assert(ctx.batt.caps.sleep_slot == 1 && ctx.batt.caps.sleep_playing);
+    assert(ctx.batt.caps.sleep_mode == 1 && ctx.batt.caps.sleep_slot == 1 && ctx.batt.caps.sleep_playing);
 
     /* 01 02 TWS disconnect (Right host, Left off) clears stale Left battery */
     uint8_t tws_drop[2] = { 1, 0 };
