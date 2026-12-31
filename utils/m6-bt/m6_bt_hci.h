@@ -21,6 +21,7 @@
 #define M6_BT_SCAN_MAX      16
 #define M6_BT_CMD_Q_LEN     24
 #define M6_BT_ACL_Q_LEN     24
+#define M6_BT_TX_Q_LEN      24
 #define M6_BT_ACL_MAX_BYTES 1040
 #define M6_BT_LE_ACL_Q_LEN  4
 #define M6_BT_LE_ACL_BYTES  128
@@ -83,6 +84,15 @@ struct m6_hci_acl_slot {
 struct m6_hci_le_acl_slot {
     uint16_t len;
     uint8_t  buf[M6_BT_LE_ACL_BYTES];
+};
+
+/* Packet-framed contiguous H4 TX slot: /dev/scsc_h4_0 (scsc_bt_shm_h4_write)
+ * expects one complete H4 packet per write() syscall; splitting a packet at a
+ * circular byte-ring wrap boundary causes kernel missing-data errors/stalls. */
+struct m6_hci_tx_pkt {
+    uint16_t len;
+    uint16_t off;
+    uint8_t  buf[M6_BT_ACL_MAX_BYTES];
 };
 
 struct m6_bt_hci {
@@ -148,10 +158,10 @@ struct m6_bt_hci {
     uint16_t rx_body_need;
     uint16_t rx_body_got;
 
-    /* H4 TX raw byte ring (single active write buffer) */
-    uint8_t  tx_buf[8192];
-    size_t   tx_head;
-    size_t   tx_tail;
+    /* Packet-framed H4 TX queue (1 contiguous H4 packet per write()) */
+    struct m6_hci_tx_pkt tx_q[M6_BT_TX_Q_LEN];
+    int      tx_q_head;
+    int      tx_q_count;
 
     /* Pending HCI commands (flow-controlled by cmd_credits) */
     struct m6_hci_cmd_slot cmd_q[M6_BT_CMD_Q_LEN];
@@ -196,6 +206,7 @@ int  m6_hci_connect(struct m6_bt_hci *hci, const uint8_t bd[6]);
 int  m6_hci_authenticate(struct m6_bt_hci *hci, uint16_t handle);
 int  m6_hci_disconnect(struct m6_bt_hci *hci, uint16_t handle, uint8_t reason);
 int  m6_hci_query_peer_name(struct m6_bt_hci *hci, const uint8_t bd[6]);
+int  m6_hci_set_wifi_freq(struct m6_bt_hci *hci, unsigned wifi_freq_mhz);
 
 /* ACL TX (handles fragmentation <= acl_mtu and controller credits) */
 bool m6_hci_acl_can_send(const struct m6_bt_hci *hci, size_t frags_needed);

@@ -1133,11 +1133,40 @@ static void wifi_dhcp_nudge(void)
     }
 }
 
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+/* Publish active 2.4 GHz Wi-Fi frequency (MHz, or 0 when off/disconnected) to
+ * m6-bt-a2dp so Bluetooth AFH avoids overlapping the live Wi-Fi channel. */
+static void m6_publish_wifi_freq(unsigned freq_mhz)
+{
+    static int last_freq = -1;
+    int val = (freq_mhz >= 2412u && freq_mhz <= 2484u) ? (int)freq_mhz : 0;
+    if (val == last_freq)
+        return;
+    if (access("/usr/data", W_OK) != 0)
+        return;
+    int fd = open("/usr/data/m6-wifi-freq.tmp",
+                  O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0640);
+    if (fd < 0)
+        return;
+    char buf[16];
+    int n = snprintf(buf, sizeof buf, "%d\n", val);
+    bool ok = (n > 0 && write(fd, buf, (size_t)n) == n);
+    close(fd);
+    if (ok && rename("/usr/data/m6-wifi-freq.tmp", "/usr/data/m6-wifi-freq") == 0)
+        last_freq = val;
+    else
+        unlink("/usr/data/m6-wifi-freq.tmp");
+}
+#else
+static void m6_publish_wifi_freq(unsigned freq_mhz) { (void)freq_mhz; }
+#endif
+
 bool sl_net_wifi_power(bool on)
 {
 #ifdef FIIO_M6_LINUX
     wifi_last_error = NULL;
     if (!on) {
+        m6_publish_wifi_freq(0);
         if (!wpa_ok("radio_off", NULL, NULL, NULL) &&
             !wpa_ok("disconnect", NULL, NULL, NULL)) {
             wifi_last_error = "Wi-Fi radio off failed";
@@ -1303,6 +1332,7 @@ static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
                 if (fscanf(ff, "%x", &fl) == 1 && !(fl & 1u))
                 {
                     fclose(ff);
+                    m6_publish_wifi_freq(0);
                     return;
                 }
                 fclose(ff);
@@ -1311,9 +1341,9 @@ static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
         int rc = have_net ? wpa(out, sizeof out, "status", NULL, NULL, NULL) : -1;
         sl_log("wifi status: netsys=%d rc=%d state=%d", have_net, rc,
                strstr(out, "wpa_state=") != NULL);
-        if (!have_net) return;
-        if (rc) return;
-        if (!strstr(out, "wpa_state=")) return;
+        if (!have_net) { m6_publish_wifi_freq(0); return; }
+        if (rc) { m6_publish_wifi_freq(0); return; }
+        if (!strstr(out, "wpa_state=")) { m6_publish_wifi_freq(0); return; }
     }
 #else
     if (access("/sys/class/net/wlan0", F_OK)) return;
@@ -1322,6 +1352,7 @@ static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
 #endif
     s->on = true;
     bool complete = false;
+    unsigned freq_mhz = 0;
     for (char *line = out; line && *line; )
     {
         char *end = strchr(line, '\n');
@@ -1331,11 +1362,13 @@ static void wifi_status(struct sl_wifi_status *s, char *state, size_t n)
             complete = len == 19 && !strncmp(line + 10, "COMPLETED", 9);
             if (state) snprintf(state, n, "%.*s", (int)(len - 10), line + 10);
         }
+        else if (!strncmp(line, "freq=", 5)) freq_mhz = (unsigned)atoi(line + 5);
         else if (!strncmp(line, "ssid=", 5)) wpa_unescape(s->ssid, sizeof s->ssid, line + 5, len - 5);
         else if (!strncmp(line, "ip_address=", 11) && len - 11 < sizeof s->ip)
         { memcpy(s->ip, line + 11, len - 11); s->ip[len - 11] = '\0'; }
         line = end ? end + 1 : NULL;
     }
+    m6_publish_wifi_freq(complete ? freq_mhz : 0);
     if (complete && !s->ip[0])
     {
         struct ifaddrs *list, *a;

@@ -34,13 +34,17 @@
 #define HCI_CMD_USER_CONFIRM_NEG_REPLY     0x042Du
 #define HCI_CMD_IO_CAP_NEG_REPLY           0x0434u
 
+#define HCI_CMD_WRITE_DEFAULT_LINK_POLICY  0x080Fu
+
 #define HCI_CMD_SET_EVENT_MASK             0x0C01u
 #define HCI_CMD_RESET                      0x0C03u
 #define HCI_CMD_WRITE_LOCAL_NAME           0x0C13u
 #define HCI_CMD_WRITE_PAGE_TIMEOUT         0x0C18u
 #define HCI_CMD_WRITE_SCAN_ENABLE          0x0C1Au
 #define HCI_CMD_WRITE_CLASS_OF_DEV         0x0C24u
+#define HCI_CMD_SET_AFH_HOST_CHAN_CLASS    0x0C3Fu
 #define HCI_CMD_WRITE_INQUIRY_MODE         0x0C45u
+#define HCI_CMD_WRITE_AFH_ASSESSMENT_MODE  0x0C49u
 #define HCI_CMD_WRITE_SSP_MODE             0x0C56u
 #define HCI_CMD_WRITE_LE_HOST_SUPPORT      0x0C6Du
 
@@ -145,81 +149,84 @@ bool m6_bt_parse_mac(const char *s, uint8_t out[6])
     return true;
 }
 
-/* ---- Raw TX ring helpers ---- */
+/* ---- Packet-framed H4 TX queue helpers ---- */
 
-static size_t tx_used(const struct m6_bt_hci *hci)
+static bool tx_q_push_pkt(struct m6_bt_hci *hci, const uint8_t *data, size_t len)
 {
-    return (hci->tx_head - hci->tx_tail) & (sizeof(hci->tx_buf) - 1u);
-}
-
-static size_t tx_free(const struct m6_bt_hci *hci)
-{
-    return sizeof(hci->tx_buf) - 1u - tx_used(hci);
-}
-
-static bool tx_push(struct m6_bt_hci *hci, const uint8_t *data, size_t len)
-{
-    if (len > tx_free(hci))
+    if (hci->tx_q_count >= M6_BT_TX_Q_LEN || len == 0 || len > M6_BT_ACL_MAX_BYTES)
         return false;
-    size_t mask = sizeof(hci->tx_buf) - 1u;
-    for (size_t i = 0; i < len; i++) {
-        hci->tx_buf[hci->tx_head] = data[i];
-        hci->tx_head = (hci->tx_head + 1u) & mask;
-    }
+    int idx = (hci->tx_q_head + hci->tx_q_count) % M6_BT_TX_Q_LEN;
+    struct m6_hci_tx_pkt *p = &hci->tx_q[idx];
+    memcpy(p->buf, data, len);
+    p->len = (uint16_t)len;
+    p->off = 0;
+    hci->tx_q_count++;
     return true;
 }
 
-static void hci_pump_queues(struct m6_bt_hci *hci)
+static bool tx_q_push_cmd(struct m6_bt_hci *hci, uint16_t opcode,
+                          const uint8_t *params, uint8_t plen)
 {
-    /* Pump HCI commands first while controller has command credits */
-    while (hci->cmd_q_count > 0 && hci->cmd_credits > 0) {
+    size_t pkt_len = 4u + plen;
+    if (hci->tx_q_count >= M6_BT_TX_Q_LEN || pkt_len > M6_BT_ACL_MAX_BYTES)
+        return false;
+    int idx = (hci->tx_q_head + hci->tx_q_count) % M6_BT_TX_Q_LEN;
+    struct m6_hci_tx_pkt *p = &hci->tx_q[idx];
+    p->buf[0] = HCI_H4_CMD;
+    p->buf[1] = (uint8_t)(opcode & 0xFFu);
+    p->buf[2] = (uint8_t)((opcode >> 8) & 0xFFu);
+    p->buf[3] = plen;
+    if (plen && params)
+        memcpy(&p->buf[4], params, plen);
+    p->len = (uint16_t)pkt_len;
+    p->off = 0;
+    hci->tx_q_count++;
+    return true;
+}
+
+static void hci_stage_queues(struct m6_bt_hci *hci)
+{
+    /* Stage HCI commands first while controller has command credits */
+    while (hci->cmd_q_count > 0 && hci->cmd_credits > 0 && hci->tx_q_count < M6_BT_TX_Q_LEN) {
         struct m6_hci_cmd_slot *s = &hci->cmd_q[hci->cmd_q_head];
-        size_t pkt_len = 4u + s->len;
-        if (tx_free(hci) < pkt_len)
+        if (!tx_q_push_cmd(hci, s->opcode, s->params, s->len))
             break;
-        uint8_t hdr[4] = {
-            HCI_H4_CMD,
-            (uint8_t)(s->opcode & 0xFFu),
-            (uint8_t)((s->opcode >> 8) & 0xFFu),
-            s->len
-        };
-        tx_push(hci, hdr, 4);
-        if (s->len)
-            tx_push(hci, s->params, s->len);
         hci->cmd_q_head = (hci->cmd_q_head + 1) % M6_BT_CMD_Q_LEN;
         hci->cmd_q_count--;
         hci->cmd_credits--;
     }
 
-    /* Pump ACL packets while controller has ACL TX buffer slots */
-    while (hci->acl_q_count > 0 && hci->acl_avail_pkts > 0) {
+    /* Stage ACL packets while controller has ACL TX buffer slots */
+    while (hci->acl_q_count > 0 && hci->acl_avail_pkts > 0 && hci->tx_q_count < M6_BT_TX_Q_LEN) {
         struct m6_hci_acl_slot *s = &hci->acl_q[hci->acl_q_head];
-        if (tx_free(hci) < s->len)
+        if (!tx_q_push_pkt(hci, s->buf, s->len))
             break;
-        tx_push(hci, s->buf, s->len);
         hci->acl_q_head = (hci->acl_q_head + 1) % M6_BT_ACL_Q_LEN;
         hci->acl_q_count--;
         hci->acl_avail_pkts--;
     }
 
-    /* Pump BLE ACL packets (dedicated LE buffer pool, or shared Classic pool) */
-    while (hci->le_acl_q_count > 0) {
+    /* Stage BLE ACL packets (dedicated LE buffer pool, or shared Classic pool) */
+    while (hci->le_acl_q_count > 0 && hci->tx_q_count < M6_BT_TX_Q_LEN) {
         uint16_t *credits = (hci->le_acl_max_pkts > 0)
                                 ? &hci->le_acl_avail_pkts
                                 : &hci->acl_avail_pkts;
         if (*credits == 0)
             break;
         struct m6_hci_le_acl_slot *s = &hci->le_acl_q[hci->le_acl_q_head];
-        if (tx_free(hci) < s->len)
+        if (!tx_q_push_pkt(hci, s->buf, s->len))
             break;
-        tx_push(hci, s->buf, s->len);
         hci->le_acl_q_head = (hci->le_acl_q_head + 1) % M6_BT_LE_ACL_Q_LEN;
         hci->le_acl_q_count--;
         (*credits)--;
     }
+}
 
+static void hci_pump_queues(struct m6_bt_hci *hci)
+{
+    hci_stage_queues(hci);
     /* Opportunistic non-blocking flush to fd */
-    if (hci->fd >= 0 && tx_used(hci) > 0)
+    if (hci->fd >= 0 && hci->tx_q_count > 0)
         m6_hci_on_writable(hci);
 }
 
@@ -445,7 +452,19 @@ static void hci_init_advance(struct m6_bt_hci *hci)
         hci->init_wait_opcode = HCI_CMD_LE_READ_BUFFER_SIZE;
         hci_send_cmd(hci, HCI_CMD_LE_READ_BUFFER_SIZE, NULL, 0);
         break;
-    case 14: {
+    case 14:
+        p[0] = 0x01; /* Enable controller AFH channel assessment (2.4 GHz Wi-Fi coex) */
+        hci->init_wait_opcode = HCI_CMD_WRITE_AFH_ASSESSMENT_MODE;
+        hci_send_cmd(hci, HCI_CMD_WRITE_AFH_ASSESSMENT_MODE, p, 1);
+        break;
+    case 15:
+        /* Default Link Policy: allow Role Switch (bit 0) for TWS earbuds, keep
+         * Hold/Sniff/Park disabled so A2DP streams never enter low-power sniff. */
+        put_le16(p, 0x0001u);
+        hci->init_wait_opcode = HCI_CMD_WRITE_DEFAULT_LINK_POLICY;
+        hci_send_cmd(hci, HCI_CMD_WRITE_DEFAULT_LINK_POLICY, p, 2);
+        break;
+    case 16: {
         char mac[18];
         m6_bt_mac_str(hci->local_bd, mac);
         hci->ready = true;
@@ -1138,7 +1157,7 @@ void m6_hci_start(struct m6_bt_hci *hci)
 
 bool m6_hci_want_write(const struct m6_bt_hci *hci)
 {
-    return tx_used(hci) > 0;
+    return hci->tx_q_count > 0;
 }
 
 int m6_hci_on_readable(struct m6_bt_hci *hci)
@@ -1164,16 +1183,17 @@ int m6_hci_on_writable(struct m6_bt_hci *hci)
 {
     if (hci->fd < 0)
         return 0;
-    size_t mask = sizeof(hci->tx_buf) - 1u;
-    while (tx_used(hci) > 0) {
-        size_t chunk;
-        if (hci->tx_head > hci->tx_tail)
-            chunk = hci->tx_head - hci->tx_tail;
-        else
-            chunk = sizeof(hci->tx_buf) - hci->tx_tail;
-        ssize_t n = write(hci->fd, &hci->tx_buf[hci->tx_tail], chunk);
+    while (hci->tx_q_count > 0) {
+        struct m6_hci_tx_pkt *pkt = &hci->tx_q[hci->tx_q_head];
+        size_t rem = (size_t)(pkt->len - pkt->off);
+        ssize_t n = write(hci->fd, &pkt->buf[pkt->off], rem);
         if (n > 0) {
-            hci->tx_tail = (hci->tx_tail + (size_t)n) & mask;
+            pkt->off = (uint16_t)(pkt->off + (size_t)n);
+            if (pkt->off >= pkt->len) {
+                hci->tx_q_head = (hci->tx_q_head + 1) % M6_BT_TX_Q_LEN;
+                hci->tx_q_count--;
+                hci_stage_queues(hci);
+            }
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
@@ -1181,12 +1201,6 @@ int m6_hci_on_writable(struct m6_bt_hci *hci)
         if (n < 0 && errno == EINTR)
             continue;
         return -1;
-    }
-    /* Space opened up in tx_buf; pump any queued commands/ACL */
-    if ((hci->cmd_q_count > 0 && hci->cmd_credits > 0) ||
-        (hci->acl_q_count > 0 && hci->acl_avail_pkts > 0) ||
-        (hci->le_acl_q_count > 0)) {
-        hci_pump_queues(hci);
     }
     return 0;
 }
@@ -1265,6 +1279,36 @@ int m6_hci_query_peer_name(struct m6_bt_hci *hci, const uint8_t bd[6])
     return hci_send_cmd(hci, HCI_CMD_REMOTE_NAME_REQ, p, 10);
 }
 
+int m6_hci_set_wifi_freq(struct m6_bt_hci *hci, unsigned wifi_freq_mhz)
+{
+    if (!hci->ready)
+        return -1;
+    /* BT Core Spec Vol 2 Part E 7.3.46 Set_AFH_Host_Channel_Classification:
+     * 79 bits (bits 0..78): 1 = unknown/usable, 0 = bad; bit 79 reserved (0). */
+    uint8_t map[10];
+    memset(map, 0xFF, 9);
+    map[9] = 0x7Fu;
+    int usable = 79;
+    if (wifi_freq_mhz >= 2412u && wifi_freq_mhz <= 2484u) {
+        /* Avoid the full 22 MHz Wi-Fi channel + 2 MHz guard on each side (±13 MHz),
+         * leaving >= 52 usable BT channels (spec minimum is 20). */
+        for (int ch = 0; ch < 79; ch++) {
+            int f = 2402 + ch;
+            int diff = f - (int)wifi_freq_mhz;
+            if (diff >= -13 && diff <= 13) {
+                map[ch >> 3] &= (uint8_t)~(1u << (ch & 7));
+                usable--;
+            }
+        }
+        printf("HCI AFH host map: avoid Wi-Fi %u MHz (usable=%d/79)\n",
+               wifi_freq_mhz, usable);
+    } else {
+        printf("HCI AFH host map: Wi-Fi off (usable=79/79)\n");
+    }
+    fflush(stdout);
+    return hci_send_cmd(hci, HCI_CMD_SET_AFH_HOST_CHAN_CLASS, map, sizeof map);
+}
+
 bool m6_hci_acl_can_send(const struct m6_bt_hci *hci, size_t frags_needed)
 {
     if (!hci->acl_up)
@@ -1273,13 +1317,22 @@ bool m6_hci_acl_can_send(const struct m6_bt_hci *hci, size_t frags_needed)
         return false;
     if ((size_t)hci->acl_avail_pkts < frags_needed || hci->acl_q_count != 0)
         return false;
-    /* Keep at most 2 media packets in flight inside the radio controller even
-     * when SCSC advertises 26 slots, preventing >35 ms hidden radio buffering
-     * and preserving headroom for L2CAP/AVDTP/AVRCP signaling. */
+    /* Allow up to 6 media packets in flight (~122 ms @ 20.3 ms/pkt) inside
+     * SCSC's 26-slot baseband controller so 2.4 GHz Wi-Fi PTA preemption
+     * windows (30-100 ms) never starve A2DP, while keeping 20 slots free for
+     * L2CAP/AVDTP/AVRCP/RFCOMM signaling. Under clear air realtime pacing
+     * naturally keeps in_flight at 0-1 (zero extra latency). */
+    uint16_t max_in_flight = 6u;
+    if (hci->acl_max_pkts <= 2u)
+        max_in_flight = hci->acl_max_pkts;
+    else if (hci->acl_max_pkts < max_in_flight + 2u)
+        max_in_flight = (uint16_t)(hci->acl_max_pkts - 2u);
+    if (max_in_flight < 2u)
+        max_in_flight = 2u;
     uint16_t in_flight = (hci->acl_max_pkts >= hci->acl_avail_pkts)
                              ? (uint16_t)(hci->acl_max_pkts - hci->acl_avail_pkts)
                              : 0u;
-    return in_flight < 2u;
+    return in_flight < max_in_flight;
 }
 
 int m6_hci_send_acl(struct m6_bt_hci *hci, uint16_t handle,

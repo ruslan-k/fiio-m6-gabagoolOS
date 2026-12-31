@@ -719,8 +719,9 @@ static void *writer_thread(void *arg)
                 bt_t0_ns = mono_ns();
                 bt_paced_frames = 0;
                 preroll_burst = true;
-                /* 160 ms preroll (> 139 ms BT ring preroll) for instant audio */
-                want_frames = (unsigned int)((uint64_t)rate * 160u / 1000u);
+                /* 180 ms preroll (> 80 ms BT ring pre-fill) for instant audio
+                 * with healthy cushion against Wi-Fi IRQ / UI scheduling jitter. */
+                want_frames = (unsigned int)((uint64_t)rate * 180u / 1000u);
             }
             else
             {
@@ -794,7 +795,7 @@ static void *writer_thread(void *arg)
             if (!preroll_burst)
                 bt_paced_frames += sent_frames;
             pcm_play_unlock();
-            m6_wait_cond_ms(40);
+            m6_wait_cond_ms(20);
             continue;
         }
 

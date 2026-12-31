@@ -19,10 +19,12 @@
 #include "m6_sbc.h"
 
 #include <assert.h>
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -32,11 +34,15 @@ static size_t  tx_cap_len;
 
 static void drain_tx(struct m6_bt_hci *hci)
 {
-    size_t mask = sizeof(hci->tx_buf) - 1u;
-    while (hci->tx_tail != hci->tx_head) {
-        if (tx_cap_len < sizeof tx_capture)
-            tx_capture[tx_cap_len++] = hci->tx_buf[hci->tx_tail];
-        hci->tx_tail = (hci->tx_tail + 1u) & mask;
+    while (hci->tx_q_count > 0) {
+        struct m6_hci_tx_pkt *p = &hci->tx_q[hci->tx_q_head];
+        size_t rem = (size_t)(p->len - p->off);
+        if (tx_cap_len + rem <= sizeof tx_capture) {
+            memcpy(&tx_capture[tx_cap_len], &p->buf[p->off], rem);
+            tx_cap_len += rem;
+        }
+        hci->tx_q_head = (hci->tx_q_head + 1) % M6_BT_TX_Q_LEN;
+        hci->tx_q_count--;
     }
 }
 
@@ -1542,12 +1548,92 @@ static void test_multibrand_and_sleep_controls(void)
     unlink(keypath);
 }
 
+static void test_h4_packet_framing_and_coex(void)
+{
+    /* Verify 1-complete-H4-packet-per-write() framing over a real datagram
+     * socketpair (enforces message boundaries like /dev/scsc_h4_0). Send 32
+     * back-to-back 659-byte A2DP ACL packets (>> old 8192B ring wrap) and
+     * assert EVERY write() delivers exactly 659 bytes (0 split/merged writes). */
+    int sv[2];
+    assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == 0);
+    int fl = fcntl(sv[0], F_GETFL, 0);
+    fcntl(sv[0], F_SETFL, fl | O_NONBLOCK);
+    fl = fcntl(sv[1], F_GETFL, 0);
+    fcntl(sv[1], F_SETFL, fl | O_NONBLOCK);
+
+    struct m6_bt_hci hci;
+    m6_hci_init(&hci, sv[0], NULL, NULL, NULL);
+    hci.ready = true;
+    hci.acl_up = true;
+    hci.acl_handle = 0x0001u;
+    hci.acl_mtu = 1021u;
+    hci.acl_max_pkts = 26u;   /* SCSC mx140 controller capacity */
+    hci.acl_avail_pkts = 26u;
+
+    /* 1. Verify SCSC coex in-flight window allows 6 packets (not 2) */
+    uint8_t l2pdu[654];
+    memset(l2pdu, 0x5Au, sizeof l2pdu);
+    for (int i = 0; i < 6; i++) {
+        assert(m6_hci_acl_can_send(&hci, 1));
+        assert(m6_hci_send_acl(&hci, 0x0001u, l2pdu, sizeof l2pdu) == 0);
+    }
+    assert(!m6_hci_acl_can_send(&hci, 1)); /* Capped at 6 in flight, 20 reserved */
+    for (int i = 0; i < 6; i++) {
+        uint8_t rx[1024];
+        ssize_t n = recv(sv[1], rx, sizeof rx, 0);
+        assert(n == 659);
+        assert(rx[0] == HCI_H4_ACL);
+    }
+
+    /* 2. Return credits and blast 32 more packets to cross any ring wrap */
+    for (int i = 0; i < 32; i++) {
+        hci.acl_avail_pkts = 26u;
+        assert(m6_hci_send_acl(&hci, 0x0001u, l2pdu, sizeof l2pdu) == 0);
+        uint8_t rx[1024];
+        ssize_t n = recv(sv[1], rx, sizeof rx, 0);
+        assert(n == 659);
+        assert(rx[0] == HCI_H4_ACL);
+    }
+
+    /* 3. Verify AFH host channel classification for 2442 MHz (Wi-Fi ch 7) */
+    hci.cmd_credits = 2;
+    assert(m6_hci_set_wifi_freq(&hci, 2442u) == 0);
+    uint8_t afh[64];
+    ssize_t n = recv(sv[1], afh, sizeof afh, 0);
+    assert(n == 14 && afh[0] == HCI_H4_CMD && afh[1] == 0x3Fu && afh[2] == 0x0Cu && afh[3] == 10);
+    const uint8_t *map = &afh[4];
+    assert((map[9] & 0x80u) == 0); /* bit 79 reserved = 0 */
+    int usable = 0;
+    for (int ch = 0; ch < 79; ch++) {
+        int bit = (map[ch >> 3] >> (ch & 7)) & 1;
+        int f = 2402 + ch;
+        if (f >= 2429 && f <= 2455)
+            assert(bit == 0); /* Wi-Fi ch 7 +- 13 MHz marked bad */
+        else
+            assert(bit == 1);
+        usable += bit;
+    }
+    assert(usable == 52);
+
+    /* Wi-Fi off restores all 79 channels to usable */
+    assert(m6_hci_set_wifi_freq(&hci, 0u) == 0);
+    n = recv(sv[1], afh, sizeof afh, 0);
+    assert(n == 14 && afh[1] == 0x3Fu && afh[2] == 0x0Cu);
+    for (int b = 0; b < 9; b++) assert(afh[4 + b] == 0xFFu);
+    assert(afh[4 + 9] == 0x7Fu);
+
+    close(sv[0]);
+    close(sv[1]);
+    printf("  [OK] H4 packet-framed write() (38x659B), 6-pkt SCSC coex window & AFH 2442 MHz map\n");
+}
+
 int main(void)
 {
     printf("Running clean-room m6-bt stack unit tests...\n");
     test_sbc_basic();
     test_link_key_db();
     test_full_stack_flow();
+    test_h4_packet_framing_and_coex();
     test_battery_protocols();
     test_soundcore_and_marshall_ble();
     test_bes_noisewall_upload();

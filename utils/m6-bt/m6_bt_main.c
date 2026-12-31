@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -39,9 +40,16 @@
 #define M6_NOISE_REQ_DEFAULT "/usr/data/m6-bt-noise.req"
 #define M6_CAPS_FILE_DEFAULT "/usr/data/m6-bt.caps"
 #define M6_CTL_REQ_DEFAULT   "/usr/data/m6-bt-ctl.req"
+#define M6_WIFI_FREQ_DEFAULT "/usr/data/m6-wifi-freq"
 
-/* 96 KiB PCM ring buffer (~557 ms at 44.1 kHz stereo S16_LE). */
-#define PCM_RING_BYTES (96u * 1024u)
+/* 128 KiB PCM ring buffer (~743 ms at 44.1 kHz stereo S16_LE).
+ * Pre-fill 80 ms before starting audio pull so Wi-Fi/UI scheduling jitter
+ * never empties the ring on the 12 ms cliff edge, and gently speed up TX
+ * whenever ring fill exceeds 220 ms so a temporary Wi-Fi PTA stall can never
+ * leave the ring pegged at 100% overflowing frames. */
+#define PCM_RING_BYTES      (128u * 1024u)
+#define PCM_PREFILL_BYTES   (14112u) /* 80 ms @ 44.1 kHz stereo S16_LE */
+#define PCM_HIGH_WATER_BYTES (38808u) /* 220 ms @ 44.1 kHz stereo S16_LE */
 
 static int sig_pipe[2] = { -1, -1 };
 static volatile sig_atomic_t g_quit;
@@ -92,7 +100,10 @@ struct m6_bt_app {
     const char *noise_req_path;
     const char *caps_path;
     const char *ctl_req_path;
+    const char *wifi_freq_path;
     uint64_t    last_noise_poll_ms;
+    uint64_t    last_wifi_poll_ms;
+    int         last_wifi_freq;
 
     /* PCM FIFO + ring buffer */
     int      pcm_fd;
@@ -101,7 +112,9 @@ struct m6_bt_app {
     size_t   ring_w;
     size_t   ring_len;
     bool     pcm_flowing;
-    int      pcm_empty_streak;
+    uint64_t pcm_prefill_since_ns;
+    int16_t  last_l;
+    int16_t  last_r;
 
     /* Exact monotonic A2DP media pacer */
     bool     streaming;
@@ -126,7 +139,9 @@ static void pcm_ring_clear(struct m6_bt_app *app)
     app->ring_w = 0;
     app->ring_len = 0;
     app->pcm_flowing = false;
-    app->pcm_empty_streak = 0;
+    app->pcm_prefill_since_ns = 0;
+    app->last_l = 0;
+    app->last_r = 0;
 }
 
 static void pcm_fifo_open(struct m6_bt_app *app, const char *path)
@@ -172,9 +187,34 @@ static void pcm_fifo_drain(struct m6_bt_app *app)
     }
 }
 
-static void pcm_ring_pull(struct m6_bt_app *app, int16_t *dst, size_t stereo_frames)
+static void pcm_ring_pull(struct m6_bt_app *app, int16_t *dst,
+                          size_t stereo_frames, uint64_t now)
 {
     size_t want_bytes = stereo_frames * 4u;
+    if (!app->pcm_flowing) {
+        if (app->ring_len < PCM_PREFILL_BYTES) {
+            /* Flush short (<80 ms) UI sound effects after 60 ms so they are
+             * never swallowed, while holding continuous streams until a solid
+             * 80 ms cushion builds up. */
+            if (app->ring_len == 0) {
+                app->pcm_prefill_since_ns = 0;
+                memset(dst, 0, want_bytes);
+                return;
+            }
+            if (app->pcm_prefill_since_ns == 0) {
+                app->pcm_prefill_since_ns = now;
+                memset(dst, 0, want_bytes);
+                return;
+            }
+            if (app->ring_len < want_bytes || now - app->pcm_prefill_since_ns < 60000000ULL) {
+                memset(dst, 0, want_bytes);
+                return;
+            }
+        }
+        app->pcm_flowing = true;
+        app->pcm_prefill_since_ns = 0;
+    }
+
     if (app->ring_len >= want_bytes) {
         uint8_t *out = (uint8_t *)dst;
         size_t first = PCM_RING_BYTES - app->ring_r;
@@ -184,17 +224,48 @@ static void pcm_ring_pull(struct m6_bt_app *app, int16_t *dst, size_t stereo_fra
             memcpy(out + first, &app->ring[0], want_bytes - first);
         app->ring_r = (app->ring_r + want_bytes) % PCM_RING_BYTES;
         app->ring_len -= want_bytes;
-        app->pcm_flowing = true;
-        app->pcm_empty_streak = 0;
-    } else {
-        memset(dst, 0, want_bytes);
-        if (app->pcm_flowing) {
-            app->pcm_empty_streak++;
-            if (app->pcm_empty_streak <= 8)
-                app->stat_under++;
-            else
-                app->pcm_flowing = false; /* Paused / silent */
+        if (stereo_frames > 0) {
+            app->last_l = dst[(stereo_frames - 1u) * 2u];
+            app->last_r = dst[(stereo_frames - 1u) * 2u + 1u];
         }
+    } else {
+        /* Smooth 1.5 ms fade-out from last sample instead of hard zero step
+         * (prevents audible pop/click on pause or brief producer stall), then
+         * re-arm pre-fill to rebuild cushion cleanly. */
+        memset(dst, 0, want_bytes);
+        size_t ramp = stereo_frames < 64u ? stereo_frames : 64u;
+        for (size_t i = 0; i < ramp; i++) {
+            int32_t scale = (int32_t)(ramp - 1u - i);
+            dst[i * 2u]      = (int16_t)(((int32_t)app->last_l * scale) / (int32_t)ramp);
+            dst[i * 2u + 1u] = (int16_t)(((int32_t)app->last_r * scale) / (int32_t)ramp);
+        }
+        app->last_l = 0;
+        app->last_r = 0;
+        app->stat_under++;
+        app->pcm_flowing = false;
+        app->pcm_prefill_since_ns = 0;
+    }
+}
+
+static void check_wifi_freq(struct m6_bt_app *app, uint64_t now_ms, bool force)
+{
+    if (!app->hci.ready || !app->wifi_freq_path || !app->wifi_freq_path[0])
+        return;
+    if (!force && now_ms - app->last_wifi_poll_ms < 2000ULL)
+        return;
+    app->last_wifi_poll_ms = now_ms;
+    int freq = 0;
+    FILE *f = fopen(app->wifi_freq_path, "r");
+    if (f) {
+        if (fscanf(f, "%d", &freq) != 1)
+            freq = 0;
+        fclose(f);
+    }
+    if (freq < 2412 || freq > 2484)
+        freq = 0;
+    if (freq != app->last_wifi_freq) {
+        app->last_wifi_freq = freq;
+        m6_hci_set_wifi_freq(&app->hci, (unsigned)freq);
     }
 }
 
@@ -354,15 +425,16 @@ static void media_tick(struct m6_bt_app *app, uint64_t now)
     if (app->next_pkt_ns == 0)
         app->next_pkt_ns = now;
 
-    /* Prevent unbounded catch-up storm after a radio stall */
-    if (now > app->next_pkt_ns + pkt_ns * 3ULL) {
+    /* Prevent unbounded catch-up storm after a long radio stall while still
+     * absorbing 60-120 ms 2.4 GHz Wi-Fi PTA coexistence windows smoothly. */
+    if (now > app->next_pkt_ns + pkt_ns * 8ULL) {
         app->next_pkt_ns = now;
         if (app->pkt_pending)
             app->stat_stalled++;
     }
 
     int sent_this_tick = 0;
-    while (now >= app->next_pkt_ns && sent_this_tick < 2) {
+    while (now >= app->next_pkt_ns && sent_this_tick < 4) {
         if (app->pkt_pending) {
             try_flush_pending_media(app);
             if (app->pkt_pending)
@@ -373,7 +445,7 @@ static void media_tick(struct m6_bt_app *app, uint64_t now)
             size_t in_frames = (pcm_per_pkt * 441u + 479u) / 480u;
             int16_t raw[15 * 128 * 2];
             if (in_frames > 15u * 128u) in_frames = 15u * 128u;
-            pcm_ring_pull(app, raw, in_frames);
+            pcm_ring_pull(app, raw, in_frames, now);
             for (size_t i = 0; i < pcm_per_pkt; i++) {
                 size_t pos = i * 441u;
                 size_t idx = pos / 480u;
@@ -387,11 +459,17 @@ static void media_tick(struct m6_bt_app *app, uint64_t now)
                 }
             }
         } else {
-            pcm_ring_pull(app, app->pending_pcm, pcm_per_pkt);
+            pcm_ring_pull(app, app->pending_pcm, pcm_per_pkt, now);
         }
         app->pending_frames = nframes;
         app->pkt_pending = true;
-        app->next_pkt_ns += pkt_ns;
+        /* Self-healing ring regulator: if a temporary Wi-Fi PTA stall backed up
+         * >220 ms of PCM in app->ring, pace 20% faster until back in the healthy
+         * 100-180 ms window so app->ring never saturates and drops frames. */
+        uint64_t step_ns = (app->ring_len > PCM_HIGH_WATER_BYTES)
+                               ? (pkt_ns * 4ULL / 5ULL)
+                               : pkt_ns;
+        app->next_pkt_ns += step_ns;
         try_flush_pending_media(app);
         sent_this_tick++;
     }
@@ -412,6 +490,7 @@ static void media_tick(struct m6_bt_app *app, uint64_t now)
 static void cb_hci_ready(struct m6_bt_hci *hci, void *ud)
 {
     struct m6_bt_app *app = (struct m6_bt_app *)ud;
+    check_wifi_freq(app, m6_bt_now_ms(), true);
     check_scan_request(app);
     if (hci->scanning)
         return;
@@ -771,8 +850,13 @@ int main(int argc, char **argv)
     app.noise_req_path = M6_NOISE_REQ_DEFAULT;
     app.caps_path = M6_CAPS_FILE_DEFAULT;
     app.ctl_req_path = M6_CTL_REQ_DEFAULT;
+    app.wifi_freq_path = M6_WIFI_FREQ_DEFAULT;
+    app.last_wifi_freq = -1;
     unlink(app.info_path);
     unlink(app.caps_path);
+
+    /* Best-effort scheduling boost so A2DP pacing stays ahead of Wi-Fi/UI bursts. */
+    (void)setpriority(PRIO_PROCESS, 0, -10);
 
     resolve_peer(&app, argc, argv, &hci_path, &keys_path, &pcm_path);
 
@@ -851,6 +935,7 @@ int main(int argc, char **argv)
         m6_hci_tick(&app.hci, t_ms);
         m6_batt_tick(&app.batt, t_ms);
         check_noise_request(&app, t_ms);
+        check_wifi_freq(&app, t_ms, false);
 
         /* Grace window after A2DP rejection: stay connected if vendor control
          * channel opened (Sleep Mode), otherwise disconnect ACL after 6.5 s. */
