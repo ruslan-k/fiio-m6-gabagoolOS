@@ -304,14 +304,24 @@ static void ts_fill(lv_obj_t *body)
     {
         lv_obj_clean(body);
         lv_obj_t *card = opt_card(body, NULL, NULL);
+        lv_obj_set_style_pad_hor(card, SL_INSET, 0);
+        lv_obj_set_style_pad_ver(card, SET_PAD_V, 0);
+        lv_obj_set_style_pad_row(card, SL_SP_XS, 0);
         ts_page_hl = text(card, headline, &ss_semibold_21, hcol);
         lv_obj_set_width(ts_page_hl, lv_pct(100));
+        lv_label_set_long_mode(ts_page_hl, LV_LABEL_LONG_WRAP);
+        set_align(ts_page_hl);
+        sl_label_deep(ts_page_hl);
         ts_page_sl = text(card, sub, &ss_regular_16, C_SUB);
         lv_obj_set_width(ts_page_sl, lv_pct(100));
         lv_label_set_long_mode(ts_page_sl, LV_LABEL_LONG_WRAP);
+        set_align(ts_page_sl);
+        sl_label_deep(ts_page_sl);
         ts_page_tl = text(card, ts_ui_test_msg, &ss_regular_16, C_TEXT);
         lv_obj_set_width(ts_page_tl, lv_pct(100));
         lv_label_set_long_mode(ts_page_tl, LV_LABEL_LONG_WRAP);
+        set_align(ts_page_tl);
+        sl_label_deep(ts_page_tl);
         lv_obj_set_style_pad_top(ts_page_tl, SL_SP_XS, 0);
         hidden_if_changed(ts_page_tl, !ts_ui_test_msg[0]);
 
@@ -348,13 +358,16 @@ static void ts_fill(lv_obj_t *body)
     if (st.installed && !running && st.auth_url[0])
     {
         lv_obj_t *qcard = opt_card(body, "SCAN TO SIGN IN", NULL);
+        lv_obj_set_style_pad_hor(qcard, SL_INSET, 0);
+        lv_obj_set_style_pad_ver(qcard, SL_INSET, 0);
+        lv_obj_set_flex_align(qcard, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(qcard, SL_GUTTER, 0);
         lv_obj_t *qwrap = box(qcard);
         lv_obj_set_size(qwrap, 200, 200);
         lv_obj_set_style_bg_color(qwrap, lv_color_hex(0xffffff), 0);
         lv_obj_set_style_bg_opa(qwrap, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(qwrap, SL_R_MD, 0);
         lv_obj_set_style_pad_all(qwrap, 10, 0);
-        lv_obj_align(qwrap, LV_ALIGN_CENTER, 0, 0);
         lv_obj_t *qr = lv_qrcode_create(qwrap);
         lv_qrcode_set_size(qr, 180);
         lv_qrcode_set_dark_color(qr, lv_color_hex(0x000000));
@@ -364,7 +377,8 @@ static void ts_fill(lv_obj_t *body)
         lv_obj_t *ul = text(qcard, st.auth_url, &ss_regular_16, C_SUB);
         lv_obj_set_width(ul, lv_pct(100));
         lv_label_set_long_mode(ul, LV_LABEL_LONG_WRAP);
-        lv_obj_set_style_pad_top(ul, SL_SP_S, 0);
+        lv_obj_set_style_text_align(ul, LV_TEXT_ALIGN_CENTER, 0);
+        sl_label_deep(ul);
     }
 
     /* Sign-in actions when enabled and not yet connected */
@@ -390,8 +404,8 @@ static void ts_fill(lv_obj_t *body)
                 char info[200];
                 snprintf(info, sizeof info, "%s%s%s  \xc2\xb7  %s",
                          pr->dns[0] ? pr->dns : pr->ip,
-                         pr->ip[0] ? "  \xc2\xb7  " : "",
-                         pr->ip[0] ? pr->ip : "",
+                         (pr->dns[0] && pr->ip[0]) ? "  \xc2\xb7  " : "",
+                         (pr->dns[0] && pr->ip[0]) ? pr->ip : "",
                          pr->online ? "Online" : "Offline");
                 snprintf(ts_peer_dns[out_i], sizeof ts_peer_dns[out_i], "%s", pr->dns[0] ? pr->dns : pr->ip);
                 set_link_sub(g, LV_SYMBOL_DRIVE, pr->online ? 0x3aa856 : 0x66738a,

@@ -2391,17 +2391,20 @@ static void hidden_fill(void)
     for (int i = 0; i < ts.n_hidden; i++)
     {
         lv_obj_t *r = box(c);
-        lv_obj_set_size(r, lv_pct(100), 60);
+        lv_obj_set_size(r, lv_pct(100), SET_ROW_H);
         lv_obj_t *n = text(r, ts.hidden[i], &ss_semibold_21, C_TEXT);
-        lv_obj_set_width(n, W - 200);
+        lv_obj_set_width(n, SET_INNER - 2 * SL_INSET - 110 - SL_GUTTER);
         label_lines(n, 1);
-        lv_obj_align(n, LV_ALIGN_LEFT_MID, 0, 0);
+        set_align(n);
+        sl_label_deep(n);
+        lv_obj_align(n, set_rtl() ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, set_rtl() ? -SL_INSET : SL_INSET, 0);
         lv_obj_t *b = pill(r, "Allow", false, 0);
         lv_obj_remove_event_cb(b, pill_cb);
         lv_obj_set_flex_grow(b, 0);
         lv_obj_set_width(b, 110);
-        lv_obj_align(b, LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_align(b, set_rtl() ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID, set_rtl() ? SL_INSET : -SL_INSET, 0);
         lv_obj_add_event_cb(b, hidden_show_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        set_sep(c, r, SL_INSET);
     }
 }
 static void hidden_deleted(lv_event_t *e) { (void)e; hidden_page_obj = hidden_body = NULL; }

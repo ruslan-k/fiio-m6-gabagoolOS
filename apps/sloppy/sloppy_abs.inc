@@ -1313,9 +1313,13 @@ static void abs_sync_page(void)
     lv_obj_set_style_pad_bottom(body, WF_KB_H + SL_GUTTER, 0);
 
     lv_obj_t *card = opt_card(body, NULL, NULL);
+    lv_obj_set_style_pad_hor(card, SL_INSET, 0);
+    lv_obj_set_style_pad_ver(card, SET_PAD_V, 0);
     abs_sync_st_lbl = text(card, "", &ss_semibold_18, C_TEXT);
     lv_obj_set_width(abs_sync_st_lbl, lv_pct(100));
     lv_label_set_long_mode(abs_sync_st_lbl, LV_LABEL_LONG_WRAP);
+    set_align(abs_sync_st_lbl);
+    sl_label_deep(abs_sync_st_lbl);
     abs_sync_bar = lv_bar_create(card);
     lv_obj_set_size(abs_sync_bar, lv_pct(100), 10);
     lv_bar_set_range(abs_sync_bar, 0, 1000);
@@ -1325,9 +1329,12 @@ static void abs_sync_page(void)
     lv_obj_set_style_bg_opa(abs_sync_bar, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(abs_sync_bar, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
     lv_obj_set_style_margin_ver(abs_sync_bar, SL_SP_S, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(abs_sync_bar, LV_BASE_DIR_RTL, 0);
     abs_sync_cur_lbl = text(card, "", &ss_regular_16, C_SUB);
     lv_obj_set_width(abs_sync_cur_lbl, lv_pct(100));
     lv_label_set_long_mode(abs_sync_cur_lbl, LV_LABEL_LONG_DOT);
+    set_align(abs_sync_cur_lbl);
+    sl_label_deep(abs_sync_cur_lbl);
 
     lv_obj_t *g = set_group(body, NULL);
     lv_obj_t *btn = set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Sync now", NULL, abs_sync_go_cb, NULL);

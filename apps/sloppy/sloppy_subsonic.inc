@@ -804,6 +804,8 @@ static void sub_offline_fill(struct sub_view *v)
     int songs, albums;
     sl_sub_usage(&used, &limit, &songs, &albums);
     lv_obj_t *card = opt_card(body, NULL, NULL);
+    lv_obj_set_style_pad_hor(card, SL_INSET, 0);
+    lv_obj_set_style_pad_ver(card, SET_PAD_V, 0);
     char b[120], u[24], l[24];
     sub_size(u, sizeof u, used);
     if (limit > 0)
@@ -815,6 +817,7 @@ static void sub_offline_fill(struct sub_view *v)
     lv_obj_t *t = text(card, b, &ss_semibold_23, C_TEXT);
     set_align(t);
     lv_obj_set_width(t, lv_pct(100));
+    sl_label_deep(t);
     /* the room as a bar, round at both ends */
     lv_obj_t *bar = lv_bar_create(card);
     lv_obj_set_size(bar, lv_pct(100), 10);
@@ -841,6 +844,7 @@ static void sub_offline_fill(struct sub_view *v)
     lv_label_set_long_mode(s, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_pad_bottom(s, sl_line_h(&ss_regular_16) - lv_font_get_line_height(&ss_regular_16), 0);   /* Arabic's marks stay inside */
     set_align(s);
+    sl_label_deep(s);
     if (sub_st.dl_id[0])
     {
         snprintf(b, sizeof b, "%s %s", sl_tr("Downloading"), sub_st.dl_title);
@@ -848,6 +852,8 @@ static void sub_offline_fill(struct sub_view *v)
         lv_obj_set_size(d, lv_pct(100), lv_font_get_line_height(&ss_regular_16));
         lv_label_set_long_mode(d, LV_LABEL_LONG_DOT);
         set_align(d);
+        lv_obj_set_style_margin_top(d, SL_SP_XS, 0);
+        sl_label_deep(d);
     }
     if (v->waiting) { sub_loading(body, "Looking at the card"); return; }
     if (!v->l.n)
@@ -1761,9 +1767,13 @@ static void sub_sync_page(void)
     lv_obj_set_style_pad_bottom(body, WF_KB_H + SL_GUTTER, 0);
 
     lv_obj_t *card = opt_card(body, NULL, NULL);
+    lv_obj_set_style_pad_hor(card, SL_INSET, 0);
+    lv_obj_set_style_pad_ver(card, SET_PAD_V, 0);
     sub_sync_st_lbl = text(card, "", &ss_semibold_18, C_TEXT);
     lv_obj_set_width(sub_sync_st_lbl, lv_pct(100));
     lv_label_set_long_mode(sub_sync_st_lbl, LV_LABEL_LONG_WRAP);
+    set_align(sub_sync_st_lbl);
+    sl_label_deep(sub_sync_st_lbl);
     sub_sync_bar = lv_bar_create(card);
     lv_obj_set_size(sub_sync_bar, lv_pct(100), 10);
     lv_bar_set_range(sub_sync_bar, 0, 1000);
@@ -1773,9 +1783,12 @@ static void sub_sync_page(void)
     lv_obj_set_style_bg_opa(sub_sync_bar, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(sub_sync_bar, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
     lv_obj_set_style_margin_ver(sub_sync_bar, SL_SP_S, 0);
+    if (sl_ui_rtl()) lv_obj_set_style_base_dir(sub_sync_bar, LV_BASE_DIR_RTL, 0);
     sub_sync_cur_lbl = text(card, "", &ss_regular_16, C_SUB);
     lv_obj_set_width(sub_sync_cur_lbl, lv_pct(100));
     lv_label_set_long_mode(sub_sync_cur_lbl, LV_LABEL_LONG_DOT);
+    set_align(sub_sync_cur_lbl);
+    sl_label_deep(sub_sync_cur_lbl);
 
     lv_obj_t *g = set_group(body, NULL);
     lv_obj_t *btn = set_action(g, LV_SYMBOL_REFRESH, 0x2d7ff0, "Sync now", NULL, sub_sync_go_cb, NULL);
