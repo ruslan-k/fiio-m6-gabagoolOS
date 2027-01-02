@@ -3686,7 +3686,7 @@ static void screen_page(void)
 /* drag to order */
 /* A card of rows put in order by dragging each by its handle: let go over another
  * place and moved(a, b) is told; settled, the card is filled again in its order. */
-#define SDL_MAX 24                       /* the home's apps and games are 20 */
+#define SDL_MAX 32                       /* enough for home apps (HA_N), places (ZP_N), Music (MU_N), and control centre */
 struct sdl
 {
     lv_obj_t *body, *in, *own[SDL_MAX], **rows, *drag;   /* rows: own, or a longer list of the caller's */
@@ -3695,6 +3695,9 @@ struct sdl
     void (*moved)(struct sdl *d, int a, int b);
     void (*fill)(void);
 };
+_Static_assert(HA_N <= SDL_MAX, "SDL_MAX too small for HA_N");
+_Static_assert(ZP_N <= SDL_MAX, "SDL_MAX too small for ZP_N");
+_Static_assert(MU_N <= SDL_MAX, "SDL_MAX too small for MU_N");
 static void sdl_shift(struct sdl *d)
 {
     for (int i = 0; i < d->n; i++)
@@ -4035,6 +4038,7 @@ static void mua_eye_cb(lv_event_t *e)
 }
 static void mua_row(struct sdl *d, int id)
 {
+    if (d->n >= SDL_MAX) return;
     int h = d->row_h, lw = SET_INNER - SL_INSET - 52 - 48 - 2 * SL_SP_S;
     lv_obj_t *r = d->rows[d->n++] = set_row_box(d->in, h);
     lv_obj_t *a = text(r, mu_defs[id].name, &ss_semibold_21, mu_hidden[id] ? C_SUB : C_TEXT);
@@ -4110,6 +4114,7 @@ static void haa_eye_cb(lv_event_t *e)
 }
 static void haa_row(int id)
 {
+    if (haa.n >= SDL_MAX) return;
     int h = haa.row_h, lw = SET_INNER - SL_INSET - 52 - 48 - 2 * SL_SP_S;
     lv_obj_t *r = haa.rows[haa.n++] = set_row_box(haa.in, h);
     lv_obj_t *a = text(r, ha_defs[id].name, &ss_semibold_21, ha_hidden[id] ? C_SUB : C_TEXT);
@@ -4160,6 +4165,7 @@ static void zpa_eye_cb(lv_event_t *e)
 }
 static void zpa_row(int id)
 {
+    if (zpa.n >= SDL_MAX) return;
     int h = zpa.row_h, lw = SET_INNER - SL_INSET - 52 - 48 - 2 * SL_SP_S;
     lv_obj_t *r = zpa.rows[zpa.n++] = set_row_box(zpa.in, h);
     lv_obj_t *a = text(r, zp_name(id), &ss_semibold_21, zp_hidden[id] ? C_SUB : C_TEXT);
