@@ -18,6 +18,8 @@ for t in \
     tests/run-apps-test.sh \
     tests/run-noise-test.sh \
     tests/run-lock-auth-test.sh \
+    apps/sloppy/tests/run-p8-test.sh \
+    apps/sloppy/tests/run-p8cat-test.sh \
     tests/run-cmd-channel-test.sh \
     tests/run-bad-track-test.sh \
     tests/run-release-packaging-test.sh \

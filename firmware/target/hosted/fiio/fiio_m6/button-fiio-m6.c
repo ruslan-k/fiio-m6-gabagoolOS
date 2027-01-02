@@ -47,6 +47,27 @@ static bool touch_enabled = true;
 static int last_x, last_y;
 static struct input_absinfo abs_x, abs_y;
 
+#define MT_MAX 4
+static bool mt_seen_type_b;
+static bool mt_seen_type_a;
+static int mt_slot;
+static int mt_b_id[MT_MAX] = { -1, -1, -1, -1 };
+static int mt_b_x[MT_MAX], mt_b_y[MT_MAX];
+static int mt_a_cur_x[MT_MAX], mt_a_cur_y[MT_MAX];
+static int mt_a_cur_n;
+static bool mt_a_cur_have_xy;
+static int mt_a_x[MT_MAX], mt_a_y[MT_MAX];
+static int mt_a_n;
+
+static void mt_reset_locked(void)
+{
+    for (int k = 0; k < MT_MAX; k++)
+        mt_b_id[k] = -1;
+    mt_a_cur_n = 0;
+    mt_a_cur_have_xy = false;
+    mt_a_n = 0;
+}
+
 static int trail_pos[TOUCH_TRAIL];
 static bool trail_down[TOUCH_TRAIL];
 static volatile unsigned trail_n;
@@ -157,6 +178,7 @@ void touchscreen_enable_device(bool en)
     if (!en)
     {
         touch_down = false;
+        mt_reset_locked();
         button_bitmap &= ~BUTTON_TOUCHSCREEN;
     }
     pthread_mutex_unlock(&input_mtx);
@@ -194,6 +216,7 @@ void button_close_device(void)
     button_bitmap = 0;
     button_latched = 0;
     touch_down = false;
+    mt_reset_locked();
     pthread_mutex_unlock(&input_mtx);
 }
 
@@ -230,6 +253,8 @@ static void drain_evdev_locked(int first, int last)
                         if (down != touch_down)
                         {
                             touch_down = down;
+                            if (!down)
+                                mt_reset_locked();
                             button_bitmap = down ? (button_bitmap | BUTTON_TOUCHSCREEN)
                                                  : (button_bitmap & ~BUTTON_TOUCHSCREEN);
                             /* Boost on BOTH press and release: LVGL dispatches
@@ -254,16 +279,90 @@ static void drain_evdev_locked(int first, int last)
                 }
                 else if (event.type == EV_ABS && i == 1 && touch_enabled)
                 {
-                    if (event.code == ABS_MT_POSITION_X)
-                        last_x = scale_abs(event.value, &abs_x, LCD_WIDTH);
+                    if (event.code == ABS_MT_SLOT)
+                    {
+                        mt_seen_type_b = true;
+                        mt_slot = event.value;
+                    }
+                    else if (event.code == ABS_MT_TRACKING_ID)
+                    {
+                        mt_seen_type_b = true;
+                        if (mt_slot >= 0 && mt_slot < MT_MAX)
+                            mt_b_id[mt_slot] = event.value;
+                    }
+                    else if (event.code == ABS_MT_POSITION_X)
+                    {
+                        int sx = scale_abs(event.value, &abs_x, LCD_WIDTH);
+                        if (mt_seen_type_b)
+                        {
+                            if (mt_slot >= 0 && mt_slot < MT_MAX)
+                                mt_b_x[mt_slot] = sx;
+                            if (mt_slot == 0)
+                                last_x = sx;
+                        }
+                        else
+                        {
+                            if (mt_a_cur_n < MT_MAX)
+                            {
+                                mt_a_cur_x[mt_a_cur_n] = sx;
+                                mt_a_cur_have_xy = true;
+                            }
+                            if (mt_a_cur_n == 0)
+                                last_x = sx;
+                        }
+                    }
                     else if (event.code == ABS_MT_POSITION_Y)
-                        last_y = scale_abs(event.value, &abs_y, LCD_HEIGHT);
+                    {
+                        int sy = scale_abs(event.value, &abs_y, LCD_HEIGHT);
+                        if (mt_seen_type_b)
+                        {
+                            if (mt_slot >= 0 && mt_slot < MT_MAX)
+                                mt_b_y[mt_slot] = sy;
+                            if (mt_slot == 0)
+                                last_y = sy;
+                        }
+                        else
+                        {
+                            if (mt_a_cur_n < MT_MAX)
+                            {
+                                mt_a_cur_y[mt_a_cur_n] = sy;
+                                mt_a_cur_have_xy = true;
+                            }
+                            if (mt_a_cur_n == 0)
+                                last_y = sy;
+                        }
+                    }
                 }
-                else if (event.type == EV_SYN && touch_enabled && touch_down &&
-                         event.code == SYN_REPORT)
+                else if (event.type == EV_SYN && i == 1 && touch_enabled)
                 {
-                    trail_push(true);       /* frame's position is complete */
-                    m6_cpu_boost_locked();  /* keep interactive frequency warm during drags (100 ms throttle) */
+                    if (event.code == SYN_MT_REPORT && !mt_seen_type_b)
+                    {
+                        if (mt_a_cur_have_xy && mt_a_cur_n < MT_MAX)
+                        {
+                            mt_a_cur_n++;
+                            mt_a_cur_have_xy = false;
+                            mt_seen_type_a = true;
+                        }
+                    }
+                    else if (event.code == SYN_REPORT)
+                    {
+                        if (mt_seen_type_a && !mt_seen_type_b)
+                        {
+                            for (int k = 0; k < mt_a_cur_n; k++)
+                            {
+                                mt_a_x[k] = mt_a_cur_x[k];
+                                mt_a_y[k] = mt_a_cur_y[k];
+                            }
+                            mt_a_n = mt_a_cur_n;
+                            mt_a_cur_n = 0;
+                            mt_a_cur_have_xy = false;
+                        }
+                        if (touch_down)
+                        {
+                            trail_push(true);       /* frame's position is complete */
+                            m6_cpu_boost_locked();  /* keep interactive frequency warm during drags (100 ms throttle) */
+                        }
+                    }
                 }
             }
         }
@@ -298,6 +397,40 @@ int m6_touch_poll_now(int *pos)
     int bm = button_bitmap;
     pthread_mutex_unlock(&input_mtx);
     return bm;
+}
+
+/* Return all active touch points packed as (x << 16) | y for Arcade dual-thumb
+ * controls (D-pad + O/X simultaneously). Supports MT Protocol B and A, plus
+ * single-touch fallback. */
+int m6_touch_points(int *xy, int max_pts)
+{
+    if (!xy || max_pts <= 0)
+        return 0;
+    pthread_mutex_lock(&input_mtx);
+    drain_evdev_locked(1, 1);
+    int n = 0;
+    if (!touch_enabled)
+    {
+        pthread_mutex_unlock(&input_mtx);
+        return 0;
+    }
+    if (mt_seen_type_b)
+    {
+        for (int k = 0; k < MT_MAX && n < max_pts; k++)
+            if (mt_b_id[k] >= 0)
+                xy[n++] = (mt_b_x[k] << 16) | mt_b_y[k];
+    }
+    else if (mt_seen_type_a)
+    {
+        for (int k = 0; k < mt_a_n && n < max_pts; k++)
+            xy[n++] = (mt_a_x[k] << 16) | mt_a_y[k];
+    }
+    else if (touch_down)
+    {
+        xy[n++] = (last_x << 16) | last_y;
+    }
+    pthread_mutex_unlock(&input_mtx);
+    return n;
 }
 
 /* Sub-tick precise wait during active scrolling/animations: sleeps up to ms

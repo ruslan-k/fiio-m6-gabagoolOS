@@ -7,6 +7,9 @@
  * at a time; Next has its own line, so Right pairs with A or B and Left with neither. */
 #include "gb/gb.h"
 #include "nes/nesemu.h"
+#include "pico8/pico8.h"
+
+static void p8cat_page(void);             /* sloppy_p8cat.inc */
 
 /* a whole object fading (set_opa fades only its fill): the games' cards and notes */
 static void gm_opa_cb(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
@@ -19,7 +22,9 @@ static const char *arc_root = "";
 #define ARC_SCALE   3
 #define ARC_PIC_W   (GB_W * ARC_SCALE)    /* 480: the screen's width */
 #define ARC_PIC_H_NES (NES_SHOW_H * 2)    /* 448: the NES's picture is 240 wide, shown twice */
-static int arc_pic_h = GB_H * ARC_SCALE;  /* 432 for a Game Boy, ARC_PIC_H_NES for an NES: set as a game starts */
+#define ARC_P8_PX     ARC_PIC_W               /* 480: full screen width (128 x 15/4, 1:1 square) */
+#define ARC_PIC_H_P8  ARC_P8_PX               /* 480: edge-to-edge portrait and sideways square */
+static int arc_pic_h = GB_H * ARC_SCALE;  /* 432 for GB, 448 for NES, 480 for PICO-8 */
 #define ARC_PIC_H   arc_pic_h
 #define ARC_PIC_Y   SB_H
 #define ARC_PAD_Y   (ARC_PIC_Y + ARC_PIC_H)
@@ -29,14 +34,14 @@ static int arc_pic_h = GB_H * ARC_SCALE;  /* 432 for a Game Boy, ARC_PIC_H_NES f
 #define ARC_SNAP_H  72
 #define ARC_DOOM_WAD ROCKBOX_DIR "/doom/doom1.wad"
 
-enum { ARC_GB, ARC_GBC, ARC_NES };      /* the systems */
+enum { ARC_GB, ARC_GBC, ARC_NES, ARC_P8 };   /* the systems */
 struct arc_rom {
     char path[MAX_PATH];
     char name[64];
-    unsigned char sys;                    /* ARC_GB .. ARC_NES */
+    unsigned char sys;                    /* ARC_GB .. ARC_P8 */
     lv_image_dsc_t art;                   /* data NULL: none read */
 };
-/* the two cores, as the page calls them; arc_core is the one playing (or
+/* the three cores, as the page calls them; arc_core is the one playing (or
  * last played). The Game Boy's are gb/'s own calls. */
 struct arc_core {
     int (*open)(const char *rom, const char *save);
@@ -52,14 +57,17 @@ struct arc_core {
     int (*battery_save)(void);
 };
 static int arc_gb_fps(void) { return GB_FPS_X100; }
-static const struct arc_core arc_cores[2] = {
+static const struct arc_core arc_cores[3] = {
     { gb_open, gb_close, gb_running, gb_error, gb_frame, gb_take_sound, gb_sample_hz, arc_gb_fps,
       gb_state_save, gb_state_load, gb_battery_save },
     { nes_open, nes_close, nes_running, nes_error, nes_frame, nes_take_sound, nes_sample_hz, nes_fps_x100,
       nes_state_save, nes_state_load, nes_battery_save },
+    { p8_open, p8_close, p8_running, p8_error, p8_frame, p8_take_sound, p8_sample_hz, p8_fps_x100,
+      p8_state_save, p8_state_load, p8_battery_save },
 };
 static const struct arc_core *arc_core = &arc_cores[0];
 static bool arc_nes(void) { return arc_core == &arc_cores[1]; }
+static bool arc_p8(void) { return arc_core == &arc_cores[2]; }
 static struct arc_rom *arc_roms;
 static int arc_n;
 static lv_obj_t *arc_page_obj;
@@ -129,11 +137,28 @@ static void arc_mkdirs(void)
     mkdir(p);
 }
 /* the battery save: beside the cartridge, its ending swapped for .sav */
+static bool arc_is_p8_png(const char *f)
+{
+    size_t n = strlen(f);
+    return n > 7 && !strcasecmp(f + n - 7, ".p8.png");
+}
+static bool arc_is_p8(const char *f)
+{
+    size_t n = strlen(f);
+    return arc_is_p8_png(f) || (n > 3 && !strcasecmp(f + n - 3, ".p8"));
+}
 static void arc_save_base(const char *rom, char *out, size_t n)
 {
     strlcpy(out, rom, n);
+    char *slash = strrchr(out, '/');
+    size_t len = strlen(out);
+    if (len > 7 && !strcasecmp(out + len - 7, ".p8.png") && (!slash || out + len - 7 > slash))
+    {
+        out[len - 7] = 0;
+        return;
+    }
     char *dot = strrchr(out, '.');
-    if (dot && dot > strrchr(out, '/')) *dot = 0;
+    if (dot && (!slash || dot > slash)) *dot = 0;
 }
 
 /* the list */
@@ -142,15 +167,20 @@ static bool arc_is_rom(const char *f)
     size_t n = strlen(f);
     if (f[0] == '.') return false;       /* a Mac's ._ shadow of the file is 4 KB of nothing */
     return (n > 4 && !strcasecmp(f + n - 4, ".gbc")) || (n > 3 && !strcasecmp(f + n - 3, ".gb")) ||
-           (n > 4 && !strcasecmp(f + n - 4, ".nes"));
+           (n > 4 && !strcasecmp(f + n - 4, ".nes")) || arc_is_p8(f);
 }
 /* the name people gave the file, less its ending and the dump tags that
  * follow a title in brackets: "Tetris (World) (Rev 1).gb" is Tetris */
 static void arc_name(const char *file, char *out, size_t cap)
 {
     strlcpy(out, file, cap);
-    char *dot = strrchr(out, '.');
-    if (dot) *dot = 0;
+    size_t len = strlen(out);
+    if (len > 7 && !strcasecmp(out + len - 7, ".p8.png")) out[len - 7] = 0;
+    else
+    {
+        char *dot = strrchr(out, '.');
+        if (dot) *dot = 0;
+    }
     for (char *c = out + 1; *c; c++)
         if ((*c == '(' || *c == '[') && c[-1] == ' ') { c[-1] = 0; break; }
     for (char *c = out; *c; c++) if (*c == '_') *c = ' ';
@@ -164,9 +194,8 @@ static bool arc_header_color(const char *path)
     if (fd >= 0) close(fd);
     return ok && (c == 0x80 || c == 0xC0);
 }
-/* the shelves in the page's order: Color first (the newer, brighter
- * shelf), then the Game Boy, then the NES */
-static const unsigned char arc_shelf[3] = { [ARC_GBC] = 0, [ARC_GB] = 1, [ARC_NES] = 2 };
+/* the shelves in the page's order: PICO-8, Color, Game Boy, NES */
+static const unsigned char arc_shelf[4] = { [ARC_P8] = 0, [ARC_GBC] = 1, [ARC_GB] = 2, [ARC_NES] = 3 };
 static int arc_cmp(const void *a, const void *b)
 {
     const struct arc_rom *x = a, *y = b;
@@ -183,14 +212,14 @@ static void arc_free_art(void)
 }
 static void arc_scan(void)
 {
-    static const char *const subs[] = { "/Games/GBC", "/Games/GB", "/Games/NES", "/Games" };
+    static const char *const subs[] = { "/Games/PICO8", "/Games/P8", "/Games/GBC", "/Games/GB", "/Games/NES", "/Games" };
     arc_free_art();
     if (!arc_roms) arc_roms = calloc(ARC_MAX, sizeof *arc_roms);
     arc_n = 0;
     if (!arc_roms) return;
     for (unsigned k = 0; k < sizeof subs / sizeof subs[0]; k++)
     {
-        char dir[64];
+        char dir[128];
         snprintf(dir, sizeof dir, "%s%s", arc_root, subs[k]);
         DIR *d = opendir(dir);
         struct dirent *e;
@@ -202,7 +231,8 @@ static void arc_scan(void)
             snprintf(r->path, sizeof r->path, "%s/%s", dir, e->d_name);
             arc_name(e->d_name, r->name, sizeof r->name);
             size_t n = strlen(e->d_name);
-            if (!strcasecmp(e->d_name + n - 4, ".nes")) r->sys = ARC_NES;
+            if (arc_is_p8(e->d_name)) r->sys = ARC_P8;
+            else if (!strcasecmp(e->d_name + n - 4, ".nes")) r->sys = ARC_NES;
             else r->sys = !strcasecmp(e->d_name + n - 4, ".gbc") || arc_header_color(r->path) ? ARC_GBC : ARC_GB;
             arc_n++;
         }
@@ -210,16 +240,22 @@ static void arc_scan(void)
     }
     qsort(arc_roms, arc_n, sizeof *arc_roms, arc_cmp);
 }
-/* a picture for a row: box art of the same name, else where it was left */
+/* a picture for a row: box art of the same name (or .p8.png label), else where it was left */
 static void arc_load_art(struct arc_rom *r)
 {
     if (r->art.data) return;
     char p[MAX_PATH], base[MAX_PATH];
     uint16_t *px = NULL;
     int w = 0, h = 0;
+    bool got = false;
+    if (r->sys == ARC_P8 && arc_is_p8_png(r->path))
+        got = file_exists(r->path) && sl_png_load565(r->path, ARC_THUMB_W, ARC_THUMB_H, &px, &w, &h);
     arc_save_base(r->path, base, sizeof base);
-    snprintf(p, sizeof p, "%s.png", base);
-    bool got = file_exists(p) && sl_png_load565(p, ARC_THUMB_W, ARC_THUMB_H, &px, &w, &h);
+    if (!got)
+    {
+        snprintf(p, sizeof p, "%s.png", base);
+        got = file_exists(p) && sl_png_load565(p, ARC_THUMB_W, ARC_THUMB_H, &px, &w, &h);
+    }
     if (!got)
     {
         char nm[MAX_PATH];
@@ -272,12 +308,19 @@ static bool arc_has_state(const char *rom, const char *ending)
 }
 
 static void arc_play(int k);
-/* a system's colour (the Color's grape, the NES's red, the original's
+/* a system's colour (PICO-8's rose, the Color's grape, the NES's red, the original's
  * grey-green) and name */
-static uint32_t arc_tint(const struct arc_rom *r) { return r->sys == ARC_GBC ? 0x7a5bd6 : r->sys == ARC_NES ? 0xa8323e : 0x6d7a6a; }
+static uint32_t arc_tint(const struct arc_rom *r) { return r->sys == ARC_P8 ? 0xff004d : r->sys == ARC_GBC ? 0x7a5bd6 : r->sys == ARC_NES ? 0xa8323e : 0x6d7a6a; }
 static const char *arc_sys_name(const struct arc_rom *r)
 {
-    return r->sys == ARC_GBC ? "Game Boy Color" : r->sys == ARC_NES ? "NES" : "Game Boy";
+    return r->sys == ARC_P8 ? "PICO-8" : r->sys == ARC_GBC ? "Game Boy Color" : r->sys == ARC_NES ? "NES" : "Game Boy";
+}
+static bool arc_p8_has_data(const char *rom)
+{
+    char p[MAX_PATH + 8];
+    arc_save_base(rom, p, sizeof p);
+    strlcat(p, ".p8dat", sizeof p);
+    return file_exists(p);
 }
 static void arc_row_cb(lv_event_t *e) { arc_play((int)(intptr_t)lv_event_get_user_data(e)); }
 /* a cartridge's picture, or a drawn one: the pad on its system's colour */
@@ -320,8 +363,12 @@ static lv_obj_t *arc_row(lv_obj_t *g, int k)
     sl_label_deep(a);
     set_place(a, tx, y, lw);
     char sub[96];
-    snprintf(sub, sizeof sub, "%s \xc2\xb7 %s", sl_tr(arc_sys_name(r)),
-             sl_tr(arc_has_state(r->path, ".resume") ? "Saved where you left it" : "New"));
+    if (r->sys == ARC_P8)
+        snprintf(sub, sizeof sub, "%s \xc2\xb7 %s", sl_tr(arc_sys_name(r)),
+                 sl_tr(arc_p8_has_data(r->path) ? "Saved data" : "New"));
+    else
+        snprintf(sub, sizeof sub, "%s \xc2\xb7 %s", sl_tr(arc_sys_name(r)),
+                 sl_tr(arc_has_state(r->path, ".resume") ? "Saved where you left it" : "New"));
     lv_obj_t *b = text(row, sub, &ss_regular_16, C_SUB);
     lv_obj_set_size(b, lw, lh2);
     lv_label_set_long_mode(b, LV_LABEL_LONG_DOT);
@@ -382,6 +429,7 @@ static void arc_continue(lv_obj_t *body, int k)
 static void arc_scan_cb(lv_event_t *e);
 static void doom_open(void);
 static void arc_doom_cb(lv_event_t *e) { (void)e; doom_open(); }
+static void arc_p8cat_cb(lv_event_t *e) { (void)e; p8cat_page(); }
 static void arc_transfer_cb(lv_event_t *e) { wf_share_cb(e); }
 static void arc_page_deleted(lv_event_t *e)
 {
@@ -399,12 +447,14 @@ static void arcade_page_at(bool replace)
     arc_scan();
     if (!arc_n)
     {
-        /* nothing to play: where they go, which kinds, and two ways to get them there */
+        /* nothing to play: where they go, which kinds, and ways to get them there */
         lv_obj_t *c = sl_empty(body, IC_CARTRIDGE, 96, "No games on the card yet.",
-                               "Put Game Boy cartridges (.gb) in Games/GB, Game Boy Color ones (.gbc) in Games/GBC "
-                               "and NES ones (.nes) in Games/NES at the top of the card. GabagoolOS doesn't come with any.", 40);
+                               "Download PICO-8 games from the online catalog, or put cartridges in Games/PICO8 (.p8.png), "
+                               "Games/GB (.gb), Games/GBC (.gbc) and Games/NES (.nes).", 40);
         lv_obj_set_style_pad_bottom(c, SL_SP_XS, 0);
         lv_obj_t *g = set_group(body, "HOW TO ADD THEM");
+        set_action_sub(g, LV_SYMBOL_DOWNLOAD, 0xff004d, "PICO-8 Catalog", "Browse and download games over Wi-Fi",
+                       arc_p8cat_cb, NULL);
         set_action_sub(g, LV_SYMBOL_WIFI, 0x3a8ee6, "Over Wi-Fi", "Transfer in Wi-Fi, then open the Games folder",
                        arc_transfer_cb, NULL);
         /* said, not done: no chevron, no press */
@@ -420,9 +470,12 @@ static void arcade_page_at(bool replace)
         for (int k = 0; k < arc_n && arc_last[0]; k++)
             if (!strcmp(arc_roms[k].path, arc_last)) last = k;
         if (last >= 0) arc_continue(body, last);
-        static const unsigned char shelves[3] = { ARC_GBC, ARC_GB, ARC_NES };
-        static const char *const heads[3] = { "GAME BOY COLOR", "GAME BOY", "NES" };
-        for (int i = 0; i < 3; i++)
+        lv_obj_t *og = set_group(body, "ONLINE");
+        set_action_sub(og, LV_SYMBOL_DOWNLOAD, 0xff004d, "PICO-8 Catalog", "Browse and download games from Lexaloffle BBS",
+                       arc_p8cat_cb, NULL);
+        static const unsigned char shelves[4] = { ARC_P8, ARC_GBC, ARC_GB, ARC_NES };
+        static const char *const heads[4] = { "PICO-8", "GAME BOY COLOR", "GAME BOY", "NES" };
+        for (int i = 0; i < 4; i++)
         {
             int count = 0;
             for (int k = 0; k < arc_n; k++) count += arc_roms[k].sys == shelves[i];
@@ -434,7 +487,7 @@ static void arcade_page_at(bool replace)
     }
     lv_obj_t *g = set_group(body, "MORE GAMES");
     set_action_sub(g, NULL, 0, "Doom", "The 1993 shooter, as a classic Rockbox program", arc_doom_cb, NULL);
-    opt_note(body, arc_n ? "More cartridges go in Games/GB, Games/GBC and Games/NES. Saves sit beside each one." :
+    opt_note(body, arc_n ? "More cartridges go in Games/PICO8, Games/GB, Games/GBC and Games/NES. Saves sit beside each one." :
                            "Games you add appear here by their file names, newest systems first.");
     arc_page_obj = p;
     if (replace) page_replace(p, true); else page_push(p);
@@ -451,6 +504,7 @@ enum { ARC_K_DPAD = 0x0f };
 static struct {
     lv_obj_t *page, *screen, *pad, *arm[4], *arrow[4], *hub, *btn_a, *btn_b, *btn_sel, *btn_start, *btn_menu, *note;
     lv_obj_t *side;                        /* sideways: the screen either side of the picture, read, not drawn */
+    lv_obj_t *p8_side, *p8_arm[4], *p8_arrow[4], *p8_btn_a, *p8_btn_b; /* PICO-8 sideways drawn controls */
     bool held;                             /* paused by a lock or a panel, not by the menu */
     unsigned pulse, pulse_frames;          /* a button pressed once from the menu (Start, Select) */
     uint16_t *px;                          /* the picture at three times */
@@ -564,7 +618,7 @@ static void arc_sound_push(void)
     float target = arc_fs * 0.045f, err = ((float)fill - target) / target;
     if (err > 1) err = 1;
     if (err < -1) err = -1;
-    float step = (float)gb_sample_hz() / arc_fs * (1.0f + 0.005f * err);
+    float step = (float)arc_core->sample_hz() / arc_fs * (1.0f + 0.005f * err);
     uint32_t w = arc_ring_w;
     while (arc_rs_pos < n)
     {
@@ -653,8 +707,92 @@ static void arc_blit_side_nes(void)
         }
     }
 }
+static void arc_blit_p8(void)
+{
+    static const uint8_t rep[4] = { 4, 4, 3, 4 };
+    const uint16_t *pic = p8_picture();
+    int fx = arc_opt.fx;
+    int dy = 0;
+    for (int y = 0; y < P8_H; y++)
+    {
+        const uint16_t *s = pic + y * P8_W;
+        int rh = rep[y & 3];
+        uint16_t *d = arc.px + dy * ARC_P8_PX;
+        uint16_t *p = d;
+        if (fx == ARC_FX_GRID)
+        {
+            for (int x = 0; x < P8_W; x += 4)
+            {
+                uint16_t c0 = s[x], c1 = s[x + 1], c2 = s[x + 2], c3 = s[x + 3];
+                p[0] = p[1] = p[2] = c0; p[3] = arc_dim(c0);
+                p[4] = p[5] = p[6] = c1; p[7] = arc_dim(c1);
+                p[8] = p[9] = c2;        p[10] = arc_dim(c2);
+                p[11] = p[12] = p[13] = c3; p[14] = arc_dim(c3);
+                p += 15;
+            }
+        }
+        else
+        {
+            for (int x = 0; x < P8_W; x += 4)
+            {
+                uint16_t c0 = s[x], c1 = s[x + 1], c2 = s[x + 2], c3 = s[x + 3];
+                p[0] = p[1] = p[2] = p[3] = c0;
+                p[4] = p[5] = p[6] = p[7] = c1;
+                p[8] = p[9] = p[10] = c2;
+                p[11] = p[12] = p[13] = p[14] = c3;
+                p += 15;
+            }
+        }
+        for (int r = 1; r < rh - 1; r++)
+            memcpy(d + r * ARC_P8_PX, d, ARC_P8_PX * 2);
+        uint16_t *last = d + (rh - 1) * ARC_P8_PX;
+        if (fx == ARC_FX_SCAN)
+            for (int x = 0; x < ARC_P8_PX; x++) last[x] = arc_half(d[x]);
+        else if (fx == ARC_FX_GRID)
+            for (int x = 0; x < ARC_P8_PX; x++) last[x] = arc_dim(d[x]);
+        else
+            memcpy(last, d, ARC_P8_PX * 2);
+        dy += rh;
+    }
+}
+static void arc_blit_side_p8(void)
+{
+    static const uint8_t rep[4] = { 4, 4, 3, 4 };
+    const uint16_t *pic = p8_picture();
+    bool cw = arc_side_cw();
+    int fx = arc_opt.fx;
+    int dr = 0;
+    for (int r = 0; r < P8_W; r++)
+    {
+        int gx = cw ? P8_W - 1 - r : r;
+        int rh = rep[gx & 3];
+        uint16_t *d = arc.px + dr * ARC_P8_PX;
+        uint16_t *p = d;
+        const uint16_t *s = pic + gx + (cw ? 0 : (P8_H - 1) * P8_W);
+        int step = cw ? P8_W : -P8_W;
+        for (int k = 0; k < P8_H; k++, s += step)
+        {
+            int gy = cw ? k : P8_H - 1 - k;
+            int rw = rep[gy & 3];
+            uint16_t c = *s;
+            for (int j = 0; j < rw; j++) p[j] = c;
+            if (fx == ARC_FX_SCAN) p[cw ? rw - 1 : 0] = arc_half(c);
+            else if (fx == ARC_FX_GRID) p[cw ? rw - 1 : 0] = arc_dim(c);
+            p += rw;
+        }
+        for (int j = 1; j < rh; j++)
+            memcpy(d + j * ARC_P8_PX, d, ARC_P8_PX * 2);
+        if (fx == ARC_FX_GRID)
+        {
+            uint16_t *g = d + (cw ? 0 : rh - 1) * ARC_P8_PX;
+            for (int x = 0; x < ARC_P8_PX; x++) g[x] = arc_dim(d[ARC_P8_PX + x]);
+        }
+        dr += rh;
+    }
+}
 static void arc_blit_side(void)
 {
+    if (arc_p8()) { arc_blit_side_p8(); lv_obj_invalidate(arc.screen); return; }
     if (arc_nes()) { arc_blit_side_nes(); lv_obj_invalidate(arc.screen); return; }
     const uint16_t *pic = gb_picture();
     bool cw = arc_side_cw();
@@ -688,6 +826,7 @@ static void arc_blit_side(void)
 static void arc_blit(void)
 {
     if (arc_opt.side) { arc_blit_side(); return; }
+    if (arc_p8()) { arc_blit_p8(); lv_obj_invalidate(arc.screen); return; }
     if (arc_nes()) { arc_blit_nes(); lv_obj_invalidate(arc.screen); return; }
     const uint16_t *pic = gb_picture();
     for (int y = 0; y < GB_H; y++)
@@ -722,7 +861,15 @@ static void arc_write_thumb(const char *rom)
 {
     static uint16_t t[ARC_SNAP_W * ARC_SNAP_H];
     const uint16_t *pic = gb_picture();
-    if (arc_nes())
+    if (arc_p8())
+    {
+        if (arc_is_p8_png(rom)) return;    /* .p8.png already carries its label art */
+        const uint16_t *p8 = p8_picture();
+        for (int y = 0; y < ARC_SNAP_H; y++)
+            for (int x = 0; x < ARC_SNAP_W; x++)
+                t[y * ARC_SNAP_W + x] = p8[(y * P8_H / ARC_SNAP_H) * P8_W + (x * P8_W / ARC_SNAP_W)];
+    }
+    else if (arc_nes())
     {
         /* the NES's in the same 80 x 72: 3 x 3 blocks of its middle 240 x 216 */
         const uint8_t *v = nes_picture() + (NES_CUT + 12) * NES_PITCH + NES_LEFT + NES_CUT;
@@ -761,6 +908,12 @@ static void arc_write_thumb(const char *rom)
 static void arc_keep_place(void)
 {
     if (!arc_core->running() || arc.rom < 0) return;
+    if (arc_p8())
+    {
+        arc_core->battery_save();
+        arc_write_thumb(arc_roms[arc.rom].path);
+        return;
+    }
     char p[MAX_PATH];
     arc_mkdirs();
     arc_state_path(arc_roms[arc.rom].path, ".resume", p, sizeof p);
@@ -799,7 +952,7 @@ static unsigned arc_keys_at(int x, int y)
         if (2 * abs(dy) > abs(dx)) k |= dy > 0 ? GB_DOWN : GB_UP;
         return k;
     }
-    if (abs(y - ARC_SS_Y) <= ARC_SS_H / 2 + 12)
+    if (!arc_p8() && abs(y - ARC_SS_Y) <= ARC_SS_H / 2 + 12)
     {
         if (abs(x - ARC_SEL_X) <= ARC_SS_W / 2 + 6) return GB_SELECT;
         if (abs(x - ARC_START_X) <= ARC_SS_W / 2 + 6) return GB_START;
@@ -821,15 +974,53 @@ static unsigned arc_keys_at(int x, int y)
  * down from the keys' edge. Left of the picture: Up (the half nearer the
  * keys), Down; right of it: A. */
 #define ARC_SIDE_BAR ((H - ARC_PIC_W) / 2)   /* 160: the screen either side of the picture */
+#define ARC_P8_SIDE_BAR ((H - ARC_P8_PX) / 2) /* 160: side bars flanking 480x480 PICO-8 screen */
+#define ARC_P8_SD_U  80
+#define ARC_P8_SD_V  248
+#define ARC_P8_SD_R  68
+#define ARC_P8_SD_ARM 46
+#define ARC_P8_SO_U  744
+#define ARC_P8_SO_V  200
+#define ARC_P8_SX_U  694
+#define ARC_P8_SX_V  296
+#define ARC_P8_SAB_R 38
 static void arc_side_uv(int x, int y, int *u, int *v)
 {
     if (arc_side_cw()) { *u = H - 1 - y; *v = x; }
     else { *u = y; *v = W - 1 - x; }
 }
+static void arc_side_to_xy(int u, int v, int *x, int *y)
+{
+    if (arc_side_cw()) { *x = v; *y = H - 1 - u; }
+    else { *x = W - 1 - v; *y = u; }
+}
 static unsigned arc_side_keys_at(int x, int y)
 {
     int u, v;
     arc_side_uv(x, y, &u, &v);
+    if (arc_p8())
+    {
+        if (u < ARC_P8_SIDE_BAR)
+        {
+            int du = u - ARC_P8_SD_U, dv = v - ARC_P8_SD_V;
+            if (du * du + dv * dv < 12 * 12 || du * du + dv * dv > (ARC_P8_SD_R + 40) * (ARC_P8_SD_R + 40)) return 0;
+            unsigned k = 0;
+            if (2 * abs(du) > abs(dv)) k |= du > 0 ? GB_RIGHT : GB_LEFT;
+            if (2 * abs(dv) > abs(du)) k |= dv > 0 ? GB_DOWN : GB_UP;
+            return k;
+        }
+        if (u >= H - ARC_P8_SIDE_BAR)
+        {
+            int da = (u - ARC_P8_SO_U) * (u - ARC_P8_SO_U) + (v - ARC_P8_SO_V) * (v - ARC_P8_SO_V);
+            int db = (u - ARC_P8_SX_U) * (u - ARC_P8_SX_U) + (v - ARC_P8_SX_V) * (v - ARC_P8_SX_V);
+            int reach = (ARC_P8_SAB_R + 30) * (ARC_P8_SAB_R + 30);
+            if (da > reach && db > reach) return 0;
+            int ra = (int)sqrtf((float)da), rb = (int)sqrtf((float)db);
+            if (abs(ra - rb) < 12 && ra < ARC_P8_SAB_R + 22 && rb < ARC_P8_SAB_R + 22) return GB_A | GB_B;
+            return da <= db ? GB_A : GB_B;
+        }
+        return 0;
+    }
     if (u < ARC_SIDE_BAR) return v < W / 2 ? GB_UP : GB_DOWN;
     if (u >= H - ARC_SIDE_BAR) return GB_A;
     return 0;
@@ -846,17 +1037,29 @@ static void arc_show_keys(void)
         if (changed & arm_key[i])
         {
             bool on = k & arm_key[i];
-            lv_obj_set_style_bg_opa(arc.arm[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-            lv_obj_set_style_text_color(arc.arrow[i], lv_color_hex(on ? sl_ink_on(acc) : ink), 0);
+            if (arc.arm[i]) lv_obj_set_style_bg_opa(arc.arm[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+            if (arc.arrow[i]) lv_obj_set_style_text_color(arc.arrow[i], lv_color_hex(on ? sl_ink_on(acc) : ink), 0);
+            if (arc.p8_arm[i]) lv_obj_set_style_bg_opa(arc.p8_arm[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+            if (arc.p8_arrow[i]) lv_obj_set_style_text_color(arc.p8_arrow[i], lv_color_hex(on ? sl_ink_on(acc) : ink), 0);
         }
     lv_obj_t *b[4] = { arc.btn_a, arc.btn_b, arc.btn_sel, arc.btn_start };
     static const unsigned bk[4] = { GB_A, GB_B, GB_SELECT, GB_START };
     for (int i = 0; i < 4; i++)
-        if (changed & bk[i])
+        if ((changed & bk[i]) && b[i])
         {
             if (k & bk[i]) lv_obj_add_state(b[i], LV_STATE_PRESSED);
             else lv_obj_remove_state(b[i], LV_STATE_PRESSED);
         }
+    if ((changed & GB_A) && arc.p8_btn_a)
+    {
+        if (k & GB_A) lv_obj_add_state(arc.p8_btn_a, LV_STATE_PRESSED);
+        else lv_obj_remove_state(arc.p8_btn_a, LV_STATE_PRESSED);
+    }
+    if ((changed & GB_B) && arc.p8_btn_b)
+    {
+        if (k & GB_B) lv_obj_add_state(arc.p8_btn_b, LV_STATE_PRESSED);
+        else lv_obj_remove_state(arc.p8_btn_b, LV_STATE_PRESSED);
+    }
 }
 static void arc_menu_open(void);
 static void arc_pressed(unsigned now_held, unsigned was_held);
@@ -873,16 +1076,23 @@ static void arc_pad_cb(lv_event_t *e)
             arc_menu_open();
             return;
         }
+#if !(defined(FIIO_M6_LINUX) && !defined(SIMULATOR))
         unsigned t = arc_keys_at(pt.x, pt.y);
         arc_pressed(t, arc.touch);
         arc.released |= arc.touch & ~t;
         arc.touch = t;
+#endif
     }
+#if !(defined(FIIO_M6_LINUX) && !defined(SIMULATOR))
     else { arc.released |= arc.touch; arc.touch = 0; }   /* released, or the press was taken */
     arc_show_keys();
+#endif
 }
 static void arc_side_cb(lv_event_t *e)
 {
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    (void)e;
+#else
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING)
     {
@@ -895,6 +1105,7 @@ static void arc_side_cb(lv_event_t *e)
     }
     else { arc.released |= arc.touch; arc.touch = 0; }
     arc_show_keys();
+#endif
 }
 /* Sideways, a side key by where it is: from the power key, Volume up, Volume down, Play
  * and Next are Left, A, B and Right, reversed when the screen is upside down. b comes
@@ -1001,6 +1212,23 @@ static void arc_tick(lv_timer_t *t)
         if (arc_core->running()) { arc_menu_open(); return; }
     }
     if (arc.paused || !arc_core->running()) return;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    {
+        int pts[4];
+        int npts = m6_touch_points(pts, 4);
+        unsigned mt = 0;
+        for (int i = 0; i < npts; i++)
+        {
+            int px = pts[i] >> 16, py = pts[i] & 0xffff;
+            if (sl_flipped) { px = W - 1 - px; py = H - 1 - py; }
+            mt |= arc_opt.side ? arc_side_keys_at(px, py) : arc_keys_at(px, py);
+        }
+        arc_pressed(mt, arc.touch);
+        arc.released |= arc.touch & ~mt;
+        arc.touch = mt;
+        arc_show_keys();
+    }
+#endif
     uint32_t now = lv_tick_get();          /* the interface's clock (sl_ms on the player) */
     uint32_t due = (uint32_t)((uint64_t)(now - arc.t0) * (unsigned)arc_core->fps_x100() / 100000);
     int n = (int)(due - arc.frames);
@@ -1075,7 +1303,7 @@ static void arc_restart_cb(lv_event_t *e)
     arc_save_base(arc_roms[arc.rom].path, base, sizeof base);
     arc_core->battery_save();
     if (arc_core->open(arc_roms[arc.rom].path, base)) toast_warn("Could not open the game");
-    if (!arc_nes()) gb_palette(arc_opt.pal);
+    if (!arc_nes() && !arc_p8()) gb_palette(arc_opt.pal);
     arc_menu_close();
 }
 static void arc_quit_cb(lv_event_t *e) { (void)e; arc_menu_close(); page_pop(); }
@@ -1254,16 +1482,19 @@ static void arc_menu_fill(void)
     sl_place(t2, 16, 12 + lv_font_get_line_height(&ss_semibold_23) + 4);
     lv_obj_set_height(hd, LV_MAX(84, 12 + lv_font_get_line_height(&ss_semibold_23) + 4 + lv_font_get_line_height(&ss_regular_16) + 12));
     acts_row_cb(LV_SYMBOL_PLAY, "Resume", arc_resume_cb, 0);
-    if (arc_opt.side)
+    if (arc_opt.side && !arc_p8())
     {
         /* sideways the screen has no room for them: here, each pressed once */
         acts_row_cb(LV_SYMBOL_RIGHT, "START", arc_start_cb, 0);
         acts_row_cb(LV_SYMBOL_RIGHT, "SELECT", arc_select_cb, 0);
     }
-    acts_row_cb(LV_SYMBOL_DOWNLOAD, "Save game here", arc_save_cb, 0);
-    if (arc_has_state(r->path, ".state")) acts_row_cb(LV_SYMBOL_UPLOAD, "Load saved game", arc_load_cb, 0);
+    if (!arc_p8())
+    {
+        acts_row_cb(LV_SYMBOL_DOWNLOAD, "Save game here", arc_save_cb, 0);
+        if (arc_has_state(r->path, ".state")) acts_row_cb(LV_SYMBOL_UPLOAD, "Load saved game", arc_load_cb, 0);
+    }
     lv_obj_t *row;
-    if (!arc_nes() && !gb_color())         /* an original Game Boy's: the others have their own */
+    if (!arc_nes() && !arc_p8() && !gb_color()) /* an original Game Boy's: the others have their own */
     {
         acts_row_cb(LV_SYMBOL_IMAGE, "Colours", arc_pal_cb, 0);
         row = lv_obj_get_child(acts, -1);
@@ -1313,11 +1544,29 @@ static void arc_layout(void)
     if (!arc.page) return;
     bool side = arc_opt.side;
     memset(arc.px, 0, ARC_PIC_W * ARC_PIC_H * 2);
-    lv_canvas_set_buffer(arc.screen, arc.px, side ? ARC_PIC_H : ARC_PIC_W, side ? ARC_PIC_W : ARC_PIC_H, LV_COLOR_FORMAT_RGB565);
-    lv_obj_set_pos(arc.screen, side ? (W - ARC_PIC_H) / 2 : 0, side ? ARC_SIDE_BAR : ARC_PIC_Y);
+    if (arc_p8())
+    {
+        lv_canvas_set_buffer(arc.screen, arc.px, side ? ARC_P8_PX : ARC_PIC_W, side ? ARC_P8_PX : ARC_PIC_H, LV_COLOR_FORMAT_RGB565);
+        lv_obj_set_pos(arc.screen, side ? (W - ARC_P8_PX) / 2 : 0, side ? ARC_P8_SIDE_BAR : ARC_PIC_Y);
+    }
+    else
+    {
+        lv_canvas_set_buffer(arc.screen, arc.px, side ? ARC_PIC_H : ARC_PIC_W, side ? ARC_PIC_W : ARC_PIC_H, LV_COLOR_FORMAT_RGB565);
+        lv_obj_set_pos(arc.screen, side ? (W - ARC_PIC_H) / 2 : 0, side ? ARC_SIDE_BAR : ARC_PIC_Y);
+    }
     lv_obj_set_style_bg_color(arc.page, lv_color_hex(side ? 0x000000 : arc_bg()), 0);
-    if (side) { lv_obj_add_flag(arc.pad, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(arc.side, LV_OBJ_FLAG_HIDDEN); }
-    else { lv_obj_remove_flag(arc.pad, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(arc.side, LV_OBJ_FLAG_HIDDEN); }
+    if (side)
+    {
+        lv_obj_add_flag(arc.pad, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(arc.side, LV_OBJ_FLAG_HIDDEN);
+        if (arc.p8_side) lv_obj_remove_flag(arc.p8_side, LV_OBJ_FLAG_HIDDEN);
+    }
+    else
+    {
+        lv_obj_remove_flag(arc.pad, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(arc.side, LV_OBJ_FLAG_HIDDEN);
+        if (arc.p8_side) lv_obj_add_flag(arc.p8_side, LV_OBJ_FLAG_HIDDEN);
+    }
     if (arc.note && side) lv_obj_add_flag(arc.note, LV_OBJ_FLAG_HIDDEN);   /* its words would lie on their side */
     statusbar_show(!side);
     arc.touch = arc.keys = 0;
@@ -1337,6 +1586,78 @@ static void arc_side_build(lv_obj_t *pg)
     lv_obj_add_event_cb(arc.side, arc_side_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(arc.side, arc_side_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(arc.side, arc_side_cb, LV_EVENT_PRESS_LOST, NULL);
+    if (arc_p8())
+    {
+        /* Drawn sideways PICO-8 controls in the two 160x480 flanking bars */
+        uint32_t sf = arc_surface(), sp = arc_surface_p();
+        uint32_t ink = sl_theme() == 1 && !sl_zune() ? 0x43576a : sl_navy() ? 0xb3bfcb : 0xb8b8b8;
+        uint32_t acc = sl_zune() ? ZN_PINK : C_ACCENT_UI;
+        arc.p8_side = box(arc.side);
+        lv_obj_set_size(arc.p8_side, W, H);
+        lv_obj_set_pos(arc.p8_side, 0, 0);
+        lv_obj_remove_flag(arc.p8_side, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        int cx, cy;
+        arc_side_to_xy(ARC_P8_SD_U, ARC_P8_SD_V, &cx, &cy);
+        /* In panel coords: u runs along y, v runs along x */
+        lv_obj_t *h = box(arc.p8_side), *v = box(arc.p8_side);
+        lv_obj_set_size(h, ARC_P8_SD_ARM, 2 * ARC_P8_SD_R);
+        lv_obj_set_pos(h, cx - ARC_P8_SD_ARM / 2, cy - ARC_P8_SD_R);
+        lv_obj_set_size(v, 2 * ARC_P8_SD_R, ARC_P8_SD_ARM);
+        lv_obj_set_pos(v, cx - ARC_P8_SD_R, cy - ARC_P8_SD_ARM / 2);
+        lv_obj_t *cross[2] = { h, v };
+        for (int i = 0; i < 2; i++)
+        {
+            lv_obj_set_style_radius(cross[i], SL_R_MD, 0);
+            lv_obj_set_style_bg_color(cross[i], lv_color_hex(sf), 0);
+            lv_obj_set_style_bg_opa(cross[i], LV_OPA_COVER, 0);
+            sl_elevate(cross[i], SL_E1, 0);
+            lv_obj_remove_flag(cross[i], LV_OBJ_FLAG_CLICKABLE);
+        }
+        static const int du[4] = { 0, 1, 0, -1 }, dv[4] = { -1, 0, 1, 0 }; /* UP, RIGHT, DOWN, LEFT */
+        static const char *const sym_ccw[4] = { LV_SYMBOL_RIGHT, LV_SYMBOL_DOWN, LV_SYMBOL_LEFT, LV_SYMBOL_UP };
+        static const char *const sym_cw[4]  = { LV_SYMBOL_LEFT, LV_SYMBOL_UP, LV_SYMBOL_RIGHT, LV_SYMBOL_DOWN };
+        bool cw = arc_side_cw();
+        int arm_l = ARC_P8_SD_R - ARC_P8_SD_ARM / 2;
+        for (int i = 0; i < 4; i++)
+        {
+            int ax, ay;
+            arc_side_to_xy(ARC_P8_SD_U + du[i] * (ARC_P8_SD_ARM / 2 + arm_l / 2),
+                           ARC_P8_SD_V + dv[i] * (ARC_P8_SD_ARM / 2 + arm_l / 2), &ax, &ay);
+            int w = du[i] ? ARC_P8_SD_ARM : arm_l;
+            int hh = dv[i] ? ARC_P8_SD_ARM : arm_l;
+            lv_obj_t *a = box(arc.p8_side);
+            lv_obj_set_size(a, w, hh);
+            lv_obj_set_pos(a, ax - w / 2, ay - hh / 2);
+            lv_obj_set_style_radius(a, SL_R_MD, 0);
+            lv_obj_set_style_bg_color(a, lv_color_hex(acc), 0);
+            lv_obj_set_style_bg_opa(a, LV_OPA_TRANSP, 0);
+            lv_obj_remove_flag(a, LV_OBJ_FLAG_CLICKABLE);
+            arc.p8_arm[i] = a;
+            lv_obj_t *s = text(arc.p8_side, cw ? sym_cw[i] : sym_ccw[i], &sl_sym_18, ink);
+            arc.p8_arrow[i] = s;
+            lv_obj_update_layout(s);
+            lv_obj_set_pos(s, ax - lv_obj_get_width(s) / 2, ay - lv_obj_get_height(s) / 2);
+            lv_obj_remove_flag(s, LV_OBJ_FLAG_CLICKABLE);
+        }
+        lv_obj_t *hub = box(arc.p8_side);
+        lv_obj_set_size(hub, 20, 20);
+        lv_obj_set_pos(hub, cx - 10, cy - 10);
+        lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(hub, lv_color_hex(sp), 0);
+        lv_obj_set_style_bg_opa(hub, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(hub, LV_OBJ_FLAG_CLICKABLE);
+        int ox, oy, xx, xy;
+        arc_side_to_xy(ARC_P8_SO_U, ARC_P8_SO_V, &ox, &oy);
+        arc_side_to_xy(ARC_P8_SX_U, ARC_P8_SX_V, &xx, &xy);
+        arc.p8_btn_a = arc_round(arc.p8_side, ox, oy, 2 * ARC_P8_SAB_R, 2 * ARC_P8_SAB_R, acc,
+                                 lv_color_to_u32(lv_color_mix(lv_color_hex(acc), lv_color_black(), 200)) & 0xffffff,
+                                 "O", &ss_bold_28, sl_ink_on(acc));
+        arc.p8_btn_b = arc_round(arc.p8_side, xx, xy, 2 * ARC_P8_SAB_R, 2 * ARC_P8_SAB_R, sf, sp,
+                                 "X", &ss_bold_28, C_TEXT);
+        lv_obj_set_style_transform_rotation(arc.p8_btn_a, cw ? -900 : 900, 0);
+        lv_obj_set_style_transform_rotation(arc.p8_btn_b, cw ? -900 : 900, 0);
+        lv_obj_add_flag(arc.p8_side, LV_OBJ_FLAG_HIDDEN);
+    }
     lv_obj_add_flag(arc.side, LV_OBJ_FLAG_HIDDEN);
 }
 static void arc_rescan_async(void *ud) { (void)ud; arc_scan_cb(NULL); }
@@ -1362,18 +1683,19 @@ static void arc_play(int k)
     if (sl_btrx_on) { toast_warn("Stop receiving from your phone first"); return; }
     struct arc_rom *r = &arc_roms[k];
     bool nes = r->sys == ARC_NES;
+    bool p8 = r->sys == ARC_P8;
     {   /* the cartridge is read whole, and the screen and state come with it */
         int fd = open(r->path, O_RDONLY);  /* Rockbox's open: stat missed the card's path, counting 0 */
         long rom_kb = fd >= 0 ? (long)(lseek(fd, 0, SEEK_END) / 1024) : 0;
         if (fd >= 0) close(fd);
         if (nes) rom_kb += nes_chr_copy_kb(r->path);
-        if (!sl_app_room(rom_kb + (nes ? 650 : 600), "Arcade")) return;
+        if (!sl_app_room(rom_kb + (p8 ? 1800 : nes ? 650 : 600), "Arcade")) return;
     }
     char base[MAX_PATH];
     arc_save_base(r->path, base, sizeof base);
     arc_cfg_load();
-    arc_core = &arc_cores[nes];
-    arc_pic_h = nes ? ARC_PIC_H_NES : GB_H * ARC_SCALE;
+    arc_core = &arc_cores[p8 ? 2 : nes ? 1 : 0];
+    arc_pic_h = p8 ? ARC_PIC_H_P8 : nes ? ARC_PIC_H_NES : GB_H * ARC_SCALE;
     if (nes) nes_set_sample_hz(arc_nes_hz());
     uint16_t *px = malloc(ARC_PIC_W * ARC_PIC_H * 2);
     if (!px || arc_core->open(r->path, base))
@@ -1384,11 +1706,15 @@ static void arc_play(int k)
                                               "This cartridge couldn't be opened");
         return;
     }
-    sl_log("arcade: %s (%s)", r->path, nes ? "NES" : gb_color() ? "Game Boy Color" : "Game Boy");
-    if (!nes) gb_palette(arc_opt.pal);
-    char p[MAX_PATH];
-    arc_state_path(r->path, ".resume", p, sizeof p);
-    bool resumed = file_exists(p) && arc_core->state_load(p) == 0;
+    sl_log("arcade: %s (%s)", r->path, p8 ? "PICO-8" : nes ? "NES" : gb_color() ? "Game Boy Color" : "Game Boy");
+    if (!nes && !p8) gb_palette(arc_opt.pal);
+    bool resumed = false;
+    if (!p8)
+    {
+        char p[MAX_PATH];
+        arc_state_path(r->path, ".resume", p, sizeof p);
+        resumed = file_exists(p) && arc_core->state_load(p) == 0;
+    }
     if (np_open) np_hide(0);
     /* one sound at a time: the song waits, a station stops */
     if (st_on()) st_end(NULL);
@@ -1468,13 +1794,18 @@ static void arc_play(int k)
     lv_obj_set_style_radius(arc.hub, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(arc.hub, lv_color_hex(sp), 0);
     lv_obj_set_style_bg_opa(arc.hub, LV_OPA_COVER, 0);
-    /* A and B, on the slant the Game Boy has them */
-    arc.btn_b = arc_round(arc.pad, ARC_B_X, ARC_B_Y + py, 2 * ARC_AB_R, 2 * ARC_AB_R, sf, sp, "B", &ss_bold_28, C_TEXT);
+    /* A and B (O and X for PICO-8), on the slant the Game Boy has them */
+    arc.btn_b = arc_round(arc.pad, ARC_B_X, ARC_B_Y + py, 2 * ARC_AB_R, 2 * ARC_AB_R, sf, sp, p8 ? "X" : "B", &ss_bold_28, C_TEXT);
     arc.btn_a = arc_round(arc.pad, ARC_A_X, ARC_A_Y + py, 2 * ARC_AB_R, 2 * ARC_AB_R, acc,
-                          lv_color_to_u32(lv_color_mix(lv_color_hex(acc), lv_color_black(), 200)) & 0xffffff, "A", &ss_bold_28,
+                          lv_color_to_u32(lv_color_mix(lv_color_hex(acc), lv_color_black(), 200)) & 0xffffff, p8 ? "O" : "A", &ss_bold_28,
                           sl_ink_on(acc));
     arc.btn_sel = arc_round(arc.pad, ARC_SEL_X, ARC_SS_Y + py, ARC_SS_W, ARC_SS_H, sf, sp, "SELECT", &ss_semibold_18, ink);
     arc.btn_start = arc_round(arc.pad, ARC_START_X, ARC_SS_Y + py, ARC_SS_W, ARC_SS_H, sf, sp, "START", &ss_semibold_18, ink);
+    if (p8)
+    {
+        lv_obj_add_flag(arc.btn_sel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(arc.btn_start, LV_OBJ_FLAG_HIDDEN);
+    }
     arc.btn_menu = arc_round(arc.pad, W / 2, ARC_MENU_Y + py, 64, 36, sf, sp, LV_SYMBOL_PAUSE, &sl_sym_16, ink);
     for (int i = 0; i < 2; i++)
     {
@@ -1522,6 +1853,14 @@ static void arc_play(int k)
 
 /* ---- Doom: a classic Rockbox program, run once the interface's loop ends;
  * GabagoolOS starts again when it quits (sloppy_main). ---- */
+static void arc_play_path(const char *path)
+{
+    if (!path || !path[0]) return;
+    arc_scan();
+    for (int k = 0; k < arc_n; k++)
+        if (!strcmp(arc_roms[k].path, path)) { arc_play(k); return; }
+    toast_warn("This cartridge couldn't be opened");
+}
 static const char *arcade_path, *arcade_arg;   /* chosen, not yet confirmed */
 static void arcade_cancel_cb(lv_event_t *e) { (void)e; page_pop(); }
 static void arcade_go_cb(lv_event_t *e)

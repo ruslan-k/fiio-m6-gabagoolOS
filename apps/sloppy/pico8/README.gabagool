@@ -1,0 +1,47 @@
+A pure-C99 copy of femto8 (with pure-C z8lua and Lexaloffle pxa/legacy
+decompression), integrated into GabagoolOS Arcade for playing PICO-8
+cartridges (.p8.png and .p8) from the microSD card.
+
+Source: https://github.com/benbaker76/femto8
+Commit: f5d23393a8d1416db0d86b4133e86891da3808a6
+
+Licenses:
+- femto8: MIT License (see LICENSE)
+- z8lua (lua/): WTFPL / MIT
+- Lexaloffle compression (lexaloffle/p8_compress.c, pxa_compress_snippets.c):
+  zlib / MIT (Copyright Lexaloffle Games LLP)
+- GabagoolOS glue (pico8.h, p8_glue.c, p8_port.h, p8_names.h): GPLv2+
+
+Kept: p8_emu.h, p8_lua.{h,c}, p8_lua_helper.h, p8_print_helper.h,
+p8_parser.{h,c}, p8_audio.{h,c}, p8_dsp.{h,c}, p8_input.{h,c},
+queue.{h,c}, strtcpy.{h,c}, scancodes.h, data/{p8_symbols,pico_font}.h,
+lexaloffle/{p8_compress.c,pxa_compress_snippets.c,pico8.h}, and the
+sandboxed pure-C z8lua core in lua/ (omitting io, os, package, debug,
+loadlib, ltests, and desktop tools).
+
+Omitted: SDL2/FreeRTOS front ends, desktop dialogs/menus, file browser,
+cstore writer, and duplicate lodepng (reuses LVGL's lodepng via
+sl_png_decode_rgba() in sloppy_png.c).
+
+Local changes:
+- p8_port.h + p8_names.h: rename all 422 internal global symbols p8c_<name>
+  so nothing collides with Rockbox, gnuboy, Nofrendo, or sloppy_script.c's
+  Lua 5.1.
+- p8_lua.c: mark Lua API callbacks static; sandbox printh/cstore/reload/save/
+  ls/cd/mkdir/load so carts cannot read or write arbitrary host files; route
+  flip() through p8_host_flip() for non-blocking coroutine stepping; route
+  extcmd()/run() through p8_host_extcmd(); install a per-frame instruction
+  watchdog hook from p8_glue.c.
+- p8_parser.c: disable fopen/#include/write_cart_p8 filesystem access; decode
+  .p8.png via p8_png_decode_rgba(); null-terminate decompression buffer;
+  raise FILE_BUFFER_SIZE to 256 KiB.
+- p8_audio.c: single-threaded synchronous synthesis (no SDL, no uninitialized
+  pthread mutex), clean state reset in audio_init(), bounds checks on SFX/
+  music indices and sample_per_tick.
+- p8_input.c: add p8_set_buttons() with PICO-8 btn()/btnp() repeat state.
+- lua/fix32.h: unsigned shift/abs/mod fixes for undefined-behavior safety.
+- p8_glue.c: Rockbox open()/read()/write() cartridge loader, atomic .p8dat
+  cartdata persistence, coroutine flip() driver, RGB565 screen transform +
+  high-color renderer, and 44.1 kHz stereo audio output buffer.
+
+Tests: apps/sloppy/tests/run-p8-test.sh (p8_test.c).

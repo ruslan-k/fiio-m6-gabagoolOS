@@ -1088,6 +1088,7 @@ static void album_acts_open(int a, bool pick);
 static void album_delete_ask(int a);      /* sloppy_files.inc: an album's songs off the card */
 static bool fm_del_allowed(void);
 #include "sloppy_addon.h"
+#include "sloppy_p8cat.h"
 #if SL_APPS
 static void xa_hold(void);              /* an add-on's app: sloppy_addonapp.inc */
 static bool xa_key(int b, bool rel);
@@ -1206,6 +1207,7 @@ unsigned button_touch_trail_end(void);    /* button-devinput.c */
 int button_touch_trail(unsigned *at, int *pos);
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
 int m6_touch_poll_now(int *pos);
+int m6_touch_points(int *xy, int max_pts);
 void m6_touch_wait_ms(unsigned int ms);
 #endif
 static void uq_sheet_drag(int dy);
@@ -10125,6 +10127,7 @@ static void handle_button(long btn)
             xa_hold();                    /* an app of an add-on's ends, and starts over after */
 #endif
             sl_addon_hold(true);          /* an add-on coming in stops, its half removed */
+            sl_p8cat_hold(true);          /* a PICO-8 catalog download stops cleanly */
             sl_ota_hold(true);            /* an update being checked or sent stops; nothing half-staged stays */
             SL_USB_TRACE("ui: our files let go after %u ms: answering, the USB screen is up",
                          (unsigned)(sl_ms() - usb_from));
@@ -10152,6 +10155,7 @@ static void handle_button(long btn)
             sl_abs_hold(false);
             sl_ota_hold(false);
             sl_addon_hold(false);
+            sl_p8cat_hold(false);
             start_picture_usb_back();
             SL_USB_TRACE("ui: USB screen closed after %u s", (unsigned)((sl_ms() - usb_from) / 1000));
             sl_log_hold(false);
@@ -13959,6 +13963,7 @@ static void sl_perf_memory(const char *where)
 #include "sloppy_shot.inc"
 #include "sloppy_files.inc"
 #include "sloppy_arcade.inc"
+#include "sloppy_p8cat.inc"
 #include "sloppy_noise.inc"
 #include "sloppy_2048.inc"
 #include "sloppy_sudoku.inc"

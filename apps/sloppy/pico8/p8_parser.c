@@ -1,0 +1,549 @@
+#include "p8_port.h"
+/*
+ * p8_parser.c
+ *
+ *  Created on: Dec 13, 2023
+ *      Author: bbaker
+ */
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <ctype.h>
+#include <assert.h>
+#include <limits.h>
+#include "p8_emu.h"
+#include "lexaloffle/pico8.h"
+#include "p8_lua_helper.h"
+#include "strtcpy.h"
+
+#ifndef PATH_MAX
+#define PATH_MAX 256
+#endif
+
+#define RAW_DATA_LENGTH 0x4300
+#define IMAGE_WIDTH 160
+#define IMAGE_HEIGHT 205
+
+enum P8Type
+{
+    P8TYPE_START = 0,
+    P8TYPE_IDENT,
+    P8TYPE_VERSION,
+    P8TYPE_LUA,
+    P8TYPE_GFX_4BIT,
+    P8TYPE_GFX_8BIT,
+    P8TYPE_GFF,
+    P8TYPE_LABEL,
+    P8TYPE_MAP,
+    P8TYPE_SFX,
+    P8TYPE_MUSIC,
+    P8TYPE_COUNT,
+};
+
+static const char *m_p8_name[] = {
+    NULL,
+    "pico-8 cartridge",
+    "version",
+    "__lua__",
+    "__gfx__",
+    "__gfx8__",
+    "__gff__",
+    "__label__",
+    "__map__",
+    "__sfx__",
+    "__music__",
+};
+
+static int m_p8_mem_offset[] = {
+    0,
+    0,
+    0,
+    0,
+    MEMORY_SPRITES,
+    0,
+    MEMORY_SPRITEFLAGS,
+    0,
+    MEMORY_MAP,
+    MEMORY_SFX,
+    MEMORY_MUSIC,
+};
+
+#if defined(_WIN32) || defined(__MINGW32__)
+static char* strsep_portable(char **stringp, const char *delim)
+{
+    char *start, *p;
+    if (stringp == NULL || *stringp == NULL) return NULL;
+
+    start = *stringp;
+    for (p = start; *p; ++p) {
+        const char *d;
+        for (d = delim; *d; ++d) {
+            if (*p == *d) {
+                *p = '\0';
+                *stringp = p + 1;
+                return start;
+            }
+        }
+    }
+    *stringp = NULL;
+    return start;
+}
+#define strsep strsep_portable
+#endif
+
+int parse_cart_ram(uint8_t *buffer, int size, uint8_t *memory, uint8_t *decompression_buffer, char *lua_script_out, uint8_t *label_image);
+int parse_cart_file(const char *file_name, uint8_t *memory, uint8_t *file_buffer, uint8_t *decompression_buffer, char *lua_script_out, uint8_t *label_image);
+int parse_png_ram(const char *file_name, uint8_t *buffer, int file_size, uint8_t *memory, uint8_t *decompression_buffer, const char **lua_script, uint8_t *label_image);
+static int parse_p8_ram(const char *file_name, uint8_t *buffer, int size, uint8_t *memory, uint8_t *decompression_buffer, const char **lua_script, uint8_t *label_image);
+static int process_includes(char *lua_script_out, const char *lua_script, const char *cart_dir);
+static void convert_utf8_to_p8scii(uint8_t *buffer, size_t len);
+
+static uint8_t PNG_SIGNATURE[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+
+static int parse_cart_ram0(const char *file_name, uint8_t *buffer, int size, uint8_t *memory, uint8_t *decompression_buffer, const char **lua_script, uint8_t *label_image)
+{
+    if (size >= 8 &&
+        memcmp(buffer, PNG_SIGNATURE, 8) == 0) {
+        return parse_png_ram(file_name, buffer, size, memory, decompression_buffer, lua_script, label_image);
+    } else {
+        return parse_p8_ram(file_name, buffer, size, memory, decompression_buffer, lua_script, label_image);
+    }
+}
+
+int parse_cart_ram(uint8_t *buffer, int size, uint8_t *memory, uint8_t *decompression_buffer, char *lua_script_out, uint8_t *label_image)
+{
+    const char *lua_script = NULL;
+    if (parse_cart_ram0(NULL, buffer, size, memory, decompression_buffer, &lua_script, label_image) != 0)
+        return -1;
+
+    if (lua_script) {
+        size_t lua_len = strnlen(lua_script, LUA_SCRIPT_SIZE);
+        memcpy(lua_script_out, lua_script, lua_len);
+        lua_script_out[lua_len] = '\0';
+    } else {
+        lua_script_out[0] = '\0';
+    }
+
+    return 0;
+}
+
+// process_includes: expand #include directives from lua_script into lua_script_out.
+// Returns true if any includes were processed and lua_script_out was populated.
+// Returns false if no includes found (caller should copy lua_script into lua_script_out).
+
+int parse_cart_file(const char *file_name, uint8_t *memory, uint8_t *file_buffer, uint8_t *decompression_buffer, char *lua_script_out, uint8_t *label_image)
+{
+    (void)file_name; (void)memory; (void)file_buffer; (void)decompression_buffer; (void)label_image;
+    if (lua_script_out) lua_script_out[0] = '\0';
+    return -1;
+}
+
+static void convert_utf8_to_p8scii(uint8_t *buffer, size_t len)
+{
+    uint8_t *read_ptr = buffer;
+    uint8_t *write_ptr = buffer;
+    uint8_t *end_ptr = buffer + len;
+
+    while (read_ptr < end_ptr) {
+        if (*read_ptr >= 0x80) {
+            uint8_t symbol_length;
+            int p8_index = get_p8_symbol((const char *)read_ptr, end_ptr - read_ptr, &symbol_length);
+            
+            if (p8_index >= 0) {
+                *write_ptr++ = (uint8_t)p8_index;
+                read_ptr += symbol_length;
+            } else {
+                // Skip the entire UTF-8 sequence (1-4 bytes)
+                // Determine sequence length from first byte
+                if ((*read_ptr & 0xF8) == 0xF0) {
+                    read_ptr += 4;  // 4-byte sequence
+                } else if ((*read_ptr & 0xF0) == 0xE0) {
+                    read_ptr += 3;  // 3-byte sequence
+                } else if ((*read_ptr & 0xE0) == 0xC0) {
+                    read_ptr += 2;  // 2-byte sequence
+                } else {
+                    read_ptr++;  // Invalid UTF-8, skip one byte
+                }
+            }
+        } else {
+            *write_ptr++ = *read_ptr++;
+        }
+    }
+
+    *write_ptr = '\0';
+}
+
+void hex_to_bytes(uint8_t *memory, int mem_len, char *str, int str_len, int *write_length)
+{
+    *write_length = 0;
+
+    if (str == NULL)
+        return;
+
+    if (str_len == 0)
+        return;
+
+    int read_offset = 0;
+    int write_offset = 0;
+
+    while (read_offset < str_len && write_offset < mem_len)
+    {
+        if (!isxdigit(str[read_offset]))
+        {
+            read_offset++;
+            continue;
+        }
+        unsigned int v;
+        sscanf(str + read_offset, "%2x", &v);
+        memory[write_offset] = (uint8_t)v;
+        read_offset += 2;
+        write_offset++;
+    }
+
+    *write_length = write_offset;
+}
+
+void read_sfx(uint8_t *dest, int dest_length, uint8_t *src, int read_length, int *write_length)
+{
+    int read_offset = 0;
+    int write_offset = 0;
+
+    while (read_offset + 4 <= read_length)
+    {
+        uint8_t byte_0 = src[read_offset++];
+        uint8_t byte_1 = src[read_offset++];
+        uint8_t byte_2 = src[read_offset++];
+        uint8_t byte_3 = src[read_offset++];
+
+        for (int i = 0; i < 16 && read_offset + 5 <= read_length; i++)
+        {
+            uint8_t byte_a = src[read_offset++];
+            uint8_t byte_b = src[read_offset++];
+            uint8_t byte_c = src[read_offset++];
+            uint8_t byte_d = src[read_offset++];
+            uint8_t byte_e = src[read_offset++];
+
+            uint8_t note1_pitch = byte_a;
+            uint8_t note1_waveform = byte_b >> 4;
+            uint8_t note1_volume = byte_b & 0xF;
+            uint8_t note1_effect = byte_c >> 4;
+
+            uint8_t note2_pitch = (byte_c << 4) | (byte_d >> 4);
+            uint8_t note2_waveform = byte_d & 0xF;
+            uint8_t note2_volume = byte_e >> 4;
+            uint8_t note2_effect = byte_e & 0xF;
+
+            uint16_t note1 = (note1_waveform > 7 ? 1 << 15 : 0) |
+                             (note1_effect << 12) | (note1_volume << 9) |
+                             ((note1_waveform > 7 ? note1_waveform - 8 : note1_waveform) << 6) |
+                             note1_pitch;
+            uint16_t note2 = (note2_waveform > 7 ? 1 << 15 : 0) |
+                             (note2_effect << 12) | (note2_volume << 9) |
+                             ((note2_waveform > 7 ? note2_waveform - 8 : note2_waveform) << 6) |
+                             note2_pitch;
+
+            if (write_offset + 4 > dest_length)
+                break;
+
+            dest[write_offset++] = note1;
+            dest[write_offset++] = note1 >> 8;
+            dest[write_offset++] = note2;
+            dest[write_offset++] = note2 >> 8;
+        }
+
+        if (write_offset + 4 > dest_length) {
+            break;
+        }
+        dest[write_offset++] = byte_0; // Editor Mode
+        dest[write_offset++] = byte_1; // Speed
+        dest[write_offset++] = byte_2; // Loop Start
+        dest[write_offset++] = byte_3; // Loop End
+    }
+
+    *write_length = write_offset;
+}
+
+void read_music(uint8_t *dest, int dest_length, uint8_t *src, int read_length, int *write_length)
+{
+    int read_offset = 0;
+    int write_offset = 0;
+    while (read_offset < read_length && write_offset + 4 <= dest_length)
+    {
+        uint8_t flags_byte = src[read_offset++];
+        uint8_t effect_id1 = src[read_offset++];
+        uint8_t effect_id2 = src[read_offset++];
+        uint8_t effect_id3 = src[read_offset++];
+        uint8_t effect_id4 = src[read_offset++];
+
+        // On-disk flags bits 0-3 map to bit 7 of in-memory bytes 0-3
+        dest[write_offset++] = (effect_id1 & 0x7F) | ((flags_byte & (1 << 0)) ? 0x80 : 0);
+        dest[write_offset++] = (effect_id2 & 0x7F) | ((flags_byte & (1 << 1)) ? 0x80 : 0);
+        dest[write_offset++] = (effect_id3 & 0x7F) | ((flags_byte & (1 << 2)) ? 0x80 : 0);
+        dest[write_offset++] = (effect_id4 & 0x7F) | ((flags_byte & (1 << 3)) ? 0x80 : 0);
+    }
+
+    *write_length = write_offset;
+}
+
+static int parse_p8_ram(const char *file_name, uint8_t *buffer, int size, uint8_t *memory, uint8_t *decompression_buffer, const char **lua_script, uint8_t *label_image)
+{
+    uint8_t tmpbuf[180];
+    char *line;
+    char *rest = (char *)buffer;
+    int lua_start = 0, lua_end = 0;
+    int p8_type = P8TYPE_START;
+    int file_offset = 0;
+    int write_offset = 0;
+    int read_length = 0;
+    int write_length = 0;
+    int music_length = 0;
+    bool in_header = true;
+    bool seen_ident = false;
+
+    if (lua_script)
+        *lua_script = NULL;
+
+    if (label_image)
+        memset(label_image, 0, 0x4000);
+
+    while ((line = strsep(&rest, "\n")) != NULL)
+    {
+        int token_found = 0;
+        int line_length = rest ? (rest - line) : (size - file_offset);
+
+        if (file_offset > 0)
+            line[-1] = '\n';
+
+        file_offset += line_length;
+
+        for (int i = in_header ? P8TYPE_IDENT : P8TYPE_LUA; i < P8TYPE_COUNT; i++)
+        {
+            if (strncmp(line, m_p8_name[i], strlen(m_p8_name[i])) == 0)
+            {
+                p8_type = i;
+                write_offset = 0;
+                token_found = 1;
+                break;
+            }
+        }
+
+        if (token_found)
+        {
+            if (p8_type >= P8TYPE_LUA)
+                in_header = false;
+            if (p8_type == P8TYPE_LUA)
+            {
+                lua_start = file_offset;
+                lua_end = file_offset;
+            }
+            else if (p8_type == P8TYPE_IDENT)
+            {
+                seen_ident = true;
+            }
+            continue;
+        }
+
+        switch (p8_type)
+        {
+        case P8TYPE_LUA:
+        {
+            lua_end += line_length;
+            break;
+        }
+        case P8TYPE_GFX_4BIT:
+        // case P8TYPE_GFX_8BIT:
+        case P8TYPE_GFF:
+        case P8TYPE_MAP:
+        {
+            uint8_t *write_mem = memory + m_p8_mem_offset[p8_type] + write_offset;
+            hex_to_bytes(write_mem, memory + CART_MEMORY_SIZE - write_mem, line, line_length-1, &write_length);
+
+            write_offset += write_length;
+            break;
+        }
+        case P8TYPE_LABEL:
+        {
+            if (label_image) {
+                const char *hex_chars = "0123456789abcdefghijklmnopqrstuv";
+                int x = 0;
+                // Stop at the end of the 128x128 label buffer
+                for (int i = 0; i < line_length - 1 && x < 128 && write_offset < 128; i++) {
+                    char c = line[i];
+                    const char *pos = strchr(hex_chars, c);
+                    if (pos) {
+                        label_image[write_offset * 128 + x] = (uint8_t)(pos - hex_chars);
+                        x++;
+                    }
+                }
+                if (x > 0) write_offset++;
+            }
+            break;
+        }
+        case P8TYPE_SFX:
+        {
+            uint8_t *write_mem = memory + MEMORY_SFX + write_offset;
+
+            hex_to_bytes(tmpbuf, sizeof(tmpbuf),line, line_length-1, &read_length);
+
+            if (read_length > 0)
+                read_sfx(write_mem, memory + CART_MEMORY_SIZE - write_mem, tmpbuf, read_length, &write_length);
+            else
+                write_length = 0;
+
+            write_offset += write_length;
+            break;
+        }
+        case P8TYPE_MUSIC:
+        {
+            uint8_t *write_mem = memory + MEMORY_MUSIC + write_offset;
+
+            hex_to_bytes(tmpbuf, sizeof(tmpbuf), line, line_length-1, &read_length);
+
+            if (read_length > 0)
+                read_music(write_mem, memory + CART_MEMORY_SIZE - write_mem, tmpbuf, read_length, &write_length);
+            else
+                write_length = 0;
+
+            write_offset += write_length;
+            music_length += write_length;
+            break;
+        }
+        }
+    }
+
+    if (!seen_ident) {
+        fprintf(stderr, "Error: %s: missing pico-8 cartridge header\n", file_name ? file_name : "<buffer>");
+        return 1;
+    }
+
+    for (int i = MEMORY_SPRITES; i < MEMORY_SPRITES + MEMORY_SPRITES_SIZE; i++)
+        memory[i] = NIBBLE_SWAP(memory[i]);
+
+    for (int i = MEMORY_SPRITES_MAP; i < MEMORY_SPRITES_MAP + MEMORY_SPRITES_MAP_SIZE; i++)
+        memory[i] = NIBBLE_SWAP(memory[i]);
+
+    /* Fill missing music patterns with 0x41 0x42 0x43 0x44 */
+    if (music_length < MEMORY_MUSIC_SIZE) {
+        uint8_t *write_mem = memory + MEMORY_MUSIC + music_length;
+        while (write_mem < memory + MEMORY_MUSIC + MEMORY_MUSIC_SIZE) {
+            *write_mem++ = 0x41;
+            *write_mem++ = 0x42;
+            *write_mem++ = 0x43;
+            *write_mem++ = 0x44;
+        }
+    }
+
+    // Bounds check for lua_start and lua_end
+    if (lua_start > 0 && lua_start < size && lua_end >= lua_start && lua_end <= size) {
+        buffer[lua_end] = '\0';
+        convert_utf8_to_p8scii(&buffer[lua_start], lua_end - lua_start);
+        if (lua_script)
+            *lua_script = (const char *) &buffer[lua_start];
+    } else if (lua_script) {
+        *lua_script = NULL;
+    }
+
+    return 0;
+}
+
+#define PNG_WIDTH 160
+#define PNG_HEIGHT 205
+
+int parse_png_ram(const char *file_name, uint8_t *buffer, int file_size, uint8_t *memory, uint8_t *decompression_buffer, const char **lua_script, uint8_t *label_image)
+{
+    if (lua_script)
+        *lua_script = NULL;
+    uint8_t *px_buffer = NULL;
+    unsigned width = 0, height = 0;
+    if (file_size < 33 || !p8_png_decode_rgba(buffer, (size_t)file_size, &px_buffer, &width, &height)) {
+        return -1;
+    }
+    if (width != PNG_WIDTH || height != PNG_HEIGHT) {
+        free(px_buffer);
+        if (file_name)
+            fprintf(stderr, "%s: ", file_name);
+        fprintf(stderr, "PNG has wrong size: %dx%d (expected 160x205)\n", width, height);
+        return -1;
+    }
+
+    if (label_image) {
+        // 32-colour extended palette (R, G, B) with the two least significant bits masked off
+        static const uint8_t palette[32][3] = {
+            {0, 0, 0}, {28, 40, 80}, {124, 36, 80}, {0, 132, 80},
+            {168, 80, 52}, {92, 84, 76}, {192, 192, 196}, {252, 240, 232},
+            {252, 0, 76}, {252, 160, 0}, {252, 236, 36}, {0, 228, 52},
+            {40, 172, 252}, {128, 116, 156}, {252, 116, 168}, {252, 204, 168},
+            {40, 24, 20}, {16, 28, 52}, {64, 32, 52}, {16, 80, 88},
+            {116, 44, 40}, {72, 48, 56}, {160, 136, 120}, {240, 236, 124},
+            {188, 16, 80}, {252, 108, 36}, {168, 228, 44}, {0, 180, 64},
+            {4, 88, 180}, {116, 68, 100}, {252, 108, 88}, {252, 156, 128}
+        };
+
+        const int label_left = 16;
+        const int label_top = 24;
+
+        for (int y = 0; y < 128; y++) {
+            for (int x = 0; x < 128; x += 2) {
+                int left_offset = ((label_top + y) * PNG_WIDTH + (label_left + x)) << 2;
+                int right_offset = ((label_top + y) * PNG_WIDTH + (label_left + x + 1)) << 2;
+
+                uint8_t left_r = px_buffer[left_offset] & 0xFC;
+                uint8_t left_g = px_buffer[left_offset + 1] & 0xFC;
+                uint8_t left_b = px_buffer[left_offset + 2] & 0xFC;
+
+                uint8_t right_r = px_buffer[right_offset] & 0xFC;
+                uint8_t right_g = px_buffer[right_offset + 1] & 0xFC;
+                uint8_t right_b = px_buffer[right_offset + 2] & 0xFC;
+
+                // Find matching palette colour index for each pixel
+                uint8_t left_color = 0;
+                for (int i = 0; i < 32; i++) {
+                    if (palette[i][0] == left_r &&
+                        palette[i][1] == left_g &&
+                        palette[i][2] == left_b) {
+                        left_color = i;
+                        break;
+                    }
+                }
+
+                uint8_t right_color = 0;
+                for (int i = 0; i < 32; i++) {
+                    if (palette[i][0] == right_r &&
+                        palette[i][1] == right_g &&
+                        palette[i][2] == right_b) {
+                        right_color = i;
+                        break;
+                    }
+                }
+
+                label_image[y * 128 + x] = left_color;
+                label_image[y * 128 + x + 1] = right_color;
+            }
+        }
+    }
+
+    uint8_t *px_buffer_in = px_buffer;
+    uint8_t *byte_buffer = px_buffer;
+    uint8_t *byte_buffer_out = byte_buffer;
+    for (unsigned i=0;i<PNG_WIDTH*PNG_HEIGHT;++i) {
+        *byte_buffer_out = ((px_buffer_in[3] & 0x3) << 6) | ((px_buffer_in[0] & 0x3) << 4) | ((px_buffer_in[1] & 0x3) << 2) | (px_buffer_in[2] & 0x3);
+        px_buffer_in += 4;
+        byte_buffer_out++;
+    }
+    memcpy(memory, byte_buffer, CART_MEMORY_SIZE);
+    {
+        memset(decompression_buffer, 0, LUA_SCRIPT_SIZE);
+        pico8_code_section_decompress(byte_buffer + CART_MEMORY_SIZE, decompression_buffer, LUA_SCRIPT_SIZE - 1);
+        decompression_buffer[LUA_SCRIPT_SIZE - 1] = '\0';
+        if (lua_script)
+            *lua_script = (const char *)decompression_buffer;
+    }
+
+    free(px_buffer);
+
+    return 0;
+}

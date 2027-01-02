@@ -280,6 +280,35 @@ bool sl_png_load565(const char *path, int mw, int mh, uint16_t **px, int *w, int
     return true;
 }
 
+bool sl_png_decode_rgba(const uint8_t *png, size_t len, uint8_t **out, unsigned *w, unsigned *h)
+{
+    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    if (!png || !out || !w || !h || len < 33) return false;
+    *out = NULL;
+    *w = 0;
+    *h = 0;
+    if (memcmp(png, sig, 8) != 0 || memcmp(png + 12, "IHDR", 4) != 0) return false;
+    unsigned iw = (unsigned)png[16] << 24 | (unsigned)png[17] << 16 | (unsigned)png[18] << 8 | png[19];
+    unsigned ih = (unsigned)png[20] << 24 | (unsigned)png[21] << 16 | (unsigned)png[22] << 8 | png[23];
+    if (!iw || !ih || iw > 2048 || ih > 2048 || (unsigned long long)iw * ih > (2u << 20)) return false;
+    unsigned char *raw = NULL;
+    unsigned err = lodepng_decode32(&raw, &iw, &ih, png, len);
+    if (err || !raw) { if (raw) lv_draw_buf_destroy((lv_draw_buf_t *)raw); return false; }
+    lv_draw_buf_t *db = (lv_draw_buf_t *)raw;
+    const uint8_t *src = db->data;
+    uint32_t stride = db->header.stride;
+    size_t row = (size_t)iw * 4;
+    uint8_t *dst = malloc(row * ih);
+    if (!dst) { lv_draw_buf_destroy(db); return false; }
+    for (unsigned y = 0; y < ih; y++)
+        memcpy(dst + (size_t)y * row, src + (size_t)y * stride, row);
+    lv_draw_buf_destroy(db);
+    *out = dst;
+    *w = iw;
+    *h = ih;
+    return true;
+}
+
 bool sl_shot_delete(const char *path)
 {
     char real[400];

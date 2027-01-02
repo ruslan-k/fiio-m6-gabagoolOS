@@ -22,6 +22,9 @@ or (at your option) any later version. The full text is in `docs/COPYING`.
   `COPYING` files are beside them.
 - The Game Boy core in `apps/sloppy/gb` is Rockbox's **rockboy** (from gnuboy),
   GPL v2.
+- The PICO-8 core in `apps/sloppy/pico8` is adapted from **femto8**
+  (benbaker76, MIT licence, `apps/sloppy/pico8/LICENSE`), **z8lua**
+  (WTFPL / MIT), and Lexaloffle's cart decompression snippets (zlib / MIT).
 
 ## Fonts (SIL Open Font License 1.1)
 
@@ -60,6 +63,8 @@ Licence texts: `sloppy-dev/fonts-src/` and `apps/sloppy/fonts/`.
   headphone correction profiles, fetched from GitHub.
 - **ListenBrainz** (https://listenbrainz.org): scrobbling, with your own token.
 - **NTP** (pool.ntp.org, time.windows.com): the clock.
+- **Lexaloffle BBS** (https://www.lexaloffle.com): optional PICO-8 cartridge
+  catalog browsing and download in Arcade.
 
 No analytics, no tracking, no accounts with us.
 

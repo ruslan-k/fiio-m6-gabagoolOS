@@ -30,6 +30,9 @@ size_t sl_shot_png_size(void);
  * aspect kept (box filtered down, never up). *w, *h get the result's
  * size; the caller frees *px. Blocking: the interface thread, once. */
 bool sl_png_load565(const char *path, int mw, int mh, uint16_t **px, int *w, int *h);
+/* Decode a PNG buffer in memory to contiguous w*h*4 RGBA bytes (caller frees *out).
+ * Rejects images larger than 2048x2048. Any thread. */
+bool sl_png_decode_rgba(const uint8_t *png, size_t len, uint8_t **out, unsigned *w, unsigned *h);
 bool sl_shot_delete(const char *path);
 /* Raw deflate (a zip member) into a new buffer of at most cap bytes (the
  * caller frees *out): 0 all of it, 1 cut at cap or where the input ended
