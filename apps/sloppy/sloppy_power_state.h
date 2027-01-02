@@ -26,6 +26,8 @@ struct sl_power_state {
     bool touch_down, swallow_touch, power_down, power_fired, power_woke;
     bool saver;                  /* the screensaver over the lock screen: it stays lit while music plays */
     bool no_tap_wake;            /* Tap to wake off: a touch on a dark screen is swallowed, it stays dark */
+    bool auth_required;          /* screen lock armed: upward swipe requests unlock challenge */
+    bool unlock_requested;       /* set by upward swipe when auth_required */
     int touch_x, touch_y;
     uint32_t touch_at;
 };
@@ -42,6 +44,7 @@ static inline void sl_power_state_set(struct sl_power_state *s,
     s->mode = mode;
     s->activity_at = now;
     s->saver = false;                    /* any change of mode ends the screensaver */
+    s->unlock_requested = false;
     /* A finger already on a control must not become an unlock gesture. */
     if (s->touch_down)
         s->swallow_touch = true;
@@ -112,7 +115,12 @@ static inline bool sl_power_state_touch(struct sl_power_state *s, bool down,
                      (uint32_t)dy * 1000u >= SL_POWER_FLICK_SPEED * (ms ? ms : 1);
         /* a thumb swipes on a slant: up to 1.5x as far sideways as up */
         if ((dy >= SL_POWER_UNLOCK_PX || flick) && 2 * dx <= 3 * dy && -2 * dx <= 3 * dy)
-            sl_power_state_set(s, SL_POWER_ACTIVE, now);
+        {
+            if (s->auth_required)
+                s->unlock_requested = true;
+            else
+                sl_power_state_set(s, SL_POWER_ACTIVE, now);
+        }
     }
     s->touch_down = false;
     s->swallow_touch = false;

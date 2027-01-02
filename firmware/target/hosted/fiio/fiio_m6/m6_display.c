@@ -454,6 +454,38 @@ static void m6_bl_power_write(int off) {
     if (lseek(71, 0, SEEK_SET) >= 0) { ssize_t w = write(71, v, 1); (void)w; }
 }
 
+/* Push the latest frame into BOTH ION surfaces and wait for the first
+ * surface's release fence (one vsync) so DECON has physically scanned out
+ * the woken frame onto the LCD glass before PWM turns on. */
+static void present_and_sync_locked(struct m6_display *d) {
+    for (int i = 0; i < 2; i++)
+        m6_dirty_add(&d->s[i].dirty, 0, 0, W - 1, H - 1);
+    int rc;
+    if (d->fb_base)
+        rc = present_surface(d, d->fb_base, d->fb_stride);
+    else if (d->frames && d->shadow_valid)
+        rc = present(d);
+    else
+        return;
+    if (rc < 0 || d->failed || d->active < 0)
+        return;
+    int first = d->active;
+    m6_dirty_add(&d->s[1 - first].dirty, 0, 0, W - 1, H - 1);
+    if (d->fb_base)
+        (void)present_surface(d, d->fb_base, d->fb_stride);
+    else
+        (void)present(d);
+    if (d->s[first].fence >= 0 && fcntl(d->s[first].fence, F_GETFD) >= 0) {
+        struct pollfd p = { .fd = d->s[first].fence, .events = POLLIN };
+        int r;
+        do { r = poll(&p, 1, 80); } while (r < 0 && errno == EINTR);
+        if (r > 0 && (p.revents & (POLLIN | POLLNVAL))) {
+            close(d->s[first].fence);
+            d->s[first].fence = -1;
+        }
+    }
+}
+
 static void *m6_blank_worker(void *arg) {
     struct m6_display *d = arg;
     pthread_mutex_lock(&d->lock);
@@ -484,24 +516,19 @@ static void *m6_blank_worker(void *arg) {
             pthread_mutex_unlock(&d->lock);
             int rc = ioctl(d->fb, FBIOBLANK, FB_BLANK_UNBLANK);
             pthread_mutex_lock(&d->lock);
-            d->bl_busy = 0;
             if (rc == 0) {
                 d->blanked = 0;
-                /* Present the freshest frame the UI drew while the panel was
-                 * powering up BEFORE turning PWM backlight on (no flash). */
+                /* Present the freshest frame into both ION surfaces and wait
+                 * one vsync BEFORE turning PWM backlight on (no flash). */
                 if (!d->bl_want && !d->failed) {
-                    for (int i = 0; i < 2; i++)
-                        m6_dirty_add(&d->s[i].dirty, 0, 0, W - 1, H - 1);
-                    if (d->fb_base)
-                        (void)present_surface(d, d->fb_base, d->fb_stride);
-                    else if (d->frames && d->shadow_valid)
-                        (void)present(d);
+                    present_and_sync_locked(d);
                     m6_bl_power_write(0);
                 }
             } else {
                 /* Retry penalty avoided: keep current blanked state on failure. */
                 d->bl_want = d->blanked;
             }
+            d->bl_busy = 0;
         }
     }
     pthread_mutex_unlock(&d->lock);
@@ -524,7 +551,12 @@ int m6_display_blank(struct m6_display *d, int blank) {
     if (d->bl_thread_on) {
         if (d->bl_want != want) {
             d->bl_want = want;
-            if (want) m6_bl_power_write(1);   /* cut PWM light immediately on dark */
+            if (want) {
+                m6_bl_power_write(1);   /* cut PWM light immediately on dark */
+            } else if (!d->blanked && !d->bl_busy) {
+                present_and_sync_locked(d);
+                m6_bl_power_write(0);
+            }
             pthread_cond_signal(&d->bl_cond);
         }
         goto out;

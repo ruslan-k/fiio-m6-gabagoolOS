@@ -1718,8 +1718,21 @@ static void cf_style_page(void)
     page_push(p);
 }
 
+static lv_obj_t *lock_on_sw;
+static void lock_on_sw_del_cb(lv_event_t *e)
+{
+    if (lv_event_get_current_target(e) == lock_on_sw)
+        lock_on_sw = NULL;
+}
 static void lock_on_apply(int on)
 {
+    if (!on && sl_lock_enabled())
+    {
+        toast_warn("Turn off screen lock first");
+        if (lock_on_sw)
+            lv_obj_add_state(lock_on_sw, LV_STATE_CHECKED);
+        return;
+    }
     global_settings.sloppy_lock_off = !on;
     if (settings_save() != 0) toast_warn("Could not save the lock screen setting");
 }
@@ -1763,9 +1776,11 @@ static void lock_player_page(void)
     lv_obj_t *p, *body = page_new("Lock screen", &p);
     int v = global_settings.sloppy_lock_player, choice = v >= 0 && v < 4 ? v : 0;
     /* off: a tap, a key or Power on a dark screen goes straight back in */
-    set_switch(set_group(body, NULL), "Lock screen", "Swipe up to unlock when the screen wakes. Off: straight back to where you were",
-               !global_settings.sloppy_lock_off, lock_on_apply);
+    lock_on_sw = set_switch(set_group(body, NULL), "Lock screen", "Swipe up to unlock when the screen wakes. Off: straight back to where you were",
+                            !global_settings.sloppy_lock_off || sl_lock_enabled(), lock_on_apply);
+    lv_obj_add_event_cb(lock_on_sw, lock_on_sw_del_cb, LV_EVENT_DELETE, NULL);
     lv_obj_t *g = set_group(body, "Look");
+    set_link(g, SL_SYM_LOCK, 0x2d7ff0, "Screen lock", lk_v_status(), card_row_cb, (void *)(intptr_t)0x20061);
     set_link(g, LV_SYMBOL_IMAGE, 0x2f9e8f, "Lock wallpaper", NULL, card_row_cb, (void *)(intptr_t)0x20007);
     g = set_group(body, "Player");
     for (int i = 0; i < 4; i++)

@@ -634,6 +634,11 @@ static void lp_activate(int k)
     if (k == LP_VOLUME) return;         /* already applied while dragging */
     if (k == LP_SONG)
     {
+        if (sl_lock_armed())
+        {
+            lk_chal_open(true);
+            return;
+        }
         /* the song tapped: unlocked, straight into Now Playing, as an iPhone does */
         sl_power_state_set(&sl_power, SL_POWER_ACTIVE, sl_ms());
         sl_power_apply();

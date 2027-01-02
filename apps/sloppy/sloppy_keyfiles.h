@@ -25,7 +25,8 @@ enum {
     SL_KEYS_REMOTE       = 32,
     SL_KEYS_SHARE        = 64,
     SL_KEYS_PINS         = 128,
-    SL_KEYS_ALL          = 255
+    SL_KEYS_LOCK         = 256,
+    SL_KEYS_ALL          = 511
 };
 /* the file's folder under ours ("" or "x/"), its name, what it begins with, whose it is */
 static const struct sl_keyfile { const char *dir, *name, *head; int who; } sl_keyfiles[] = {
@@ -37,6 +38,7 @@ static const struct sl_keyfile { const char *dir, *name, *head; int who; } sl_ke
     { "", "remote-phones", "", SL_KEYS_REMOTE },               /* paired remote cookies */
     { "", "transfer-devices", "", SL_KEYS_SHARE },             /* paired web-transfer cookies */
     { "", "tls-pins", "", SL_KEYS_PINS },                      /* pinned TLS cert hashes */
+    { "", "lock.auth", "GLK1", SL_KEYS_LOCK },                 /* screen lock credential hash */
 };
 #define SL_KEYFILES (sizeof sl_keyfiles / sizeof sl_keyfiles[0])
 
@@ -59,7 +61,7 @@ static inline bool sl_keyfile_sound(const struct sl_keyfile *k, const char *path
     char b[4096];
     size_t n, all = 0, h = strlen(k->head);
     bool ok = f != NULL;
-    bool binary = !strcmp(k->head, "GBK1");
+    bool binary = !strcmp(k->head, "GBK1") || !strcmp(k->head, "GLK1");
     while (ok && (n = fread(b, 1, sizeof b, f)) > 0)
     {
         ok = (binary || !memchr(b, 0, n)) && (all || (n >= h && !memcmp(b, k->head, h)));

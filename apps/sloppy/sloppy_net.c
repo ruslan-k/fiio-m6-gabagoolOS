@@ -8143,3 +8143,152 @@ bool sl_net_erase_start(void)
 }
 bool sl_net_erase_busy(void) { return erase_running; }
 int sl_net_erase_count(void) { return erase_files; }
+
+/* ---- Screen lock credential storage (internal flash on M6, gabagool/lock.auth elsewhere) ---- */
+static bool sl_net_lock_path(char *out, size_t cap)
+{
+    if (!out || cap < 32)
+        return false;
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    return snprintf(out, cap, "/usr/data/m6-lock.auth") < (int)cap;
+#else
+    const char *root = net_root();
+    if (!root)
+        root = "";
+    return snprintf(out, cap, "%s" SL_RB_DIR "/gabagool/lock.auth", root) < (int)cap;
+#endif
+}
+
+bool sl_net_random_bytes(uint8_t *out, size_t len)
+{
+    if (!out || len == 0)
+        return false;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    size_t got = 0;
+    while (got < len)
+    {
+        ssize_t n = read(fd, out + got, len - got);
+        if (n < 0)
+        {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        if (n == 0)
+        {
+            close(fd);
+            return false;
+        }
+        got += (size_t)n;
+    }
+    close(fd);
+    return true;
+}
+
+bool sl_net_lock_load(uint8_t *buf, size_t cap, size_t *len_out)
+{
+    if (len_out)
+        *len_out = 0;
+    if (!buf || cap == 0)
+        return false;
+    char path[288];
+    if (!sl_net_lock_path(path, sizeof path))
+        return false;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (size_t)st.st_size > cap)
+    {
+        close(fd);
+        return false;
+    }
+    size_t want = (size_t)st.st_size, got = 0;
+    while (got < want)
+    {
+        ssize_t n = read(fd, buf + got, want - got);
+        if (n < 0)
+        {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        if (n == 0)
+            break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got != want)
+        return false;
+    if (len_out)
+        *len_out = got;
+    return true;
+}
+
+bool sl_net_lock_save(const uint8_t *buf, size_t len)
+{
+    if (!buf || len == 0)
+        return false;
+    char path[288], tmp[296];
+    if (!sl_net_lock_path(path, sizeof path) ||
+        snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
+        return false;
+#if !(defined(FIIO_M6_LINUX) && !defined(SIMULATOR))
+    const char *root = net_root();
+    char dir[272];
+    if (snprintf(dir, sizeof dir, "%s" SL_RB_DIR "/gabagool", root ? root : "") < (int)sizeof dir)
+        mkdir(dir, 0750);
+#endif
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return false;
+    (void)fchmod(fd, 0600);
+    size_t off = 0;
+    bool ok = true;
+    while (off < len)
+    {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0)
+        {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) { ok = false; break; }
+        off += (size_t)n;
+    }
+    if (ok && fsync(fd) != 0)
+        ok = false;
+    if (close(fd) != 0)
+        ok = false;
+    if (!ok || rename(tmp, path) != 0)
+    {
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
+bool sl_net_lock_erase(void)
+{
+    char path[288], tmp[296];
+    bool ok = true;
+    if (sl_net_lock_path(path, sizeof path))
+    {
+        if (unlink(path) != 0 && errno != ENOENT)
+            ok = false;
+        if (snprintf(tmp, sizeof tmp, "%s.tmp", path) < (int)sizeof tmp)
+            unlink(tmp);
+    }
+    const char *root = net_root();
+    if (root)
+    {
+        char rb[272];
+        if (snprintf(rb, sizeof rb, "%s" SL_RB_DIR, root) < (int)sizeof rb)
+            if (!sl_keyfiles_signed_out(rb, SL_KEYS_LOCK))
+                ok = false;
+    }
+    return ok;
+}

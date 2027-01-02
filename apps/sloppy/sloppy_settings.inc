@@ -1112,7 +1112,7 @@ static const struct set_entry set_entries[] = {
     { LV_SYMBOL_PLAY, 0xe8408a, "Playback", NULL, 0x20002, "Crossfade, speed, what plays next" },
     { LV_SYMBOL_AUDIO, 0x4f7fe0, "Library", NULL, 0x2001e, "Scanning, artists, lyrics and covers" },
     { LV_SYMBOL_IMAGE, 0xd93fa0, "Customization", NULL, 0x20003, "Themes, home, Now Playing, lock screen" },
-    { LV_SYMBOL_EYE_OPEN, 0x3aa856, "Screen", NULL, 0x2000c, "Brightness, when it turns off" },
+    { LV_SYMBOL_EYE_OPEN, 0x3aa856, "Screen", NULL, 0x2000c, "Brightness, sleep, screen lock" },
     { LV_SYMBOL_KEYBOARD, 0xb8894f, "Buttons and gestures", NULL, 0x2000e, "Keys, headset, swipes" },
     { LV_SYMBOL_BATTERY_FULL, 0xe89a1c, "Battery and power", set_v_battery, 0x20010, "Charging, low battery, sleep" },
     { SL_SYM_GLOBE, 0x0aa9c7, "Language and time", lang_name_now, 0x2003e, "Keyboards and the clock too" },
@@ -3677,6 +3677,7 @@ static void screen_page(void)
     set_switch(g, "Upside down", "Turns the screen round for the keys on the other side. The volume keys swap, so the upper one is still louder.",
                global_settings.sloppy_flip == 1, btn_flip);
     g = set_group(body, "See also");
+    set_link(g, SL_SYM_LOCK, 0x2d7ff0, "Screen lock", lk_v_status(), card_row_cb, (void *)(intptr_t)0x20061);
     set_link(g, LV_SYMBOL_IMAGE, 0x2d7ff0, "Lock screen", NULL, card_row_cb, (void *)(intptr_t)0x2000b);
     set_link(g, LV_SYMBOL_EYE_CLOSE, 0x3aa856, "Screensaver", set_v_saver(), card_row_cb, (void *)(intptr_t)0x20028);
     page_push(p);

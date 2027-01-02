@@ -100,12 +100,15 @@ int main(void)
     put(G "remote-phones", "deadbeef0123456789abcdef01234567\n");
     put(G "transfer-devices", "cafebabe0123456789abcdef01234567\n");
     put(G "tls-pins", "example.local 0123456789abcdef\n");
+    put_n(G "lock.auth", "GLK1\x01\x01\x04\x01\x00\x20\x00\x00", 12);
     put(G "radio.txt", "stations"); put(G "podcasts/shows.tsv", "PODS1\nshow\n"); put(G "subsonic/prefs.txt", "SUBP 0 2"); put(G "abs/progress.tsv", "places");
     start("1.6.6");
     CHECK(bk.why == 0 && !keys_in(B) && live_there());
     CHECK(!there(B "0001-1.6.6/gabagool/keys.bin") && !there(B "0001-1.6.6/gabagool/remote-phones") &&
-          !there(B "0001-1.6.6/gabagool/transfer-devices") && !there(B "0001-1.6.6/gabagool/tls-pins"));
-    CHECK(there(G "keys.bin") && there(G "remote-phones") && there(G "transfer-devices") && there(G "tls-pins"));
+          !there(B "0001-1.6.6/gabagool/transfer-devices") && !there(B "0001-1.6.6/gabagool/tls-pins") &&
+          !there(B "0001-1.6.6/gabagool/lock.auth"));
+    CHECK(there(G "keys.bin") && there(G "remote-phones") && there(G "transfer-devices") && there(G "tls-pins") &&
+          there(G "lock.auth"));
     CHECK(is(B "0001-1.6.6/gabagool/plays.dat", "history") && is(B "0001-1.6.6/gabagool/radio.txt", "stations") &&
           is(B "0001-1.6.6/gabagool/podcasts/shows.tsv", "PODS1\nshow\n") && is(B "0001-1.6.6/gabagool/subsonic/prefs.txt", "SUBP 0 2") && is(B "0001-1.6.6/gabagool/abs/progress.tsv", "places"));
     CHECK(!there(G LB ".tmp") && !there(G LFM ".older1"));
@@ -114,11 +117,14 @@ int main(void)
     put(B "0001-1.6.5/gabagool/remote-phones", "oldtok\n");
     put(B "0001-1.6.5/gabagool/transfer-devices", "olddev\n");
     put(B "0001-1.6.5/gabagool/tls-pins", "oldpin\n");
+    put_n(B "0001-1.6.5/gabagool/lock.auth", "GLK1\x01\x02\x04\x01", 8);
     put(B "last-build", "1.6.5\n");
     CHECK(start("1.6.6"));
     CHECK(!there(B "0001-1.6.5/gabagool/keys.bin") && !there(B "0001-1.6.5/gabagool/remote-phones") &&
-          !there(B "0001-1.6.5/gabagool/transfer-devices") && !there(B "0001-1.6.5/gabagool/tls-pins"));
-    CHECK(there(G "keys.bin") && there(G "remote-phones") && there(G "transfer-devices") && there(G "tls-pins"));
+          !there(B "0001-1.6.5/gabagool/transfer-devices") && !there(B "0001-1.6.5/gabagool/tls-pins") &&
+          !there(B "0001-1.6.5/gabagool/lock.auth"));
+    CHECK(there(G "keys.bin") && there(G "remote-phones") && there(G "transfer-devices") && there(G "tls-pins") &&
+          there(G "lock.auth"));
 
     fresh("2 copies of 1.6.4 and 1.6.5");
     live(); copy_165(B "0001-1.6.4/gabagool/"); copy_165(B "0002-1.6.5/gabagool/"); copy_165(B "0002-1.6.5/sloppy/"); copy_165("my own/gabagool/"); copy_165(B "mine/gabagool/");

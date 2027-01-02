@@ -17,6 +17,7 @@ for t in \
     apps/sloppy/tests/run-net-link-test.sh \
     tests/run-apps-test.sh \
     tests/run-noise-test.sh \
+    tests/run-lock-auth-test.sh \
     tests/run-cmd-channel-test.sh \
     tests/run-bad-track-test.sh \
     tests/run-release-packaging-test.sh \

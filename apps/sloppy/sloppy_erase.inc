@@ -65,6 +65,7 @@ static bool er_apply(void)
     global_settings.sloppy_pics_kept = 1;
     settings_save();
     settings_apply(true);
+    sl_net_lock_erase();
     if (!gone && (fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0666)) >= 0)
     {
         bool ok = write(fd, "2", 1) == 1;
@@ -107,6 +108,7 @@ static void er_go_cb(lv_event_t *e)
 #else
     /* the simulator does not restart: erase now, as the start would */
     er_apply();
+    sl_lock_init(sl_ms());
     sl_net_erase_start();
     touchscreen_set_mode(TOUCHSCREEN_POINT);
     FOR_NB_SCREENS(i)

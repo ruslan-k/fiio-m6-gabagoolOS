@@ -12,7 +12,25 @@ static uint32_t sl_sleep_woke_ms;          /* sleep when dark lit the screen on 
 static bool sl_power_suspended;
 static bool sl_power_wake_pending;
 static int sl_power_applied_mode = -1, sl_power_applied_level = -1;
+static bool sl_power_manual_lock;
 static lv_obj_t *sl_power_overlay;
+static lv_obj_t *sl_power_bar;
+static bool sl_power_hid_screen;
+
+static bool sl_lock_enabled(void);        /* sloppy_lock.inc */
+static bool sl_lock_armed(void);
+static void sl_lock_init(uint32_t now_ms);
+static void sl_lock_ensure_init(uint32_t now_ms);
+static void sl_lock_arm_now(void);
+static void sl_lock_on_dark(uint32_t now_ms, bool manual);
+static void sl_lock_on_wake(uint32_t now_ms);
+static bool lk_chal_shown(void);
+static void lk_chal_open(bool open_np);
+static void lk_chal_close(void);
+static void lk_chal_touch(bool down, int x, int y);
+static void lk_badge_refresh(bool image_wallpaper);
+static const char *lk_v_status(void);
+static void lk_settings_page(void);
 
 static bool sl_power_is_locked(void)
 {
@@ -82,14 +100,32 @@ static void lp_activate(int k);
 
 static void cf_close(void);
 static void sl_mem_on_dark(void);
+/* While PIN/Pattern lock is armed, hide the underlying screen object so
+ * direct-mode LVGL never paints it into the framebuffer behind the lock
+ * overlay and upward swipes cannot reveal it before authentication. */
+static void sl_power_sync_under(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    if (!scr) return;
+    bool want = sl_power_running && !sl_power_suspended &&
+                sl_power.mode >= SL_POWER_LOCKED && sl_lock_armed();
+    if (want == sl_power_hid_screen) return;
+    sl_power_hid_screen = want;
+    if (want)
+        lv_obj_add_flag(scr, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_remove_flag(scr, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void sl_power_overlay_show(bool show)
 {
     if (show) cf_close();                   /* the lock screen is portrait */
     if (!show)
     {
+        lk_chal_close();
         if (!sl_power_overlay || lv_obj_has_flag(sl_power_overlay, LV_OBJ_FLAG_HIDDEN))
             return;
-        if (sl_power_running)
+        if (sl_power_running && sl_power.mode != SL_POWER_DARK)
             sl_power_overlay_slide(true);
         else
         {
@@ -117,11 +153,12 @@ static void sl_power_overlay_show(bool show)
         lv_obj_set_style_bg_color(bar, lv_color_hex(C_ACCENT), 0);
         lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
         lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -32);
+        sl_power_bar = bar;
     }
     lv_obj_set_style_bg_color(sl_power_overlay, lv_color_hex(C_BG), 0);
     bool image_wallpaper = sl_power_image_wallpaper();
-    lv_obj_set_style_bg_color(lv_obj_get_child(sl_power_overlay, 0),
-                              lv_color_hex(C_ACCENT), 0);
+    if (sl_power_bar)
+        lv_obj_set_style_bg_color(sl_power_bar, lv_color_hex(C_ACCENT), 0);
     lv_anim_delete(sl_power_overlay, sl_power_overlay_set_y);
     lv_obj_set_y(sl_power_overlay, 0);
     lv_obj_invalidate(sl_power_overlay);
@@ -129,6 +166,7 @@ static void sl_power_overlay_show(bool show)
     lv_obj_move_to_index(sl_power_overlay, -1);
     lp_theme(image_wallpaper);
     lp_refresh();
+    lk_badge_refresh(image_wallpaper);
 }
 
 /* Low Battery Mode is on (what it does: lowbat_tick in sloppy.c) */
@@ -288,6 +326,17 @@ static void santa_wake(const char *by);   /* sloppy_santa.inc */
 static const char *sl_power_by = "something";
 static uint32_t sl_power_dark_ms;        /* dark and silent since: music playing in the dark puts it on (sl_sleep_tick) */
 static uint32_t sl_power_went_dark_ms;   /* the screen went dark: for the log */
+static int sl_power_level(void)
+{
+    int level = global_settings.brightness;
+    if (sl_lowbat()) level = MIN(level, MAX_BRIGHTNESS_SETTING / 2);
+    if (sl_power.mode == SL_POWER_DIM || (sl_power.saver && sl_power.mode == SL_POWER_LOCKED))
+        level = (level * 65 + 50) / 100; /* a slight, relative dim; the screensaver keeps it */
+    if (level < MIN_BRIGHTNESS_SETTING) level = MIN_BRIGHTNESS_SETTING;
+    if (level > MAX_BRIGHTNESS_SETTING) level = MAX_BRIGHTNESS_SETTING;
+    return level;
+}
+
 static void sl_power_apply(void)
 {
     if (!sl_power_running || sl_power_suspended)
@@ -296,16 +345,11 @@ static void sl_power_apply(void)
     /* Lock screen off (Customization > Lock screen): every way into it (a
      * tap, a key, Power on a dark screen) lands back where the player was.
      * The screensaver keeps its place over it while music plays. */
-    if (global_settings.sloppy_lock_off && sl_power.mode == SL_POWER_LOCKED && !sl_power.saver)
+    if (global_settings.sloppy_lock_off && !sl_lock_enabled() && sl_power.mode == SL_POWER_LOCKED && !sl_power.saver)
         sl_power.mode = SL_POWER_ACTIVE;
     wallpaper_screen_dark = sl_power.mode == SL_POWER_DARK;
     sl_power_set_drawing(!wallpaper_screen_dark);
-    int level = global_settings.brightness;
-    if (sl_lowbat()) level = MIN(level, MAX_BRIGHTNESS_SETTING / 2);
-    if (sl_power.mode == SL_POWER_DIM || (sl_power.saver && sl_power.mode == SL_POWER_LOCKED))
-        level = (level * 65 + 50) / 100; /* a slight, relative dim; the screensaver keeps it */
-    if (level < MIN_BRIGHTNESS_SETTING) level = MIN_BRIGHTNESS_SETTING;
-    if (level > MAX_BRIGHTNESS_SETTING) level = MAX_BRIGHTNESS_SETTING;
+    int level = sl_power_level();
 
     if (sl_power_applied_mode != (int)sl_power.mode)
     {
@@ -326,17 +370,33 @@ static void sl_power_apply(void)
         /* Only render the lock-screen overlay when actually entering LOCKED;
          * going straight to DARK skips 384k-px lock-wallpaper software render
          * on a panel that is turning off right now. */
-        sl_power_overlay_show(sl_power.mode == SL_POWER_LOCKED);
-        if (was_dark && sl_power.mode == SL_POWER_LOCKED) santa_wake(woken_by);
+        if (sl_power.mode == SL_POWER_DARK)
+        {
+            sl_lock_on_dark(sl_ms(), sl_power_manual_lock);
+            sl_power_manual_lock = false;
+        }
+        else if (was_dark && sl_power.mode == SL_POWER_LOCKED)
+        {
+            sl_lock_on_wake(sl_ms());
+        }
+        else if (sl_power.mode == SL_POWER_ACTIVE)
+        {
+            lk_chal_close();
+        }
+        sl_power_sync_under();
         if (sl_power.mode == SL_POWER_DARK)
         {
             sl_power_wake_pending = false;
-            sl_mem_on_dark();
             /* Prevent caption backlighting, physical keys, and background
-             * notifications from relighting a locked player. Input arrives
-             * normally and is explicitly handled by our filters. */
+             * notifications from relighting a locked player. Cut PWM light
+             * before modifying overlays so the underlying page never shows. */
             backlight_on_ignore(true, 0);
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+            lcd_enable(false);
+#endif
             backlight_off();
+            sl_power_overlay_show(false);
+            sl_mem_on_dark();
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
             if (!sl_tap_wake_on())
                 touchscreen_enable(false);
@@ -350,21 +410,25 @@ static void sl_power_apply(void)
         }
         else
         {
+            sl_power_overlay_show(sl_power.mode == SL_POWER_LOCKED);
+            if (was_dark && sl_power.mode == SL_POWER_LOCKED) santa_wake(woken_by);
 #if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
             extern void m6_cpu_boost(void);
             m6_power_set_dark_async(false);
             m6_cpu_boost();
             touchscreen_enable(true);
 #endif
-            backlight_on_ignore(false, 0);
             if (was_dark)
                 sl_power_wake_pending = true;
             else
+            {
+                backlight_on_ignore(false, 0);
                 backlight_wake();
+            }
         }
         sl_power_applied_mode = sl_power.mode;
     }
-    if (sl_power.mode != SL_POWER_DARK && sl_power_applied_level != level)
+    if (sl_power.mode != SL_POWER_DARK && !sl_power_wake_pending && sl_power_applied_level != level)
     {
         backlight_set_brightness(level);
         sl_power_applied_level = level;
@@ -379,6 +443,12 @@ static void sl_power_restore_display(void)
     m6_power_set_dark(false);
     touchscreen_enable(true);
 #endif
+    if (sl_power_hid_screen)
+    {
+        sl_power_hid_screen = false;
+        if (lv_screen_active())
+            lv_obj_remove_flag(lv_screen_active(), LV_OBJ_FLAG_HIDDEN);
+    }
     sl_power_set_drawing(true);
     sl_power_wake_pending = false;
     backlight_on_ignore(false, 0);
@@ -403,10 +473,17 @@ static void sl_power_restore_display(void)
 static void sl_power_begin(void)
 {
     sl_power_state_init(&sl_power, sl_ms());
+    sl_lock_ensure_init(sl_ms());
     if (sl_quiet_start)
     {
+        if (sl_lock_enabled()) sl_lock_arm_now();
         sl_power_state_set(&sl_power, SL_POWER_DARK, sl_ms());
         sl_log("power: a quiet start, dark until woken");
+    }
+    else if (sl_lock_enabled())
+    {
+        sl_lock_arm_now();
+        sl_power_state_set(&sl_power, SL_POWER_LOCKED, sl_ms());
     }
     sl_power_running = true;
     sl_power_suspended = false;
@@ -420,6 +497,8 @@ static void sl_power_lock(const char *why)
 {
     if (!sl_power_running) return;
     sl_log("power: lock from %s", why);
+    sl_power_manual_lock = true;
+    sl_lock_arm_now();
     sl_power_state_set(&sl_power, SL_POWER_DARK, sl_ms());
     sl_power_apply();
 }
@@ -606,6 +685,16 @@ static bool sl_power_filter_touch(bool down, int x, int y)
 {
     if (!sl_power_running || sl_power_suspended) return false;
     if (po_is_open()) return false;      /* the power off slider takes every touch */
+    if (sl_power.mode == SL_POWER_LOCKED && lk_chal_shown())
+    {
+        if (down)
+        {
+            sl_power.activity_at = sl_ms();
+            reset_poweroff_timer();
+        }
+        lk_chal_touch(down, x, y);
+        return true;
+    }
     /* LocalSend's ask over the lock screen: its Accept and Decline take
      * their own taps */
     static bool sheet_contact;
@@ -640,7 +729,18 @@ static bool sl_power_filter_touch(bool down, int x, int y)
     sl_power.no_tap_wake = !sl_tap_wake_on() && !sv_shown();
     if (down && !sl_power.touch_down && sl_power.saver && sv_shown()) sv_touch_down();   /* a touch puts the screensaver away */
     sl_power_by = "a tap";
+    sl_power.auth_required = sl_lock_armed();
     bool consume = sl_power_state_touch(&sl_power, down, last_x, last_y, sl_ms());
+    if (sl_power.unlock_requested)
+    {
+        sl_power.unlock_requested = false;
+        control = -1;
+        slider_pending = false;
+        lv_anim_delete(sl_power_overlay, sl_power_overlay_set_y);
+        if (sl_power_overlay) lv_obj_set_y(sl_power_overlay, 0);
+        lk_chal_open(false);
+        return consume;
+    }
     bool live = sl_power.mode == SL_POWER_LOCKED && !sl_power.swallow_touch;
     if (down)
     {
@@ -672,7 +772,7 @@ static bool sl_power_filter_touch(bool down, int x, int y)
             control = -1;
         }
         /* The lock screen follows the finger up; a button press holds still. */
-        if (live && control < 0)
+        if (live && control < 0 && !sl_lock_armed())
             sl_power_overlay_drag(dy);
         if (live && control < 0)
             sl_power_nexus_touch(!was_down, x, y);
@@ -800,12 +900,15 @@ static bool sl_power_filter_button(long btn)
             return true;
         }
         sl_power_by = "the power key";
+        bool was_lit = sl_power.mode != SL_POWER_DARK;
         if (sl_power_state_power(&sl_power, released, repeated, sl_ms()))
         {
             if (sl_keys_locked)
                 sl_keys_note("Buttons are locked. Hold Volume down and press Power.");
             else po_offer();
         }
+        if (was_lit && sl_power.mode == SL_POWER_DARK)
+            sl_power_manual_lock = true;
         sl_power_apply();
         return true;
     }

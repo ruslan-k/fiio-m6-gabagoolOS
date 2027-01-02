@@ -234,6 +234,7 @@ extern const uint8_t *sl_radii;
 #define SL_SYM_EQ    "\xEE\x80\x80"   /* U+E000 three faders: the equalizer */
 #define SL_SYM_XFADE "\xEE\x80\x81"   /* U+E001 one sound ramping down as another ramps up */
 #define SL_SYM_GLOBE "\xEE\x80\x82"   /* U+E002 a globe: languages and places */
+#define SL_SYM_LOCK  "\xEE\x80\x83"   /* U+E003 a padlock: screen lock */
 #include "lvgl.h"
 extern void *lv_timer_slowest_cb;      /* lib/lvgl lv_timer.c: the slowest timer callback since cleared */
 extern uint32_t lv_timer_slowest_ms;

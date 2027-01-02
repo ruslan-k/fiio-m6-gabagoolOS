@@ -935,29 +935,59 @@ static void sl_power_finish_wake(void)
 {
     if (!sl_power_wake_pending) return;
     periodic_ui();                      /* labels froze while the panel was dark */
+#if defined(FIIO_M6_LINUX) && !defined(SIMULATOR)
+    /* Render the woken lock screen into the Rockbox framebuffer FIRST while
+     * PWM backlight is still off (bl_power == 4), then unblank DECON so
+     * m6_blank_worker scans out the finished frame before turning PWM on. */
+    if (!sl_power_hid_screen)
+        lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+    lv_refr_now(disp);
+#ifdef HAVE_LCD_ENABLE
+    lcd_enable(true);
+#endif
+    sl_power_wake_pending = false;
+    {
+        int level = sl_power_level();
+        if (sl_power_applied_level != level)
+        {
+            backlight_set_brightness(level);
+            sl_power_applied_level = level;
+        }
+    }
+    backlight_wake();
+#ifdef HAVE_HIBY_BLUETOOTH
+    sl_bt_on_wake();                    /* headphones switched on meanwhile */
+#endif
+    (void)sl_power_redraw;
+#else
     /* The panel can lose its framebuffer while dark: draw the lock screen before the light. Enable the
      * panel first: while off, lcd_update_rect() drops the frame and the backlight shows an empty screen. */
 #ifdef HAVE_LCD_ENABLE
     lcd_enable(true);
 #endif
-    lv_obj_invalidate(lv_screen_active());
+    if (!sl_power_hid_screen)
+        lv_obj_invalidate(lv_screen_active());
     lv_obj_invalidate(lv_layer_top());
     lv_refr_now(disp);
     sl_power_wake_pending = false;
+    {
+        int level = sl_power_level();
+        if (sl_power_applied_level != level)
+        {
+            backlight_set_brightness(level);
+            sl_power_applied_level = level;
+        }
+    }
     backlight_wake();
 #ifdef HAVE_HIBY_BLUETOOTH
     sl_bt_on_wake();                    /* headphones switched on meanwhile */
 #endif
-#if !defined(FIIO_M6_LINUX) || defined(SIMULATOR)
     /* The backlight thread powers the R1's panel up a moment later, and
      * the frame drawn before that can be lost: the lock screen stayed black
-     * until a swipe redrew it. Draw it all again once the light is on.
-     * (On M6, m6_blank_worker presents the latest Rockbox framebuffer right
-     * after FBIOBLANK finishes and before turning PWM backlight on.) */
+     * until a swipe redrew it. Draw it all again once the light is on. */
     lv_timer_t *t = lv_timer_create(sl_power_redraw, 90, NULL);
     lv_timer_set_repeat_count(t, 3);
-#else
-    (void)sl_power_redraw;
 #endif
 }
 
@@ -8405,6 +8435,7 @@ static void card_row_open(intptr_t v)
     else if (v == 0x20042) reset_page();
     else if (v == 0x2002a) sub_servers_page();
     else if (v == 0x20060) ts_page();
+    else if (v == 0x20061) lk_settings_page();
     else if (v == 0x2002b) update_page();
     else if ((v & 0xf0000) >= 0x30000 && (v & 0xf0000) <= 0x70000) group_page(v);
     else if ((v & 0xf0000) == 0x10000) artist_page(v & 0xffff);
@@ -10584,6 +10615,7 @@ static bool sl_sound_elsewhere(void) { return st_on() || ap_active || sl_btrx_ac
 #include "sloppy_subsonic.inc"
 #include "sloppy_abs.inc"
 #include "sloppy_tailscale.inc"
+#include "sloppy_lock.inc"
 #include "sloppy_reader.inc"
 #include "sloppy_scrollmove.inc"
 
@@ -11081,7 +11113,7 @@ static void splash_gif_stop(void)
     splash_gif.on = false;
     if (splash_gif.play) lv_timer_delete(splash_gif.play);
     splash_gif.play = NULL;
-    if (splash_gif.under) lv_obj_remove_flag(splash_gif.under, LV_OBJ_FLAG_HIDDEN);
+    if (splash_gif.under && !sl_power_hid_screen) lv_obj_remove_flag(splash_gif.under, LV_OBJ_FLAG_HIDDEN);
     splash_gif.under = NULL;
 }
 /* the fitted picture, when it is the one in the folder now */
@@ -14711,6 +14743,7 @@ static void sl_sleep_tick(void)
          * press that woke it: light it now */
         sl_sleep_woke_ms = sl_ms() | 1;
         sl_power_by = "waking from suspend";
+        sl_lock_on_wake(sl_ms());
         sl_power_state_set(&sl_power, SL_POWER_LOCKED, sl_ms());
         sl_power_apply();
     }
@@ -15892,7 +15925,8 @@ static void sloppy_run(void)
 #endif
         sloppy_boot_mark("startup");
         styles_retheme();                /* the settings are read by now */
-        home_intro_ms = 60;              /* the tiles rush in as the splash dissolves */
+        sl_lock_init(sl_ms());
+        home_intro_ms = sl_lock_enabled() ? 0 : 60;  /* the tiles rush in as the splash dissolves */
         home_page();
         home_intro_ms = 0;
         sloppy_boot_mark("home");
@@ -15902,7 +15936,13 @@ static void sloppy_run(void)
         statusbar_update();
         devhud_show(global_settings.sloppy_dev_overlay);
         sloppy_boot_mark("players");
-        splash_in_front();               /* the status bar was made after it, and stood over your picture for 0.4 s */
+        if (sl_lock_enabled() && !sl_quiet_start)
+        {
+            sl_power_begin();
+            if (splash) lv_obj_move_foreground(splash);
+        }
+        else
+            splash_in_front();           /* the status bar was made after it, and stood over your picture for 0.4 s */
         lv_refr_now(disp);
         sloppy_boot_mark("drawn");
         splash_fade_out();
@@ -15940,7 +15980,13 @@ static void sloppy_run(void)
     else tone_apply_all();               /* back from Classic, whose menus set the EQ and tone their own way */
     lv_obj_invalidate(lv_screen_active());
 
-    sl_power_begin();
+    if (!sl_power_running)
+        sl_power_begin();
+    else if (sl_power.mode == SL_POWER_LOCKED && sl_power_overlay)
+    {
+        lv_obj_move_to_index(sl_power_overlay, -1);
+        if (splash) lv_obj_move_foreground(splash);
+    }
     sl_flip_apply(global_settings.sloppy_flip == 1);   /* ours only: classic Rockbox gets the panel upright */
 #if defined(HAVE_HIBY_BLUETOOTH) && !defined(SIMULATOR)
     hiby_bt_volume_by_ui = true;         /* sl_bt_volume_follow sends it; classic Rockbox's route does */
@@ -16086,6 +16132,7 @@ static void sloppy_run(void)
         LAP(1);
         SL_AT("power");
         sl_power_tick();
+        sl_power_finish_wake();
         LAP(2);
         SL_AT("lvgl");
         uint64_t handler_started = sl_perf.name || dev_hud.bar || gp.on ? sl_perf_now_us() : 0;

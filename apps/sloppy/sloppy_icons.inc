@@ -14,7 +14,7 @@ enum sl_icon_id {
     /* symbols: the glyphs labels draw beside words (sl_sym_<px>), at the
      * words' stroke weight */
     IC_G_EQ, IC_G_XFADE,
-    IC_G_PLAY, IC_G_PAUSE, IC_G_STOP, IC_G_PREV, IC_G_NEXT, IC_G_SHUFFLE, IC_G_LOOP, IC_G_REFRESH, IC_G_AUDIO, IC_G_LIST, IC_G_BARS, IC_G_OK, IC_G_CLOSE, IC_G_PLUS, IC_G_MINUS, IC_G_LEFT, IC_G_RIGHT, IC_G_UP, IC_G_DOWN, IC_G_SETTINGS, IC_G_HOME, IC_G_POWER, IC_G_EDIT, IC_G_TRASH, IC_G_DIRECTORY, IC_G_FILE, IC_G_IMAGE, IC_G_VIDEO, IC_G_EYE_OPEN, IC_G_EYE_CLOSE, IC_G_BLUETOOTH, IC_G_WIFI, IC_G_VOLUME_MID, IC_G_VOLUME_MAX, IC_G_UPLOAD, IC_G_DOWNLOAD, IC_G_WARNING, IC_G_BELL, IC_G_CHARGE, IC_G_USB, IC_G_GPS, IC_G_KEYBOARD, IC_G_BACKSPACE, IC_G_COPY, IC_G_CALL, IC_G_TINT, IC_G_DRIVE, IC_G_SAVE, IC_G_BATTERY_FULL, IC_G_BATTERY_3, IC_G_BATTERY_2, IC_G_BATTERY_1, IC_G_BATTERY_EMPTY, IC_G_GLOBE,
+    IC_G_PLAY, IC_G_PAUSE, IC_G_STOP, IC_G_PREV, IC_G_NEXT, IC_G_SHUFFLE, IC_G_LOOP, IC_G_REFRESH, IC_G_AUDIO, IC_G_LIST, IC_G_BARS, IC_G_OK, IC_G_CLOSE, IC_G_PLUS, IC_G_MINUS, IC_G_LEFT, IC_G_RIGHT, IC_G_UP, IC_G_DOWN, IC_G_SETTINGS, IC_G_HOME, IC_G_POWER, IC_G_EDIT, IC_G_TRASH, IC_G_DIRECTORY, IC_G_FILE, IC_G_IMAGE, IC_G_VIDEO, IC_G_EYE_OPEN, IC_G_EYE_CLOSE, IC_G_BLUETOOTH, IC_G_WIFI, IC_G_VOLUME_MID, IC_G_VOLUME_MAX, IC_G_UPLOAD, IC_G_DOWNLOAD, IC_G_WARNING, IC_G_BELL, IC_G_CHARGE, IC_G_USB, IC_G_GPS, IC_G_KEYBOARD, IC_G_BACKSPACE, IC_G_COPY, IC_G_CALL, IC_G_TINT, IC_G_DRIVE, IC_G_SAVE, IC_G_BATTERY_FULL, IC_G_BATTERY_3, IC_G_BATTERY_2, IC_G_BATTERY_1, IC_G_BATTERY_EMPTY, IC_G_GLOBE, IC_G_LOCK,
     IC_N
 };
 
@@ -963,6 +963,13 @@ static void ic_paint(const struct ic_pen *p, int id)
         ic_arc(p, 41, 24, 23, 135, 225, 3.5f, false);
         ic_arc(p, 7, 24, 23, 315, 45, 3.5f, false);
         break;
+    case IC_G_LOCK:
+        ic_arc(p, 24, 18, 8.5f, 180, 360, 4, false);
+        ic_line(p, 15.5f, 18, 15.5f, 22, 4, false);
+        ic_line(p, 32.5f, 18, 32.5f, 22, 4, false);
+        ic_frame(p, 10, 21, 28, 20, 5, 4);
+        ic_dot(p, 24, 31, 2.8f, false);
+        break;
     default: break;
     }
 }
@@ -1044,6 +1051,7 @@ static const struct { uint16_t cp, ref; uint8_t ic; } sym_map[] = {
     { 0xE000, 0xF013, IC_G_EQ },           /* SL_SYM_EQ */
     { 0xE001, 0xF074, IC_G_XFADE },        /* SL_SYM_XFADE */
     { 0xE002, 0xF013, IC_G_GLOBE },        /* SL_SYM_GLOBE */
+    { 0xE003, 0xF013, IC_G_LOCK },         /* SL_SYM_LOCK */
     { 0xF001, 0xF001, IC_G_AUDIO },        /* LV_SYMBOL_AUDIO */
     { 0xF008, 0xF008, IC_G_VIDEO },        /* LV_SYMBOL_VIDEO */
     { 0xF00B, 0xF00B, IC_G_LIST },         /* LV_SYMBOL_LIST */

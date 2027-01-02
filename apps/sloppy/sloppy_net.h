@@ -361,4 +361,9 @@ bool sl_net_ts_logout(void);
 bool sl_net_ts_peer_for_local(const char *local_host, char *ts_dns_out, size_t cap);
 void sl_net_mdns_reset(void);
 
+bool sl_net_lock_load(uint8_t *buf, size_t cap, size_t *len_out);
+bool sl_net_lock_save(const uint8_t *buf, size_t len);
+bool sl_net_lock_erase(void);
+bool sl_net_random_bytes(uint8_t *out, size_t len);
+
 #endif
