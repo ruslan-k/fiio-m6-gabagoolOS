@@ -33,12 +33,19 @@ struct m6_bt_batt;
 struct m6_rfcomm_dlc;
 
 #define M6_SC_TXQ_CAP 16
+#define M6_SONY_TXQ_CAP 16
 
 struct m6_sc_tx_item {
     uint8_t cmd0;
     uint8_t cmd1;
     uint8_t blen;
     uint8_t body[64];
+};
+
+struct m6_sony_tx_item {
+    uint8_t dtype;
+    uint8_t plen;
+    uint8_t pay[32];
 };
 
 /* Per-connection multi-brand driver runtime state (embedded in struct m6_bt_batt) */
@@ -83,8 +90,25 @@ struct m6_bt_brand_state {
 
     /* Sony cached state */
     uint8_t  sony_ncasm_type;
+    uint8_t  sony_eq_type;
+    bool     sony_has_support;
+    bool     sony_has_dsee;
+    bool     sony_has_stc;
+    bool     sony_has_wear;
     bool     sony_voice_focus;
+    bool     sony_ambient_lvl_set;
+    bool     sony_stc_on;
+    bool     sony_wear_on;
     uint8_t  sony_ambient_lvl;
+    uint8_t  sony_na_auto;
+    uint8_t  sony_na_sens;
+    struct m6_sony_tx_item sony_txq[M6_SONY_TXQ_CAP];
+    uint8_t  sony_txq_head;
+    uint8_t  sony_txq_count;
+    bool     sony_tx_inflight;
+    uint8_t  sony_tx_retries;
+    uint64_t sony_tx_sent_ms;
+    struct m6_sony_tx_item sony_tx_cur;
 
     /* Samsung cached state */
     bool     sam_legacy;

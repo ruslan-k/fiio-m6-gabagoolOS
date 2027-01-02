@@ -1071,7 +1071,20 @@ static void sc_on_data(struct m6_bt_batt *b, const uint8_t *data, size_t len)
 /* ============================================================================
  * Driver 2: Sony MDR v1 / v2 (RFCOMM 96CC203E-... & 956C7B26-...)
  *   Frame: 3E [type] [seq] [len_be32] [payload] [sum8] 3C (3C/3D/3E escaped)
+ *   Stop-and-wait ARQ: only 1 data frame in flight until ACK (0x01, seq^1).
  * ============================================================================ */
+
+static const uint8_t SONY_EQ_IDS[9] = {
+    0x00u, /* Off */
+    0x10u, /* Bright */
+    0x11u, /* Excited */
+    0x12u, /* Mellow */
+    0x13u, /* Relaxed */
+    0x14u, /* Vocal */
+    0x15u, /* Treble Boost */
+    0x16u, /* Bass Boost */
+    0x17u, /* Speech */
+};
 
 static int sony_send_raw_frame(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
                                uint8_t dtype, uint8_t seq,
@@ -1106,54 +1119,228 @@ static int sony_send_raw_frame(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
     return m6_batt_rfcomm_send(b, d, esc, pos);
 }
 
-static int sony_send_cmd(struct m6_bt_batt *b, uint8_t dtype, const uint8_t *pay, size_t plen)
+static void sony_tx_pump(struct m6_bt_batt *b, uint64_t now_ms)
+{
+    struct m6_bt_brand_state *bs = &b->brand;
+    if (bs->sony_tx_inflight || bs->sony_txq_count == 0u)
+        return;
+    struct m6_rfcomm_dlc *d = find_vendor_dlc(b);
+    if (!d)
+        return;
+    struct m6_sony_tx_item it = bs->sony_txq[bs->sony_txq_head];
+    bs->sony_txq_head = (uint8_t)((bs->sony_txq_head + 1u) % M6_SONY_TXQ_CAP);
+    bs->sony_txq_count--;
+
+    bs->sony_tx_cur = it;
+    if (sony_send_raw_frame(b, d, it.dtype, bs->tx_seq, it.pay, it.plen) == 0) {
+        bs->sony_tx_inflight = true;
+        bs->sony_tx_retries = 0u;
+        bs->sony_tx_sent_ms = now_ms ? now_ms : 1ULL;
+        printf("Sony: TX dtype=0x%02X cmd=0x%02X typ=0x%02X len=%u seq=%u\n",
+               (unsigned)it.dtype,
+               (unsigned)(it.plen >= 1u ? it.pay[0] : 0u),
+               (unsigned)(it.plen >= 2u ? it.pay[1] : 0u),
+               (unsigned)it.plen,
+               (unsigned)bs->tx_seq);
+        fflush(stdout);
+    } else {
+        bs->sony_tx_inflight = false;
+    }
+}
+
+static int sony_send_cmd_at(struct m6_bt_batt *b, uint8_t dtype,
+                            const uint8_t *pay, size_t plen, uint64_t now_ms)
 {
     struct m6_rfcomm_dlc *d = find_vendor_dlc(b);
-    if (!d) return -1;
-    int rc = sony_send_raw_frame(b, d, dtype, b->brand.tx_seq, pay, plen);
-    b->brand.tx_seq ^= 1u;
-    return rc;
+    if (!d || plen > sizeof b->brand.sony_tx_cur.pay)
+        return -1;
+    struct m6_bt_brand_state *bs = &b->brand;
+
+    /* Coalesce queued (not-yet-inflight) NCASM_SET_PARAM (0x68) or EQEBB_SET_PARAM (0x58)
+     * so rapid slider drags never queue stale intermediate values. */
+    if (plen >= 1u && (pay[0] == 0x68u || pay[0] == 0x58u)) {
+        for (uint8_t k = 0; k < bs->sony_txq_count; k++) {
+            uint8_t slot = (uint8_t)((bs->sony_txq_head + bs->sony_txq_count - 1u - k) % M6_SONY_TXQ_CAP);
+            struct m6_sony_tx_item *it = &bs->sony_txq[slot];
+            if (it->dtype == dtype && it->plen >= 1u && it->pay[0] == pay[0]) {
+                it->plen = (uint8_t)plen;
+                if (plen && pay) memcpy(it->pay, pay, plen);
+                sony_tx_pump(b, now_ms ? now_ms : m6_bt_now_ms());
+                return 0;
+            }
+        }
+    }
+
+    if (bs->sony_txq_count >= M6_SONY_TXQ_CAP) {
+        /* Drop oldest queued entry so newest user action always wins. */
+        bs->sony_txq_head = (uint8_t)((bs->sony_txq_head + 1u) % M6_SONY_TXQ_CAP);
+        bs->sony_txq_count--;
+    }
+    uint8_t tail = (uint8_t)((bs->sony_txq_head + bs->sony_txq_count) % M6_SONY_TXQ_CAP);
+    bs->sony_txq[tail].dtype = dtype;
+    bs->sony_txq[tail].plen = (uint8_t)plen;
+    if (plen && pay) memcpy(bs->sony_txq[tail].pay, pay, plen);
+    bs->sony_txq_count++;
+
+    sony_tx_pump(b, now_ms ? now_ms : m6_bt_now_ms());
+    return 0;
+}
+
+static int sony_send_cmd(struct m6_bt_batt *b, uint8_t dtype, const uint8_t *pay, size_t plen)
+{
+    return sony_send_cmd_at(b, dtype, pay, plen, m6_bt_now_ms());
 }
 
 static void sony_on_open(struct m6_bt_batt *b, bool is_v2)
 {
+    struct m6_bt_brand_state *bs = &b->brand;
     struct m6_bt_caps *c = &b->caps;
+    bs->sony_ncasm_type = is_v2 ? 0x17u : 0x02u;
+    bs->sony_eq_type = 0x00u;
+    bs->sony_ambient_lvl = 12u;
+    bs->sony_ambient_lvl_set = false;
+    bs->sony_has_support = false;
+    bs->sony_has_dsee = false;
+    bs->sony_has_stc = false;
+    bs->sony_has_wear = false;
+    bs->sony_txq_head = 0u;
+    bs->sony_txq_count = 0u;
+    bs->sony_tx_inflight = false;
+    bs->sony_tx_retries = 0u;
+    bs->sony_tx_sent_ms = 0ULL;
+
     c->valid = true;
     c->driver = is_v2 ? M6_DRV_SONY_V2 : M6_DRV_SONY_V1;
     snprintf(c->driver_id, sizeof c->driver_id, "%s", is_v2 ? "sony_v2" : "sony_v1");
     snprintf(c->brand, sizeof c->brand, "Sony");
     snprintf(c->model, sizeof c->model, "%s", b->peer_name[0] ? b->peer_name : "Sony MDR");
-    snprintf(c->anc_modes, sizeof c->anc_modes, "Off|Noise cancelling|Ambient sound");
+    snprintf(c->anc_modes, sizeof c->anc_modes, "Noise cancelling|Ambient sound");
     snprintf(c->anc_level_label, sizeof c->anc_level_label, "Ambient level");
-    c->anc_level_min = 0;
+    c->anc_level_min = is_v2 ? 1 : 0;
     c->anc_level_max = 20;
     snprintf(c->eq_presets, sizeof c->eq_presets,
              "Off|Bright|Excited|Mellow|Relaxed|Vocal|Treble Boost|Bass Boost|Speech");
     m6_bt_caps_set_switch(c, "voice_focus", "Focus on voice", false);
-    m6_bt_caps_set_switch(c, "dsee", "DSEE upscaling", false);
+    m6_bt_caps_set_switch(c, "dsee", is_v2 ? "DSEE Extreme" : "DSEE upscaling", false);
     caps_notify(b);
 
     uint8_t proto_req[2] = { 0x00u, 0x00u };
     sony_send_cmd(b, 0x0Cu, proto_req, 2u);
-    uint8_t batt_cmd = is_v2 ? 0x22u : 0x10u;
-    uint8_t b0[2] = { batt_cmd, 0x00u };
-    uint8_t b1[2] = { batt_cmd, 0x01u };
-    uint8_t b2[2] = { batt_cmd, 0x02u };
-    sony_send_cmd(b, 0x0Cu, b0, 2u);
-    sony_send_cmd(b, 0x0Cu, b1, 2u);
-    sony_send_cmd(b, 0x0Cu, b2, 2u);
-    uint8_t nc_req[2] = { 0x66u, is_v2 ? 0x15u : 0x02u };
+    uint8_t fw_req[2] = { 0x04u, 0x02u };
+    sony_send_cmd(b, 0x0Cu, fw_req, 2u);
+    uint8_t sup_req[2] = { 0x06u, 0x00u };
+    sony_send_cmd(b, 0x0Cu, sup_req, 2u);
+    if (!is_v2) {
+        uint8_t b0[2] = { 0x10u, 0x00u };
+        uint8_t b1[2] = { 0x10u, 0x01u };
+        uint8_t b2[2] = { 0x10u, 0x02u };
+        sony_send_cmd(b, 0x0Cu, b0, 2u);
+        sony_send_cmd(b, 0x0Cu, b1, 2u);
+        sony_send_cmd(b, 0x0Cu, b2, 2u);
+        uint8_t nc_req[2] = { 0x66u, 0x02u };
+        sony_send_cmd(b, 0x0Cu, nc_req, 2u);
+        uint8_t eq_req[2] = { 0x56u, 0x00u };
+        sony_send_cmd(b, 0x0Cu, eq_req, 2u);
+    }
+}
+
+static void sony_handle_support_t1(struct m6_bt_batt *b, const uint8_t *p, size_t n)
+{
+    struct m6_bt_brand_state *bs = &b->brand;
+    struct m6_bt_caps *c = &b->caps;
+    if (n < 3u)
+        return;
+    uint8_t cnt = p[2];
+    bool has_ft[256];
+    memset(has_ft, 0, sizeof has_ft);
+    for (uint8_t i = 0; i < cnt; i++) {
+        size_t off = 3u + (size_t)i * 2u;
+        if (off + 1u >= n)
+            break;
+        has_ft[p[off]] = true;
+    }
+
+    if      (has_ft[0x6Du]) bs->sony_ncasm_type = 0x19u;
+    else if (has_ft[0x6Bu]) bs->sony_ncasm_type = 0x17u;
+    else if (has_ft[0x6Cu]) bs->sony_ncasm_type = 0x18u;
+    else if (has_ft[0x6Au]) bs->sony_ncasm_type = 0x16u;
+    else if (has_ft[0x68u]) bs->sony_ncasm_type = 0x15u;
+    else if (has_ft[0x65u]) bs->sony_ncasm_type = 0x14u;
+    else if (has_ft[0x64u]) bs->sony_ncasm_type = 0x13u;
+    else if (has_ft[0x67u]) bs->sony_ncasm_type = 0x22u;
+    else if (has_ft[0x63u]) bs->sony_ncasm_type = 0x12u;
+    else if (has_ft[0x62u]) bs->sony_ncasm_type = 0x11u;
+
+    if (bs->sony_ncasm_type == 0x22u) {
+        snprintf(c->anc_modes, sizeof c->anc_modes, "Off|Ambient sound");
+    } else if (bs->sony_ncasm_type == 0x11u || bs->sony_ncasm_type == 0x12u) {
+        snprintf(c->anc_modes, sizeof c->anc_modes, "Off|Noise cancelling");
+        c->anc_level_label[0] = '\0';
+        c->anc_level_min = 0;
+        c->anc_level_max = 0;
+    } else {
+        snprintf(c->anc_modes, sizeof c->anc_modes, "Noise cancelling|Ambient sound");
+    }
+
+    if      (has_ft[0x50u]) bs->sony_eq_type = 0x00u;
+    else if (has_ft[0x52u]) bs->sony_eq_type = 0x02u;
+    else if (has_ft[0x53u]) bs->sony_eq_type = 0x03u;
+    else if (has_ft[0x57u]) bs->sony_eq_type = 0x04u;
+
+    uint8_t batt_single = has_ft[0x28u] ? 0x08u : (has_ft[0x20u] ? 0x00u : 0xFFu);
+    uint8_t batt_lr     = has_ft[0x29u] ? 0x09u : (has_ft[0x21u] ? 0x01u : 0xFFu);
+    uint8_t batt_cradle = has_ft[0x2Au] ? 0x0Au : (has_ft[0x22u] ? 0x02u : 0xFFu);
+
+    bs->sony_has_dsee = has_ft[0xE2u] || has_ft[0xEDu];
+    bs->sony_has_stc  = has_ft[0xFCu];
+    bs->sony_has_wear = has_ft[0xF1u];
+    bs->sony_has_support = true;
+
+    if (bs->sony_has_stc)
+        m6_bt_caps_set_switch(c, "speak_to_chat", "Speak-to-Chat", bs->sony_stc_on);
+    if (bs->sony_has_wear)
+        m6_bt_caps_set_switch(c, "wear", "Pause when removed", bs->sony_wear_on);
+
+    printf("Sony: support cnt=%u ncasm=0x%02X eq=0x%02X batt=%02X/%02X/%02X dsee=%d stc=%d wear=%d\n",
+           (unsigned)cnt, (unsigned)bs->sony_ncasm_type, (unsigned)bs->sony_eq_type,
+           (unsigned)batt_single, (unsigned)batt_lr, (unsigned)batt_cradle,
+           bs->sony_has_dsee ? 1 : 0, bs->sony_has_stc ? 1 : 0, bs->sony_has_wear ? 1 : 0);
+    fflush(stdout);
+
+    if (batt_single != 0xFFu) { uint8_t q[2] = { 0x22u, batt_single }; sony_send_cmd(b, 0x0Cu, q, 2u); }
+    if (batt_lr     != 0xFFu) { uint8_t q[2] = { 0x22u, batt_lr     }; sony_send_cmd(b, 0x0Cu, q, 2u); }
+    if (batt_cradle != 0xFFu) { uint8_t q[2] = { 0x22u, batt_cradle }; sony_send_cmd(b, 0x0Cu, q, 2u); }
+    if (batt_single == 0xFFu && batt_lr == 0xFFu && batt_cradle == 0xFFu) {
+        uint8_t b0[2] = { 0x22u, 0x00u };
+        uint8_t b1[2] = { 0x22u, 0x01u };
+        uint8_t b2[2] = { 0x22u, 0x02u };
+        sony_send_cmd(b, 0x0Cu, b0, 2u);
+        sony_send_cmd(b, 0x0Cu, b1, 2u);
+        sony_send_cmd(b, 0x0Cu, b2, 2u);
+    }
+
+    uint8_t nc_req[2] = { 0x66u, bs->sony_ncasm_type };
     sony_send_cmd(b, 0x0Cu, nc_req, 2u);
-    uint8_t eq_req[2] = { 0x56u, 0x00u };
+    uint8_t eq_req[2] = { 0x56u, bs->sony_eq_type };
     sony_send_cmd(b, 0x0Cu, eq_req, 2u);
+    if (bs->sony_has_dsee) {
+        uint8_t dsee_req[2] = { 0xE6u, 0x01u };
+        sony_send_cmd(b, 0x0Cu, dsee_req, 2u);
+    }
+    if (bs->sony_has_stc) {
+        uint8_t stc_req[2] = { 0xF6u, 0x0Cu };
+        sony_send_cmd(b, 0x0Cu, stc_req, 2u);
+    }
+    if (bs->sony_has_wear) {
+        uint8_t wear_req[2] = { 0xF6u, 0x01u };
+        sony_send_cmd(b, 0x0Cu, wear_req, 2u);
+    }
 }
 
 static void sony_handle_payload(struct m6_bt_batt *b, uint8_t dtype,
                                 const uint8_t *p, size_t n)
 {
-    if (dtype != 0x0Cu && dtype != 0x0Eu)
-        return;
-    if (n < 2u)
+    if (dtype != 0x0Cu || n < 2u)
         return;
     struct m6_bt_brand_state *bs = &b->brand;
     struct m6_bt_caps *c = &b->caps;
@@ -1161,55 +1348,124 @@ static void sony_handle_payload(struct m6_bt_batt *b, uint8_t dtype,
     uint8_t cmd = p[0];
     uint8_t typ = p[1];
 
+    printf("Sony: RX cmd=0x%02X typ=0x%02X len=%zu\n", (unsigned)cmd, (unsigned)typ, n);
+    fflush(stdout);
+
     if (cmd == 0x01u && typ == 0x00u) {
         /* Protocol info length: 4 bytes -> v1, 8 bytes -> v2 */
         if (n >= 8u && bs->drv != M6_DRV_SONY_V2) {
             bs->drv = M6_DRV_SONY_V2;
             c->driver = M6_DRV_SONY_V2;
             snprintf(c->driver_id, sizeof c->driver_id, "sony_v2");
+            c->anc_level_min = 1;
+            is_v2 = true;
         }
+    } else if (cmd == 0x05u && typ == 0x02u && n >= 3u) {
+        size_t flen = (size_t)p[2];
+        if (flen > n - 3u) flen = n - 3u;
+        if (flen >= sizeof c->fw) flen = sizeof c->fw - 1u;
+        memcpy(c->fw, &p[3], flen);
+        c->fw[flen] = '\0';
+        printf("Sony: fw=%s\n", c->fw);
+        fflush(stdout);
+    } else if (cmd == 0x07u && typ == 0x00u && is_v2) {
+        sony_handle_support_t1(b, p, n);
     } else if ((!is_v2 && (cmd == 0x11u || cmd == 0x13u)) ||
                (is_v2  && (cmd == 0x23u || cmd == 0x25u))) {
         if ((typ == 0x00u || typ == 0x08u) && n >= 4u) {
             int lvl = (p[2] <= 100u) ? (int)p[2] : -1;
-            batt_set_single(b, "Sony", lvl, p[3] != 0);
+            batt_set_single(b, "Sony", lvl, p[3] == 0x01u);
         } else if ((typ == 0x01u || typ == 0x09u) && n >= 6u) {
             int l = (p[2] <= 100u) ? (int)p[2] : -2;
             int r = (p[4] <= 100u) ? (int)p[4] : -2;
-            batt_set_tws(b, "Sony", l, r, -1, p[3] != 0, p[5] != 0, -1);
+            batt_set_tws(b, "Sony", l, r, -1, p[3] == 0x01u, p[5] == 0x01u, -1);
         } else if ((typ == 0x02u || typ == 0x0Au) && n >= 4u) {
             int box = (p[2] <= 100u) ? (int)p[2] : -2;
-            batt_set_tws(b, "Sony", -1, -1, box, -1, -1, p[3] != 0);
+            batt_set_tws(b, "Sony", -1, -1, box, -1, -1, p[3] == 0x01u);
         }
     } else if (cmd == 0x67u || cmd == 0x69u) {
         /* NCASM reply/notify */
         bs->sony_ncasm_type = typ;
-        if (typ == 0x15u && n >= 8u) {
-            /* Set 2: [cmd, 0x15, changed, on, mode(0=NC,1=Amb), nc_val, voice, level] */
-            bool on = (p[3] != 0);
+        bool parsed = false;
+        uint8_t lvl = bs->sony_ambient_lvl;
+        if ((typ == 0x17u || typ == 0x18u || typ == 0x15u) && n >= 7u) {
+            bool on = (p[3] != 0u);
             uint8_t mode = p[4];
-            bs->sony_voice_focus = (p[6] != 0);
-            bs->sony_ambient_lvl = (p[7] <= 20u) ? p[7] : 20u;
-            c->anc_cur = !on ? 0 : (mode == 0u ? 1 : 2);
-            c->anc_level = (int)bs->sony_ambient_lvl;
-            m6_bt_caps_set_switch(c, "voice_focus", "Focus on voice", bs->sony_voice_focus);
+            bs->sony_voice_focus = (p[5] != 0u);
+            lvl = p[6];
+            c->anc_cur = !on ? -1 : (mode == 0u ? 0 : 1);
+            parsed = true;
+        } else if (typ == 0x19u && n >= 9u) {
+            bool on = (p[3] != 0u);
+            uint8_t mode = p[4];
+            bs->sony_voice_focus = (p[5] != 0u);
+            lvl = p[6];
+            bs->sony_na_auto = p[7];
+            bs->sony_na_sens = p[8];
+            c->anc_cur = !on ? -1 : (mode == 0u ? 0 : 1);
+            parsed = true;
+        } else if ((typ == 0x13u || typ == 0x14u) && n >= 7u) {
+            bool on = (p[3] != 0u);
+            bool nc = (p[4] != 0u);
+            bs->sony_voice_focus = (p[5] != 0u);
+            lvl = p[6];
+            c->anc_cur = !on ? -1 : (nc ? 0 : 1);
+            parsed = true;
+        } else if (typ == 0x16u && n >= 8u) {
+            bool on = (p[3] != 0u);
+            uint8_t mode = p[4];
+            bs->sony_voice_focus = (p[6] != 0u);
+            lvl = p[7];
+            c->anc_cur = !on ? -1 : (mode == 0u ? 0 : 1);
+            parsed = true;
+        } else if (typ == 0x22u && n >= 6u) {
+            bool on = (p[3] != 0u);
+            bs->sony_voice_focus = (p[4] != 0u);
+            lvl = p[5];
+            c->anc_cur = on ? 1 : 0;
+            parsed = true;
         } else if (typ == 0x02u && n >= 8u) {
-            /* Set 1: [cmd, 0x02, effect, nc_type, nc_val, amb_type, voice, level] */
-            bool eff = (p[2] != 0);
+            bool eff = (p[2] != 0u);
             uint8_t nc_val = p[4];
-            bs->sony_voice_focus = (p[6] != 0);
-            bs->sony_ambient_lvl = (p[7] <= 20u) ? p[7] : 20u;
-            c->anc_cur = !eff ? 0 : (nc_val >= 2u ? 1 : 2);
-            c->anc_level = (int)bs->sony_ambient_lvl;
-            m6_bt_caps_set_switch(c, "voice_focus", "Focus on voice", bs->sony_voice_focus);
+            bs->sony_voice_focus = (p[6] != 0u);
+            lvl = p[7];
+            c->anc_cur = !eff ? -1 : (nc_val >= 2u ? 0 : 1);
+            parsed = true;
         }
-        m6_brand_on_anc_reported(b, m6_bt_now_ms());
+        if (parsed) {
+            if (lvl > 20u) lvl = 20u;
+            if (is_v2 && lvl == 0u) lvl = 1u;
+            bs->sony_ambient_lvl = lvl;
+            bs->sony_ambient_lvl_set = true;
+            c->anc_level = (int)lvl;
+            m6_bt_caps_set_switch(c, "voice_focus", "Focus on voice", bs->sony_voice_focus);
+            printf("Sony: NCASM typ=0x%02X -> anc=%d lvl=%u voice=%d\n",
+                   (unsigned)typ, c->anc_cur, (unsigned)lvl, bs->sony_voice_focus ? 1 : 0);
+            fflush(stdout);
+            m6_brand_on_anc_reported(b, m6_bt_now_ms());
+        }
     } else if ((cmd == 0x57u || cmd == 0x59u) && n >= 3u) {
-        /* EQEBB: p[2] is preset ID (0=Off, 1..8=Bright..Speech) */
-        if (p[2] <= 8u)
-            c->eq_cur = (int)p[2];
-    } else if ((cmd == 0x15u || cmd == 0x17u) && n >= 3u) {
-        m6_bt_caps_set_switch(c, "dsee", "DSEE upscaling", p[2] != 0);
+        bs->sony_eq_type = typ;
+        uint8_t pid = p[2];
+        for (int i = 0; i < 9; i++) {
+            if (SONY_EQ_IDS[i] == pid) {
+                c->eq_cur = i;
+                break;
+            }
+        }
+        printf("Sony: EQ pid=0x%02X -> idx=%d\n", (unsigned)pid, c->eq_cur);
+        fflush(stdout);
+    } else if ((is_v2 && (cmd == 0xE7u || cmd == 0xE9u) && typ == 0x01u && n >= 3u) ||
+               (!is_v2 && (cmd == 0x15u || cmd == 0x17u) && n >= 3u)) {
+        m6_bt_caps_set_switch(c, "dsee", is_v2 ? "DSEE Extreme" : "DSEE upscaling", p[2] != 0u);
+    } else if (is_v2 && (cmd == 0xF7u || cmd == 0xF9u) && n >= 3u) {
+        if (typ == 0x0Cu) {
+            bs->sony_stc_on = (p[2] == 0x00u);
+            m6_bt_caps_set_switch(c, "speak_to_chat", "Speak-to-Chat", bs->sony_stc_on);
+        } else if (typ == 0x01u) {
+            bs->sony_wear_on = (p[2] == 0x00u);
+            m6_bt_caps_set_switch(c, "wear", "Pause when removed", bs->sony_wear_on);
+        }
     }
     caps_notify(b);
 }
@@ -1257,8 +1513,25 @@ static void sony_on_data(struct m6_bt_batt *b, struct m6_rfcomm_dlc *d,
             uint32_t plen = rd_be32(&dec[2]);
             if (6u + plen + 1u != dlen) continue;
             if (dtype == 0x01u) {
-                /* ACK received */
-                bs->tx_seq = seq;
+                uint8_t expected = (uint8_t)(bs->tx_seq ^ 1u);
+                if (bs->sony_tx_inflight && seq == expected) {
+                    bs->tx_seq = seq;
+                    bs->sony_tx_inflight = false;
+                    bs->sony_tx_retries = 0u;
+                    sony_tx_pump(b, m6_bt_now_ms());
+                } else if (bs->sony_tx_inflight && seq == bs->tx_seq) {
+                    if (bs->sony_tx_retries == 0u) {
+                        bs->sony_tx_retries = 1u;
+                        bs->sony_tx_sent_ms = m6_bt_now_ms();
+                        if (!bs->sony_tx_sent_ms) bs->sony_tx_sent_ms = 1ULL;
+                        printf("Sony: resync ACK seq=%u, retrying cmd=0x%02X\n",
+                               (unsigned)seq,
+                               (unsigned)(bs->sony_tx_cur.plen ? bs->sony_tx_cur.pay[0] : 0u));
+                        fflush(stdout);
+                        sony_send_raw_frame(b, d, bs->sony_tx_cur.dtype, bs->tx_seq,
+                                            bs->sony_tx_cur.pay, bs->sony_tx_cur.plen);
+                    }
+                }
             } else if (dtype == 0x0Cu || dtype == 0x0Eu) {
                 /* Immediately ACK with opposite sequence number */
                 sony_send_raw_frame(b, d, 0x01u, (uint8_t)(seq ^ 1u), NULL, 0u);
@@ -1313,7 +1586,7 @@ static void sam_on_open(struct m6_bt_batt *b)
     snprintf(c->driver_id, sizeof c->driver_id, "samsung");
     snprintf(c->brand, sizeof c->brand, "Samsung");
     snprintf(c->model, sizeof c->model, "%s", b->peer_name[0] ? b->peer_name : "Galaxy Buds");
-    snprintf(c->anc_modes, sizeof c->anc_modes, "Off|Noise cancelling|Ambient sound");
+    snprintf(c->anc_modes, sizeof c->anc_modes, "Noise cancelling|Ambient sound");
     snprintf(c->eq_presets, sizeof c->eq_presets,
              "Normal|Bass Boost|Soft|Dynamic|Clear|Treble Boost");
     m6_bt_caps_set_switch(c, "touch_lock", "Lock touch controls", false);
@@ -2639,6 +2912,35 @@ void m6_brand_tick(struct m6_bt_batt *b, uint64_t now_ms)
         (void)sc_send_paced(b, 0x01u, 0x01u, NULL, 0u, now_ms);
     }
 
+    if (bs->drv == M6_DRV_SONY_V1 || bs->drv == M6_DRV_SONY_V2) {
+        if (bs->sony_tx_inflight && bs->sony_tx_sent_ms &&
+            now_ms >= bs->sony_tx_sent_ms + 800ULL) {
+            if (bs->sony_tx_retries < 2u) {
+                struct m6_rfcomm_dlc *d = find_vendor_dlc(b);
+                bs->sony_tx_retries++;
+                bs->sony_tx_sent_ms = now_ms ? now_ms : 1ULL;
+                if (d) {
+                    printf("Sony: ACK timeout, retry %u cmd=0x%02X seq=%u\n",
+                           (unsigned)bs->sony_tx_retries,
+                           (unsigned)(bs->sony_tx_cur.plen ? bs->sony_tx_cur.pay[0] : 0u),
+                           (unsigned)bs->tx_seq);
+                    fflush(stdout);
+                    sony_send_raw_frame(b, d, bs->sony_tx_cur.dtype, bs->tx_seq,
+                                        bs->sony_tx_cur.pay, bs->sony_tx_cur.plen);
+                }
+            } else {
+                printf("Sony: ACK timeout giving up cmd=0x%02X seq=%u\n",
+                       (unsigned)(bs->sony_tx_cur.plen ? bs->sony_tx_cur.pay[0] : 0u),
+                       (unsigned)bs->tx_seq);
+                fflush(stdout);
+                bs->sony_tx_inflight = false;
+                sony_tx_pump(b, now_ms);
+            }
+        } else if (!bs->sony_tx_inflight && bs->sony_txq_count > 0u) {
+            sony_tx_pump(b, now_ms);
+        }
+    }
+
     if (!bs->anc_restored && bs->open_ms && now_ms >= bs->open_ms + 1500ULL &&
         b->caps.anc_modes[0] && b->prefs_path[0] && b->peer_mac[0]) {
         m6_brand_on_anc_reported(b, now_ms);
@@ -2647,7 +2949,10 @@ void m6_brand_tick(struct m6_bt_batt *b, uint64_t now_ms)
 
 bool m6_brand_has_pending_tx(const struct m6_bt_batt *b)
 {
-    return b && b->brand.active && b->brand.sc_txq_count > 0u;
+    return b && b->brand.active &&
+           (b->brand.sc_txq_count > 0u ||
+            b->brand.sony_tx_inflight ||
+            b->brand.sony_txq_count > 0u);
 }
 
 static int brand_apply_anc(struct m6_bt_batt *b, int idx, bool save_pref, uint64_t now_ms)
@@ -2674,25 +2979,40 @@ static int brand_apply_anc(struct m6_bt_batt *b, int idx, bool save_pref, uint64
             rc = sc_send_paced(b, 0x06u, 0x81u, pay, plen, now_ms);
             if (rc == 0) c->anc_cur = idx;
         }
-    } else if (drv == M6_DRV_SONY_V1 || drv == M6_DRV_SONY_V2) {
+    } else if ((drv == M6_DRV_SONY_V1 || drv == M6_DRV_SONY_V2) && idx >= 0 && idx <= 1) {
         bool is_v2 = (drv == M6_DRV_SONY_V2);
-        if (is_v2) {
-            uint8_t pay[7] = {
-                0x68u, 0x15u, 0x01u, (uint8_t)(idx > 0 ? 1u : 0u),
-                (uint8_t)(idx == 2 ? 1u : 0u), (uint8_t)(idx == 1 ? 1u : 0u),
-                (uint8_t)(bs->sony_voice_focus ? 1u : 0u)
-            };
-            uint8_t p8[8];
-            memcpy(p8, pay, 7u); p8[7] = bs->sony_ambient_lvl ? bs->sony_ambient_lvl : 12u;
-            rc = sony_send_cmd(b, 0x0Cu, p8, 8u);
+        uint8_t typ = bs->sony_ncasm_type ? bs->sony_ncasm_type : (is_v2 ? 0x17u : 0x02u);
+        uint8_t lvl = bs->sony_ambient_lvl_set ? bs->sony_ambient_lvl : 12u;
+        if (is_v2 && lvl < 1u) lvl = 1u;
+        if (lvl > 20u) lvl = 20u;
+        uint8_t eff = (is_v2 && typ == 0x22u) ? ((idx == 1) ? 1u : 0u) : 1u;
+        uint8_t mode = (idx == 1) ? 1u : 0u;
+        uint8_t voice = bs->sony_voice_focus ? 1u : 0u;
+        if (is_v2 && (typ == 0x17u || typ == 0x18u || typ == 0x15u)) {
+            uint8_t pay[7] = { 0x68u, typ, 0x01u, eff, mode, voice, lvl };
+            rc = sony_send_cmd_at(b, 0x0Cu, pay, sizeof pay, now_ms);
+        } else if (is_v2 && typ == 0x19u) {
+            uint8_t pay[9] = { 0x68u, 0x19u, 0x01u, eff, mode, voice, lvl,
+                               bs->sony_na_auto, bs->sony_na_sens };
+            rc = sony_send_cmd_at(b, 0x0Cu, pay, sizeof pay, now_ms);
+        } else if (is_v2 && (typ == 0x13u || typ == 0x14u)) {
+            uint8_t nc_val = (idx == 0) ? (typ == 0x14u ? 2u : 1u) : 0u;
+            uint8_t pay[7] = { 0x68u, typ, 0x01u, eff, nc_val, voice, lvl };
+            rc = sony_send_cmd_at(b, 0x0Cu, pay, sizeof pay, now_ms);
+        } else if (is_v2 && typ == 0x16u) {
+            uint8_t nc_val = (idx == 0) ? 2u : 0u;
+            uint8_t pay[8] = { 0x68u, 0x16u, 0x01u, eff, mode, nc_val, voice, lvl };
+            rc = sony_send_cmd_at(b, 0x0Cu, pay, sizeof pay, now_ms);
+        } else if (is_v2 && typ == 0x22u) {
+            uint8_t pay[6] = { 0x68u, 0x22u, 0x01u, eff, voice, lvl };
+            rc = sony_send_cmd_at(b, 0x0Cu, pay, sizeof pay, now_ms);
         } else {
             uint8_t pay[8] = {
-                0x68u, 0x02u, (uint8_t)(idx > 0 ? 1u : 0u),
-                0x02u, (uint8_t)(idx == 1 ? 2u : 0u),
-                0x02u, (uint8_t)(bs->sony_voice_focus ? 1u : 0u),
-                bs->sony_ambient_lvl ? bs->sony_ambient_lvl : 12u
+                0x68u, 0x02u, eff,
+                0x02u, (uint8_t)(idx == 0 ? 2u : 0u),
+                0x02u, voice, lvl
             };
-            rc = sony_send_cmd(b, 0x0Cu, pay, 8u);
+            rc = sony_send_cmd_at(b, 0x0Cu, pay, sizeof pay, now_ms);
         }
         if (rc == 0) c->anc_cur = idx;
     } else if (drv == M6_DRV_SAMSUNG && idx >= 0 && idx <= 2) {
@@ -2794,8 +3114,9 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
             if (rc == 0) { bs->aap_adaptive_lvl = val; c->anc_level = val; }
         } else if (drv == M6_DRV_SONY_V1 || drv == M6_DRV_SONY_V2) {
             bs->sony_ambient_lvl = (uint8_t)val;
+            bs->sony_ambient_lvl_set = true;
             c->anc_level = val;
-            rc = m6_brand_handle_ctl(b, "anc 2", now_ms);
+            rc = brand_apply_anc(b, 1, true, now_ms);
         } else if (drv == M6_DRV_BOSE && bs->bose_has_cnc) {
             uint8_t pay[2] = { (uint8_t)val, 1u };
             rc = bose_send(b, 1u, 5u, 2u, pay, 2u);
@@ -2819,9 +3140,16 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
             rc = m6_brand_sc_send(b, 0x02u, 0x83u, pay, sizeof pay);
             if (rc == 0) c->eq_cur = idx;
         } else if ((drv == M6_DRV_SONY_V1 || drv == M6_DRV_SONY_V2) && idx >= 0 && idx <= 8) {
-            uint8_t pay[4] = { 0x58u, 0x00u, (uint8_t)idx, 0x00u };
-            rc = sony_send_cmd(b, 0x0Cu, pay, 4u);
-            if (rc == 0) c->eq_cur = idx;
+            bool is_v2 = (drv == M6_DRV_SONY_V2);
+            uint8_t pay[4] = { 0x58u, bs->sony_eq_type, SONY_EQ_IDS[idx], 0x00u };
+            rc = sony_send_cmd_at(b, 0x0Cu, pay, 4u, now_ms);
+            if (rc == 0) {
+                c->eq_cur = idx;
+                if (is_v2) {
+                    uint8_t q[2] = { 0x56u, bs->sony_eq_type };
+                    (void)sony_send_cmd_at(b, 0x0Cu, q, 2u, now_ms);
+                }
+            }
         } else if (drv == M6_DRV_SAMSUNG && idx >= 0 && idx <= 5) {
             if (bs->sam_legacy) {
                 uint8_t pay[2] = { (uint8_t)(idx > 0 ? 1u : 0u), (uint8_t)(idx > 0 ? idx + 4 : 5) };
@@ -2874,12 +3202,26 @@ int m6_brand_handle_ctl(struct m6_bt_batt *b, const char *cmd, uint64_t now_ms)
                 else if (strcmp(id, "calls_bt") == 0) rc = m6_brand_sc_send(b, 0x10u, 0x75u, &v, 1u);
                 else if (strcmp(id, "anc_tone") == 0) rc = m6_brand_sc_send(b, 0x10u, 0x77u, &v, 1u);
             } else if (drv == M6_DRV_SONY_V1 || drv == M6_DRV_SONY_V2) {
+                bool is_v2 = (drv == M6_DRV_SONY_V2);
                 if (strcmp(id, "voice_focus") == 0) {
                     bs->sony_voice_focus = (v != 0);
-                    rc = m6_brand_handle_ctl(b, "anc 2", now_ms);
+                    rc = brand_apply_anc(b, 1, true, now_ms);
                 } else if (strcmp(id, "dsee") == 0) {
-                    uint8_t pay[3] = { 0x18u, 0x00u, v };
-                    rc = sony_send_cmd(b, 0x0Cu, pay, 3u);
+                    if (is_v2) {
+                        uint8_t pay[3] = { 0xE8u, 0x01u, v ? 0x01u : 0x00u };
+                        rc = sony_send_cmd_at(b, 0x0Cu, pay, 3u, now_ms);
+                    } else {
+                        uint8_t pay[3] = { 0x18u, 0x00u, v };
+                        rc = sony_send_cmd_at(b, 0x0Cu, pay, 3u, now_ms);
+                    }
+                } else if (is_v2 && strcmp(id, "speak_to_chat") == 0) {
+                    uint8_t pay[4] = { 0xF8u, 0x0Cu, v ? 0x00u : 0x01u, 0x01u };
+                    rc = sony_send_cmd_at(b, 0x0Cu, pay, 4u, now_ms);
+                    if (rc == 0) bs->sony_stc_on = (v != 0);
+                } else if (is_v2 && strcmp(id, "wear") == 0) {
+                    uint8_t pay[3] = { 0xF8u, 0x01u, v ? 0x00u : 0x01u };
+                    rc = sony_send_cmd_at(b, 0x0Cu, pay, 3u, now_ms);
+                    if (rc == 0) bs->sony_wear_on = (v != 0);
                 }
             } else if (drv == M6_DRV_SAMSUNG) {
                 if (strcmp(id, "touch_lock") == 0) rc = sam_send(b, 144u, &v, 1u);

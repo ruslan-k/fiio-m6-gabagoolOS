@@ -1310,22 +1310,105 @@ static void test_multibrand_and_sleep_controls(void)
     unlink(capspath);
     printf("  [OK] Soundcore Sleep A30 controls (mode/vol/timer/auto-switch/alarms/caps)\n");
 
-    /* 2. Sony MDR v2: escaping, ACK, battery + NCASM ANC/Ambient + EQ */
+    /* 2. Sony MDR v2: stop-and-wait ACK TX queue, fw, support discovery, battery, NCASM 0x17, EQ, DSEE, STC, Wear */
     init_batt_ctx(&ctx, keypath);
     m6_batt_set_peer_name(&ctx.batt, "WF-1000XM5");
     open_vendor_rfc_dlc(&ctx, 7, M6_DRV_SONY_V2);
     lcid = ctx.batt.rfcomm_ch->lcid;
-    /* Sony v2 dual battery reply: 0x23, type=0x01, L=85(chg=0), R=80(chg=1) */
-    uint8_t s_raw[] = { 0x0Cu, 0x00u, 0,0,0,6, 0x23,0x01, 85,0, 80,1 };
-    uint8_t s_frame[32]; size_t sp = 0; s_frame[sp++] = 0x3Eu;
-    uint8_t ssum = 0;
-    for (size_t i = 0; i < sizeof s_raw; i++) { s_frame[sp++] = s_raw[i]; ssum = (uint8_t)(ssum + s_raw[i]); }
-    s_frame[sp++] = ssum; s_frame[sp++] = 0x3Cu;
-    feed_rfcomm_frame(&ctx.hci, 1, lcid, 14, false, 0xEFu, s_frame, sp);
-    assert(ctx.batt.info.left == 85 && ctx.batt.info.right == 80 && ctx.batt.info.right_charging);
-    assert(m6_batt_handle_ctl(&ctx.batt, "anc 1", 1000) == 0 && ctx.batt.caps.anc_cur == 1);
+    /* Helper macro to send escaped Sony frame from peer (dlci=14) */
+    #define SONY_FEED(dtype_, seq_, pay_, plen_) do { \
+        uint8_t _r[64]; size_t _pl = (size_t)(plen_); \
+        _r[0] = (dtype_); _r[1] = (seq_); \
+        _r[2] = 0; _r[3] = 0; _r[4] = 0; _r[5] = (uint8_t)_pl; \
+        const uint8_t *_sp = (const uint8_t *)(pay_); \
+        for (size_t _i = 0; _i < _pl && _sp; _i++) _r[6u + _i] = _sp[_i]; \
+        uint8_t _sum = 0; for (size_t _i = 0; _i < 6u + _pl; _i++) _sum = (uint8_t)(_sum + _r[_i]); \
+        _r[6u + _pl] = _sum; \
+        uint8_t _f[140]; size_t _fp = 0; _f[_fp++] = 0x3Eu; \
+        for (size_t _i = 0; _i < 7u + _pl; _i++) { \
+            uint8_t _v = _r[_i]; \
+            if (_v == 0x3Cu || _v == 0x3Du || _v == 0x3Eu) { _f[_fp++] = 0x3Du; _f[_fp++] = (uint8_t)(_v & 0xEFu); } \
+            else _f[_fp++] = _v; \
+        } \
+        _f[_fp++] = 0x3Cu; \
+        feed_rfcomm_frame(&ctx.hci, 1, lcid, 14, false, 0xEFu, _f, _fp); \
+    } while (0)
+    /* Stop-and-wait: only 1st init frame (0x00 0x00) is in flight until ACK arrives */
+    assert(ctx.batt.brand.sony_tx_inflight && ctx.batt.brand.sony_tx_cur.pay[0] == 0x00u);
+    assert(ctx.batt.brand.sony_txq_count == 2u);
+    uint8_t s_rx_seq = 0;
+    /* ACK 0x00 -> advances tx_seq to 1, pumps 0x04 0x02 (FW_VERSION) */
+    SONY_FEED(0x01u, 1u, NULL, 0u);
+    assert(ctx.batt.brand.tx_seq == 1u && ctx.batt.brand.sony_tx_inflight);
+    assert(ctx.batt.brand.sony_tx_cur.pay[0] == 0x04u && ctx.batt.brand.sony_tx_cur.pay[1] == 0x02u);
+    /* ACK 0x04 -> advances tx_seq to 0, pumps 0x06 0x00 (SUPPORT_FUNCTION) */
+    SONY_FEED(0x01u, 0u, NULL, 0u);
+    assert(ctx.batt.brand.tx_seq == 0u && ctx.batt.brand.sony_tx_cur.pay[0] == 0x06u);
+    SONY_FEED(0x01u, 1u, NULL, 0u);
+    assert(!ctx.batt.brand.sony_tx_inflight && ctx.batt.brand.tx_seq == 1u);
+    /* Firmware version reply: 0x05, 0x02, len=5, "4.0.2" */
+    uint8_t s_fw[] = { 0x05u, 0x02u, 5u, '4', '.', '0', '.', '2' };
+    SONY_FEED(0x0Cu, s_rx_seq, s_fw, sizeof s_fw); s_rx_seq ^= 1u;
+    assert(strcmp(ctx.batt.caps.fw, "4.0.2") == 0);
+    /* Support function reply: 0x07, 0x00, count=6: 0x6B(NCASM 0x17), 0x50(EQ), 0xE2(DSEE), 0xFC(STC), 0xF1(Wear), 0x29(LR batt thr), 0x2A(Box thr) */
+    uint8_t s_sup[] = { 0x07u, 0x00u, 7u, 0x6Bu,0, 0x50u,0, 0xE2u,0, 0xFCu,0, 0xF1u,0, 0x29u,0, 0x2Au,0 };
+    SONY_FEED(0x0Cu, s_rx_seq, s_sup, sizeof s_sup); s_rx_seq ^= 1u;
+    assert(ctx.batt.brand.sony_has_support && ctx.batt.brand.sony_ncasm_type == 0x17u);
+    assert(ctx.batt.brand.sony_has_dsee && ctx.batt.brand.sony_has_stc && ctx.batt.brand.sony_has_wear);
+    /* Drain queued GET queries via stop-and-wait ACKs */
+    for (int k = 0; k < 10 && ctx.batt.brand.sony_tx_inflight; k++) {
+        SONY_FEED(0x01u, (uint8_t)(ctx.batt.brand.tx_seq ^ 1u), NULL, 0u);
+    }
+    assert(!ctx.batt.brand.sony_tx_inflight && ctx.batt.brand.sony_txq_count == 0u);
+    /* Sony v2 dual battery w/ threshold reply: 0x23, type=0x09, L=85(chg=0), R=80(chg=1), thrL=10, thrR=10 */
+    uint8_t s_bat[] = { 0x23u, 0x09u, 85u, 0u, 80u, 1u, 10u, 10u };
+    SONY_FEED(0x0Cu, s_rx_seq, s_bat, sizeof s_bat); s_rx_seq ^= 1u;
+    assert(ctx.batt.info.left == 85 && !ctx.batt.info.left_charging);
+    assert(ctx.batt.info.right == 80 && ctx.batt.info.right_charging);
+    /* Sony v2 cradle w/ threshold: 0x23, 0x0A, 66, CHARGED(0x03 -> not charging), thr=10 */
+    uint8_t s_box[] = { 0x23u, 0x0Au, 66u, 3u, 10u };
+    SONY_FEED(0x0Cu, s_rx_seq, s_box, sizeof s_box); s_rx_seq ^= 1u;
+    assert(ctx.batt.info.box == 66 && !ctx.batt.info.box_charging);
+    assert(strcmp(ctx.batt.caps.anc_modes, "Noise cancelling|Ambient sound") == 0);
+    /* NCASM 0x17 reply: 0x67, 0x17, changed=1, on=1, mode=1(ASM), voice=1, lvl=14 */
+    uint8_t s_nc[] = { 0x67u, 0x17u, 0x01u, 0x01u, 0x01u, 0x01u, 14u };
+    SONY_FEED(0x0Cu, s_rx_seq, s_nc, sizeof s_nc); s_rx_seq ^= 1u;
+    assert(ctx.batt.caps.anc_cur == 1 && ctx.batt.caps.anc_level == 14 && ctx.batt.brand.sony_voice_focus);
+    /* External Off notify maps to unselected (-1) */
+    uint8_t s_nc_off[] = { 0x69u, 0x17u, 0x01u, 0x00u, 0x00u, 0x01u, 14u };
+    SONY_FEED(0x0Cu, s_rx_seq, s_nc_off, sizeof s_nc_off); s_rx_seq ^= 1u;
+    assert(ctx.batt.caps.anc_cur == -1);
+    /* Out-of-range anc 2 is rejected */
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc 2", 1000) == -1);
+    /* Verify 7-byte NCASM 0x17 TX for anc 0 (NC) */
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc 0", 1000) == 0 && ctx.batt.caps.anc_cur == 0);
+    assert(ctx.batt.brand.sony_tx_inflight && ctx.batt.brand.sony_tx_cur.plen == 7u);
+    assert(ctx.batt.brand.sony_tx_cur.pay[0] == 0x68u && ctx.batt.brand.sony_tx_cur.pay[1] == 0x17u);
+    assert(ctx.batt.brand.sony_tx_cur.pay[3] == 0x01u && ctx.batt.brand.sony_tx_cur.pay[4] == 0x00u);
+    assert(ctx.batt.brand.sony_tx_cur.pay[5] == 0x01u && ctx.batt.brand.sony_tx_cur.pay[6] == 14u);
+    SONY_FEED(0x01u, (uint8_t)(ctx.batt.brand.tx_seq ^ 1u), NULL, 0u);
+    /* Verify anc_level 18 sets Ambient sound (anc_cur=1, eff=1, mode=1, lvl=18) */
+    assert(m6_batt_handle_ctl(&ctx.batt, "anc_level 18", 1000) == 0 && ctx.batt.caps.anc_cur == 1 && ctx.batt.caps.anc_level == 18);
+    assert(ctx.batt.brand.sony_tx_inflight && ctx.batt.brand.sony_tx_cur.plen == 7u);
+    assert(ctx.batt.brand.sony_tx_cur.pay[3] == 0x01u && ctx.batt.brand.sony_tx_cur.pay[4] == 0x01u && ctx.batt.brand.sony_tx_cur.pay[6] == 18u);
+    SONY_FEED(0x01u, (uint8_t)(ctx.batt.brand.tx_seq ^ 1u), NULL, 0u);
+    /* Verify EQ preset ID mapping (eq 7 -> 0x16 Bass Boost) */
     assert(m6_batt_handle_ctl(&ctx.batt, "eq 7", 1000) == 0 && ctx.batt.caps.eq_cur == 7);
-    printf("  [OK] Sony MDR v2 (escaped framing, ACK, L/R battery, NCASM, EQ)\n");
+    assert(ctx.batt.brand.sony_tx_cur.pay[0] == 0x58u && ctx.batt.brand.sony_tx_cur.pay[2] == 0x16u);
+    SONY_FEED(0x01u, (uint8_t)(ctx.batt.brand.tx_seq ^ 1u), NULL, 0u);
+    SONY_FEED(0x01u, (uint8_t)(ctx.batt.brand.tx_seq ^ 1u), NULL, 0u); /* trailing 0x56 query */
+    /* Verify DSEE Extreme (0xE8 0x01 0x01), Speak-to-Chat (0xF8 0x0C 0x00 0x01), Wear (0xF8 0x01 0x00) */
+    assert(m6_batt_handle_ctl(&ctx.batt, "sw dsee 1", 1000) == 0);
+    assert(ctx.batt.brand.sony_tx_cur.pay[0] == 0xE8u && ctx.batt.brand.sony_tx_cur.pay[1] == 0x01u && ctx.batt.brand.sony_tx_cur.pay[2] == 0x01u);
+    SONY_FEED(0x01u, (uint8_t)(ctx.batt.brand.tx_seq ^ 1u), NULL, 0u);
+    assert(m6_batt_handle_ctl(&ctx.batt, "sw speak_to_chat 1", 1000) == 0);
+    assert(ctx.batt.brand.sony_tx_cur.pay[0] == 0xF8u && ctx.batt.brand.sony_tx_cur.pay[1] == 0x0Cu && ctx.batt.brand.sony_tx_cur.pay[2] == 0x00u && ctx.batt.brand.sony_tx_cur.pay[3] == 0x01u);
+    SONY_FEED(0x01u, (uint8_t)(ctx.batt.brand.tx_seq ^ 1u), NULL, 0u);
+    assert(m6_batt_handle_ctl(&ctx.batt, "sw wear 0", 1000) == 0);
+    assert(ctx.batt.brand.sony_tx_cur.pay[0] == 0xF8u && ctx.batt.brand.sony_tx_cur.pay[1] == 0x01u && ctx.batt.brand.sony_tx_cur.pay[2] == 0x01u);
+    SONY_FEED(0x01u, (uint8_t)(ctx.batt.brand.tx_seq ^ 1u), NULL, 0u);
+    #undef SONY_FEED
+    printf("  [OK] Sony MDR v2 (ACK stop-and-wait, fw, support, L/R/box batt, NCASM 0x17, EQ, DSEE, STC, wear)\n");
 
     /* 3. Samsung Galaxy Buds: FD..DD CRC-16/XMODEM, L/R/Case, ANC, EQ, Touch Lock */
     init_batt_ctx(&ctx, keypath);
